@@ -7,20 +7,18 @@
 #include <utility>
 
 #include "lvgl.h"
-#include "screens.h"
-#include "eez_ui_bridge.hpp"
-#include "esp_log.h"
-#include "features/display/MidiButtonCard.h"
+#include "touch_ui.hpp"
+#include "touch_ui_widgets.hpp"
 #include "features/synth/KnobActivity.h"
 
-// The Knob/Button controls of one preset page as touch-editable cards inside wndmain.
-// A touch sends the same paramUpdate a browser drag sends (eez_send_control_param), so
+// The Knob/Button controls of one preset page as touch-editable cards inside the main window.
+// A touch sends the same paramUpdate a browser drag sends (ui_send_control_param), so
 // routes, MIDI-CC-out and the activity display behave exactly like any other live change.
 class PageControlsView
 {
     struct Card
     {
-        EezPageControl control;
+        UiPageControl control;
         lv_obj_t *root;
         lv_obj_t *bar;    // nullptr on button cards
         lv_obj_t *button; // nullptr on knob cards
@@ -69,7 +67,7 @@ class PageControlsView
         {
             snprintf(text, sizeof(text), "%.4g", static_cast<double>(card.control.value));
             setText(card.value, text);
-            if (card.button != nullptr && card.control.switch_mode && card.control.list_count < 2)
+            if (card.control.switch_mode && card.control.list_count < 2)
             {
                 if (card.control.was_above) lv_obj_add_state(card.button, LV_STATE_CHECKED);
                 else lv_obj_remove_state(card.button, LV_STATE_CHECKED);
@@ -96,7 +94,7 @@ class PageControlsView
         raw = std::clamp<int32_t>(raw, 0, 127);
         if (raw == card.control.raw) return;
         card.control.raw = static_cast<uint8_t>(raw);
-        eez_send_control_param(card.control.widget_id, false, card.control.control_index, "raw", static_cast<float>(raw));
+        ui_send_control_param(card.control.widget_id, false, card.control.control_index, "raw", static_cast<float>(raw));
         refresh(card);
     }
 
@@ -104,7 +102,7 @@ class PageControlsView
     static void onButton(lv_event_t *e)
     {
         Card &card = *static_cast<Card *>(lv_event_get_user_data(e));
-        EezPageControl &c = card.control;
+        UiPageControl &c = card.control;
         const bool pressed = lv_event_get_code(e) == LV_EVENT_PRESSED;
         if (c.switch_mode)
         {
@@ -112,12 +110,12 @@ class PageControlsView
             if (c.list_count >= 2)
             {
                 c.list_index = static_cast<uint8_t>((c.list_index + 1) % c.list_count);
-                eez_send_control_param(c.widget_id, true, c.control_index, "listIndex", c.list_index);
+                ui_send_control_param(c.widget_id, true, c.control_index, "listIndex", c.list_index);
             }
             else
             {
                 c.was_above = !c.was_above;
-                eez_send_control_param(c.widget_id, true, c.control_index, "wasAbove", c.was_above ? 1.0f : 0.0f);
+                ui_send_control_param(c.widget_id, true, c.control_index, "wasAbove", c.was_above ? 1.0f : 0.0f);
             }
         }
         else
@@ -125,10 +123,10 @@ class PageControlsView
             if (pressed && c.list_count >= 2 && !c.was_above)
             {
                 c.list_index = static_cast<uint8_t>((c.list_index + 1) % c.list_count);
-                eez_send_control_param(c.widget_id, true, c.control_index, "listIndex", c.list_index);
+                ui_send_control_param(c.widget_id, true, c.control_index, "listIndex", c.list_index);
             }
             c.was_above = pressed;
-            eez_send_control_param(c.widget_id, true, c.control_index, "wasAbove", pressed ? 1.0f : 0.0f);
+            ui_send_control_param(c.widget_id, true, c.control_index, "wasAbove", pressed ? 1.0f : 0.0f);
         }
         refresh(card);
     }
@@ -144,7 +142,7 @@ public:
         pageId_[0] = '\0';
     }
 
-    void show(lv_obj_t *parent, const EezPageControls &controls, const char *pageId = "")
+    void show(lv_obj_t *parent, const UiPageControls &controls, const char *pageId = "")
     {
         if (pageId[0] != '\0') {
             if (panel_ != nullptr && strcmp(pageId_, pageId) == 0) {
@@ -165,13 +163,13 @@ public:
             }
         } else clear();
         snprintf(pageId_, sizeof(pageId_), "%s", pageId);
-        panel_ = lv_obj_create(parent);
+        panel_ = ui_box(parent);
+        lv_obj_add_flag(panel_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_style(panel_, &uitheme::styles().scroll, LV_PART_SCROLLBAR);
         lv_obj_set_size(panel_, LV_PCT(100), LV_PCT(100));
         lv_obj_set_style_pad_all(panel_, 8, 0);
         lv_obj_set_style_pad_row(panel_, 12, 0);
         lv_obj_set_style_pad_column(panel_, 12, 0);
-        lv_obj_set_style_border_width(panel_, 0, 0);
-        lv_obj_set_style_radius(panel_, 0, 0);
         lv_obj_set_flex_flow(panel_, LV_FLEX_FLOW_ROW_WRAP);
         lv_obj_set_scroll_dir(panel_, LV_DIR_VER);
 
@@ -181,49 +179,31 @@ public:
         {
             Card card{};
             card.control = controls.controls[i];
-            card.root = lv_obj_create(panel_);
-            lv_obj_set_size(card.root, card.control.is_button ? 150 : 155, card.control.is_button ? 150 : 95);
-            lv_obj_set_style_pad_all(card.root, 0, 0);
-            lv_obj_set_style_border_width(card.root, 0, 0);
-            lv_obj_set_style_bg_opa(card.root, LV_OPA_TRANSP, 0);
-            lv_obj_clear_flag(card.root, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-            // EEZ's reusable factories write their handles into objects[] - capture them and
-            // restore the screen handles right away (same as KnobActivityOverlay).
-            const objects_t screenObjects = objects;
-            auto **handles = reinterpret_cast<lv_obj_t **>(&objects);
             lv_obj_t *device;
             lv_obj_t *port;
             lv_obj_t *name;
             if (card.control.is_button)
             {
-                create_user_widget_midi_button(card.root, 0);
-                card.value = handles[0];
-                device = handles[1];
-                port = handles[2];
-                name = handles[3];
-                card.nodeValue = handles[4];
-                card.button = midiButtonOf(card.root);
+                const UiButtonCard widget = ui_button_card(panel_);
+                card.root = widget.root;
+                card.button = widget.button;
+                card.value = widget.value;
+                card.nodeValue = widget.nodeValue;
+                device = widget.device;
+                port = widget.port;
+                name = widget.name;
             }
             else
             {
-                create_user_widget_knob(card.root, 0);
-                const KnobHandles knob = KnobHandles::from(handles);
-                if (!knob.valid())
-                {
-                    objects = screenObjects;
-                    ESP_LOGE("PageControls", "Knob widget handle order does not match firmware (screens.c re-exported?)");
-                    lv_obj_delete(card.root);
-                    continue;
-                }
-                card.bar = knob.bar;
-                card.value = knob.value;
-                device = knob.device;
-                port = knob.port;
-                name = knob.name;
-                card.nodeValue = knob.nodeValue;
-                lv_bar_set_range(card.bar, 0, 127);
+                const UiKnobCard widget = ui_knob_card(panel_);
+                card.root = widget.root;
+                card.bar = widget.bar;
+                card.value = widget.value;
+                card.nodeValue = widget.nodeValue;
+                device = widget.device;
+                port = widget.port;
+                name = widget.name;
             }
-            objects = screenObjects;
             lv_label_set_text(name, card.control.name);
             lv_label_set_text(device, card.control.widget_label);
             lv_label_set_text(port, "");
@@ -232,9 +212,9 @@ public:
             Card &stored = cards_.back();
             if (stored.control.is_button)
             {
-                if (stored.button != nullptr) lv_obj_add_event_cb(stored.button, onButton, LV_EVENT_PRESSED, &stored);
-                if (stored.button != nullptr) lv_obj_add_event_cb(stored.button, onButton, LV_EVENT_RELEASED, &stored);
-                if (stored.button != nullptr) lv_obj_add_event_cb(stored.button, onButton, LV_EVENT_PRESS_LOST, &stored);
+                lv_obj_add_event_cb(stored.button, onButton, LV_EVENT_PRESSED, &stored);
+                lv_obj_add_event_cb(stored.button, onButton, LV_EVENT_RELEASED, &stored);
+                lv_obj_add_event_cb(stored.button, onButton, LV_EVENT_PRESS_LOST, &stored);
             }
             else
             {
@@ -247,7 +227,7 @@ public:
     }
 
     // Build a hidden view during prefetch, keeping the visible page unchanged.
-    void prepare(lv_obj_t *parent, const EezPageControls &controls, const char *pageId)
+    void prepare(lv_obj_t *parent, const UiPageControls &controls, const char *pageId)
     {
         if (strcmp(pageId_, pageId) == 0 || cached_.size() >= kCachedViews - 1) return;
         for (const auto &view : cached_)

@@ -1,6 +1,6 @@
 #include "app_events.hpp"
 #include "app_startup.hpp"
-#include "features/display/eez_ui_bridge.hpp"
+#include "features/display/touch_ui.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/ip4_addr.h"
@@ -41,7 +41,7 @@ bool read_json_string(const char *json, const char *field, char *out, size_t out
     return *value == '\"';
 }
 
-void read_preset_metadata(const char *path, EezPresetEntry *entry) {
+void read_preset_metadata(const char *path, UiPresetEntry *entry) {
     static char json[4096];
     FILE *file = fopen(path, "rb");
     if (file == nullptr) return;
@@ -122,7 +122,7 @@ double json_number(const cJSON *object, const char *key, double fallback) {
     return cJSON_IsNumber(item) ? item->valuedouble : fallback;
 }
 
-void add_widget_controls(const cJSON *widget, EezPageControls *out) {
+void add_widget_controls(const cJSON *widget, UiPageControls *out) {
     const char *type = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(widget, "type"));
     const char *id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(widget, "id"));
     if (type == nullptr || id == nullptr) return;
@@ -142,9 +142,9 @@ void add_widget_controls(const cJSON *widget, EezPageControls *out) {
     const cJSON *entries = cJSON_GetObjectItemCaseSensitive(layer_entry, is_button ? "buttons" : "knobs");
     const cJSON *bindings = cJSON_GetObjectItemCaseSensitive(params, "bindings");
 
-    for (int i = 0; i < count && static_cast<size_t>(i) < max_count && out->count < EEZ_PAGE_CONTROL_CAPACITY; ++i) {
+    for (int i = 0; i < count && static_cast<size_t>(i) < max_count && out->count < UI_PAGE_CONTROL_CAPACITY; ++i) {
         const cJSON *entry = cJSON_GetArrayItem(entries, i);
-        EezPageControl &control = out->controls[out->count++];
+        UiPageControl &control = out->controls[out->count++];
         control = {};
         snprintf(control.widget_id, sizeof(control.widget_id), "%s", id);
         const char *widget_label = label != nullptr ? label : id;
@@ -192,7 +192,7 @@ void add_widget_controls(const cJSON *widget, EezPageControls *out) {
 // Parses each widget of one "pages.<section>.widgets" array on its own, so big non-control
 // widgets (e.g. wavetables) never become cJSON trees.
 void add_section_controls(const char *pages, const char *pages_end, const char *section, const char *page_id,
-                          EezPageControls *out) {
+                          UiPageControls *out) {
     const char *object = find_json_value(pages, pages_end, section);
     const char *object_end = object != nullptr && *object == '{' ? skip_json_container(object, pages_end) : nullptr;
     const char *array = object_end != nullptr ? find_json_value(object, object_end, "widgets") : nullptr;
@@ -242,7 +242,7 @@ const char *display_preset_text() {
 } // namespace
 #endif
 
-extern "C" bool eez_read_knob_activity(KnobActivity *activity) {
+extern "C" bool ui_read_knob_activity(KnobActivity *activity) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     return activity != nullptr && Feature::Synth::engine().readKnobActivity(*activity);
 #else
@@ -258,7 +258,7 @@ extern "C" bool oled_read_knob_activity(KnobActivity *activity) {
 #endif
 }
 
-extern "C" bool eez_synth_status(EezSynthStatus *status) {
+extern "C" bool ui_synth_status(UiSynthStatus *status) {
     if (status == nullptr) return false;
     *status = {};
 #if defined(CONFIG_APP_ENABLE_SYNTH)
@@ -289,7 +289,7 @@ extern "C" bool eez_synth_status(EezSynthStatus *status) {
 #endif
 }
 
-extern "C" void eez_network_ip(char *out, size_t out_size) {
+extern "C" void ui_network_ip(char *out, size_t out_size) {
     if (out == nullptr || out_size == 0) return;
     snprintf(out, out_size, "--");
 
@@ -306,7 +306,7 @@ extern "C" void eez_network_ip(char *out, size_t out_size) {
 #endif
 }
 
-extern "C" bool eez_autosave_get(void) {
+extern "C" bool ui_autosave_get(void) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     return synth::deviceSettings().paramAutosave;
 #else
@@ -314,7 +314,7 @@ extern "C" bool eez_autosave_get(void) {
 #endif
 }
 
-extern "C" void eez_autosave_set(bool on) {
+extern "C" void ui_autosave_set(bool on) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     synth::deviceSettings().paramAutosave = on;
     Feature::Synth::request_device_settings_save(); // written in the next output pause
@@ -328,7 +328,7 @@ extern "C" void eez_autosave_set(bool on) {
 #endif
 }
 
-extern "C" bool eez_save_parameters(void) {
+extern "C" bool ui_save_parameters(void) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     return paramjournal::saveNow();
 #else
@@ -336,7 +336,7 @@ extern "C" bool eez_save_parameters(void) {
 #endif
 }
 
-extern "C" bool eez_wifi_available(void) {
+extern "C" bool ui_wifi_available(void) {
 #if defined(CONFIG_APP_ENABLE_WIFI)
     return true;
 #else
@@ -344,7 +344,7 @@ extern "C" bool eez_wifi_available(void) {
 #endif
 }
 
-extern "C" void eez_wifi_configured_ssid(char *out, size_t out_size) {
+extern "C" void ui_wifi_configured_ssid(char *out, size_t out_size) {
     if (out == nullptr || out_size == 0) return;
     out[0] = '\0';
 #if defined(CONFIG_APP_ENABLE_WIFI)
@@ -352,7 +352,7 @@ extern "C" void eez_wifi_configured_ssid(char *out, size_t out_size) {
 #endif
 }
 
-extern "C" void eez_wifi_status(char *out, size_t out_size) {
+extern "C" void ui_wifi_status(char *out, size_t out_size) {
     if (out == nullptr || out_size == 0) return;
     out[0] = '\0';
 #if defined(CONFIG_APP_ENABLE_WIFI)
@@ -367,7 +367,7 @@ extern "C" void eez_wifi_status(char *out, size_t out_size) {
 #endif
 }
 
-extern "C" bool eez_wifi_apply(const char *ssid, const char *password) {
+extern "C" bool ui_wifi_apply(const char *ssid, const char *password) {
 #if defined(CONFIG_APP_ENABLE_WIFI)
     if (ssid == nullptr) return false;
     // The password field is never pre-filled: left empty for the network that is already
@@ -388,7 +388,7 @@ extern "C" bool eez_wifi_apply(const char *ssid, const char *password) {
 #endif
 }
 
-extern "C" bool eez_wifi_scan_start(void) {
+extern "C" bool ui_wifi_scan_start(void) {
 #if defined(CONFIG_APP_ENABLE_WIFI)
     return Feature::WiFi::scan_start();
 #else
@@ -396,15 +396,15 @@ extern "C" bool eez_wifi_scan_start(void) {
 #endif
 }
 
-extern "C" int eez_wifi_scan_poll(EezWifiScan *out) {
+extern "C" int ui_wifi_scan_poll(UiWifiScan *out) {
 #if defined(CONFIG_APP_ENABLE_WIFI)
     switch (Feature::WiFi::scan_state()) {
     case Feature::WiFi::ScanState::Running:
         return 0;
     case Feature::WiFi::ScanState::Done: {
         if (out == nullptr) return -1;
-        const int count = Feature::WiFi::async_scan_count < EEZ_WIFI_SCAN_CAPACITY ? Feature::WiFi::async_scan_count
-                                                                                 : EEZ_WIFI_SCAN_CAPACITY;
+        const int count = Feature::WiFi::async_scan_count < UI_WIFI_SCAN_CAPACITY ? Feature::WiFi::async_scan_count
+                                                                                 : UI_WIFI_SCAN_CAPACITY;
         out->count = static_cast<uint16_t>(count);
         for (int i = 0; i < count; ++i) {
             const auto &found = Feature::WiFi::async_scan_results[i];
@@ -425,26 +425,26 @@ extern "C" int eez_wifi_scan_poll(EezWifiScan *out) {
 #endif
 }
 
-extern "C" bool eez_list_presets(EezPresetList *list) {
+extern "C" bool ui_list_presets(UiPresetList *list) {
     if (list == nullptr) return false;
     memset(list, 0, sizeof(*list));
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     list->count = 1;
-    EezPresetEntry *current = &list->entries[0];
+    UiPresetEntry *current = &list->entries[0];
     // During a safe start nothing is loaded; picking this entry loads the unnamed slot as usual.
     snprintf(current->display_name, sizeof(current->display_name), safestart::active() ? "Safe start" : "Current");
     read_preset_metadata(presetpaths::unnamedPath(), current);
 
     DIR *dir = opendir(presetpaths::kDir);
     dirent *entry;
-    while (dir != nullptr && (entry = readdir(dir)) != nullptr && list->count < EEZ_PRESET_CAPACITY) {
+    while (dir != nullptr && (entry = readdir(dir)) != nullptr && list->count < UI_PRESET_CAPACITY) {
         const char *file_name = entry->d_name;
         const size_t length = strlen(file_name);
         if (file_name[0] == '.' || length < 6 || strcmp(file_name, "current.json") == 0 ||
             strcmp(file_name + length - 5, ".json") != 0)
             continue;
 
-        EezPresetEntry *preset = &list->entries[list->count];
+        UiPresetEntry *preset = &list->entries[list->count];
         snprintf(preset->file_name, sizeof(preset->file_name), "%.*s", static_cast<int>(length - 5), file_name);
         if (!presetpaths::isSafeName(preset->file_name)) continue;
         snprintf(preset->display_name, sizeof(preset->display_name), "%.*s", static_cast<int>(length - 5), file_name);
@@ -468,7 +468,7 @@ extern "C" bool eez_list_presets(EezPresetList *list) {
     return true;
 }
 
-extern "C" bool eez_list_tabs(EezTabList *list) {
+extern "C" bool ui_list_tabs(UiTabList *list) {
     if (list == nullptr) return false;
     memset(list, 0, sizeof(*list));
 #if defined(CONFIG_APP_ENABLE_SYNTH)
@@ -478,8 +478,8 @@ extern "C" bool eez_list_tabs(EezTabList *list) {
 
     // Same tabs main.js's restoreGeneratorPageStructure() builds: base sound page,
     // the extra sound pages from uiPages, then the fixed FX page.
-    const char *ids[EEZ_TAB_CAPACITY] = {"generator"};
-    const char *titles[EEZ_TAB_CAPACITY] = {"Sound Generation"};
+    const char *ids[UI_TAB_CAPACITY] = {"generator"};
+    const char *titles[UI_TAB_CAPACITY] = {"Sound Generation"};
     size_t tab_count = 1;
     auto find_tab = [&](const char *id) {
         for (size_t i = 0; i < tab_count; ++i)
@@ -496,7 +496,7 @@ extern "C" bool eez_list_tabs(EezTabList *list) {
             if (has_title) titles[0] = title;
             continue;
         }
-        if (strcmp(id, "fx") == 0 || find_tab(id) < tab_count || tab_count >= EEZ_TAB_CAPACITY - 1) continue;
+        if (strcmp(id, "fx") == 0 || find_tab(id) < tab_count || tab_count >= UI_TAB_CAPACITY - 1) continue;
         ids[tab_count] = id;
         titles[tab_count++] = has_title ? title : id;
     }
@@ -504,7 +504,7 @@ extern "C" bool eez_list_tabs(EezTabList *list) {
     titles[tab_count++] = "FX & Masteroutput";
 
     // restorePageTabOrder(): tabs named in uiTabOrder first, then any it left out.
-    bool added[EEZ_TAB_CAPACITY] = {};
+    bool added[UI_TAB_CAPACITY] = {};
     auto add_tab = [&](size_t i) {
         if (i >= tab_count || added[i]) return;
         added[i] = true;
@@ -525,7 +525,7 @@ extern "C" bool eez_list_tabs(EezTabList *list) {
 #endif
 }
 
-extern "C" bool eez_list_page_controls(const char *page_id, EezPageControls *out) {
+extern "C" bool ui_list_page_controls(const char *page_id, UiPageControls *out) {
     if (page_id == nullptr || out == nullptr) return false;
     out->count = 0;
 #if defined(CONFIG_APP_ENABLE_SYNTH)
@@ -539,7 +539,7 @@ extern "C" bool eez_list_page_controls(const char *page_id, EezPageControls *out
         add_section_controls(pages, pages_end, "fx", page_id, out);
     }
     // Reading order of the browser canvas: top to bottom, then left to right.
-    std::stable_sort(out->controls, out->controls + out->count, [](const EezPageControl &a, const EezPageControl &b) {
+    std::stable_sort(out->controls, out->controls + out->count, [](const UiPageControl &a, const UiPageControl &b) {
         return a.ui_y != b.ui_y ? a.ui_y < b.ui_y : a.ui_x < b.ui_x;
     });
     return true;
@@ -550,7 +550,7 @@ extern "C" bool eez_list_page_controls(const char *page_id, EezPageControls *out
 
 // Applies a touch change exactly like the browser's live knob/button edit: the same
 // "paramUpdate" frame goes onto the render task's live-param queue.
-extern "C" bool eez_send_control_param(const char *widget_id, bool is_button, uint8_t control_index, const char *key,
+extern "C" bool ui_send_control_param(const char *widget_id, bool is_button, uint8_t control_index, const char *key,
                                        float value) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     QueueHandle_t queue = Feature::Synth::live_param_queue();
@@ -578,7 +578,7 @@ extern "C" bool eez_send_control_param(const char *widget_id, bool is_button, ui
 #endif
 }
 
-extern "C" bool eez_synth_load_preset(const char *name) {
+extern "C" bool ui_synth_load_preset(const char *name) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     return name != nullptr && name[0] != '\0' ? Feature::Synth::request_preset_name(name)
                                                 : Feature::Synth::request_current_preset();
@@ -588,13 +588,13 @@ extern "C" bool eez_synth_load_preset(const char *name) {
 #endif
 }
 
-extern "C" void eez_synth_panic(void) {
+extern "C" void ui_synth_panic(void) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     Feature::Synth::engine().requestPanic();
 #endif
 }
 
-extern "C" void eez_synth_step_preset(int direction) {
+extern "C" void ui_synth_step_preset(int direction) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     if (Feature::Synth::s_presetNavQueue == nullptr) return;
     const int step = direction < 0 ? -1 : 1;

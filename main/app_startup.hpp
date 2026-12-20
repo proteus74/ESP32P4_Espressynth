@@ -29,9 +29,6 @@
 #if defined(CONFIG_APP_ENABLE_SSD1306)
     #include "features/display/display_ssd1306.hpp"
 #endif
-#if defined(CONFIG_APP_DISPLAY_OUTPUT_SPI) && !defined(CONFIG_APP_ENABLE_LVGL)
-    #include "features/display/display_spi.hpp"
-#endif
 
 #if defined(CONFIG_APP_ENABLE_WIFI)
     #include "features/wifi/wifi_manager.hpp"
@@ -238,10 +235,6 @@ inline void init() {
     if (Feature::Web::mount() != ESP_OK) {
         ESP_LOGW(TAG, "www partition unavailable - no boot splash");
     }
-#endif
-
-#if defined(CONFIG_APP_DISPLAY_OUTPUT_SPI) && !defined(CONFIG_APP_ENABLE_LVGL) && CONFIG_APP_DISPLAY_SPI_PIN_CLK >= 0
-    ESP_ERROR_CHECK(Feature::SPIDisplay::init());
 #endif
 
 #if defined(CONFIG_APP_ENABLE_LVGL)

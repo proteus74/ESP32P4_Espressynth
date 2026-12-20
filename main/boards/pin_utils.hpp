@@ -28,20 +28,11 @@ constexpr const char* reserved_pin_name(gpio_num_t pin, const ReservedPin (&list
 }
 
 // Who owns a pin (see BOARD_ASSERT_PIN_FREE below).
-enum class PinOwner { None, BoardReserved, DisplaySpi, UsbDevice, I2c0, I2c1 };
+enum class PinOwner { None, BoardReserved, UsbDevice, I2c0, I2c1 };
 
 constexpr PinOwner pin_owner(gpio_num_t pin) {
     if (pin == GPIO_NUM_NC) return PinOwner::None;
     if (pin_in_list(pin, CurrentBoard::RESERVED_PINS)) return PinOwner::BoardReserved;
-#if defined(CONFIG_APP_DISPLAY_OUTPUT_SPI) && CONFIG_APP_DISPLAY_SPI_PIN_CLK >= 0
-    const int display_pins[] = {CONFIG_APP_DISPLAY_SPI_PIN_CLK, CONFIG_APP_DISPLAY_SPI_PIN_MISO,
-                               CONFIG_APP_DISPLAY_SPI_PIN_MOSI, CONFIG_APP_DISPLAY_SPI_PIN_DC,
-                               CONFIG_APP_DISPLAY_SPI_PIN_CS, CONFIG_APP_DISPLAY_SPI_PIN_RESET,
-                               CONFIG_APP_DISPLAY_SPI_PIN_BACKLIGHT};
-    for (int display_pin : display_pins) {
-        if (pin == display_pin) return PinOwner::DisplaySpi;
-    }
-#endif
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE)
     if (pin == GPIO_NUM_26 || pin == GPIO_NUM_27) return PinOwner::UsbDevice;
 #endif
@@ -57,7 +48,7 @@ constexpr PinOwner pin_owner(gpio_num_t pin) {
 }
 
 // Owner considering only the board's own RESERVED_PINS list (for features whose pins may
-// legitimately share with the I2C/USB/display claims that pin_owner() also checks).
+// legitimately share with the I2C/USB claims that pin_owner() also checks).
 constexpr PinOwner board_pin_owner(gpio_num_t pin) {
     return pin_in_list(pin, CurrentBoard::RESERVED_PINS) ? PinOwner::BoardReserved : PinOwner::None;
 }
@@ -75,7 +66,6 @@ constexpr bool is_pin_reserved(gpio_num_t pin) {
 constexpr const char* pin_owner_text(PinOwner owner) {
     switch (owner) {
         case PinOwner::BoardReserved: return "the board pin ";
-        case PinOwner::DisplaySpi: return "the SPI display (Kconfig APP_DISPLAY_SPI_PIN_*)";
         case PinOwner::UsbDevice:  return "the USB device (GPIO26/27; disable APP_ENABLE_USB_DEVICE or use another pin)";
         case PinOwner::I2c0:       return "I2C0 (Kconfig I2C0_PIN_SDA / I2C0_PIN_SCL)";
         case PinOwner::I2c1:       return "I2C1 (Kconfig I2C1_PIN_SDA / I2C1_PIN_SCL)";
@@ -124,7 +114,7 @@ constexpr PinMessage pin_conflict_message(const char* option, int pin, PinOwner 
 
 // Compile-time "pin must be free" check. On failure the compiler prints one line, e.g.
 //   static assertion failed: PIN CONFLICT: CONFIG_MY_PIN = GPIO53 is already used by the board pin PIN_AUDIO_PA (...)
-// BOARD_ASSERT_PIN_FREE checks every claim (board, display, USB, I2C);
+// BOARD_ASSERT_PIN_FREE checks every claim (board, USB, I2C);
 // BOARD_ASSERT_PIN_NOT_BOARD checks only the board's RESERVED_PINS list.
 #define BOARD_ASSERT_PIN_FREE(pin) \
     static_assert(Board::pin_owner(static_cast<gpio_num_t>(pin)) == Board::PinOwner::None, \

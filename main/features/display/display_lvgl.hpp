@@ -22,10 +22,7 @@
 #include "esp_netif_types.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
-#include "eez_ui_bridge.hpp"
-#if defined(CONFIG_APP_DISPLAY_OUTPUT_SPI)
-#include "display_spi.hpp"
-#endif
+#include "touch_ui.hpp"
 #if defined(CONFIG_APP_DISPLAY_MIPI_JD9165)
     #include "esp_lcd_jd9165.h"
     #include "features/display/jd9165_panel_init.h"
@@ -1022,7 +1019,7 @@ inline void finish_startup_screen() {
     constexpr const char* TAG = "FeatureLVGL";
     if (s_splash_background == nullptr) {
         lvgl_port_lock(0);
-        Feature::EEZUI::start();
+        Feature::TouchUI::start();
         lvgl_port_unlock();
         return;
     }
@@ -1052,9 +1049,9 @@ inline void finish_startup_screen() {
     }
 
     lvgl_port_lock(0);
-    Feature::EEZUI::start();
+    Feature::TouchUI::start();
     // Paint populated labels behind the still-opaque splash before its first
-    // transparent frame can reveal the generated EEZ placeholder texts.
+    // transparent frame can reveal still-empty status texts.
     lv_refr_now(nullptr);
     lv_obj_fade_out(s_splash_background, kSplashFadeMs, 0);
     lvgl_port_unlock();
@@ -1074,7 +1071,7 @@ inline void finish_startup_screen() {
     ESP_LOGI(TAG, "Splash: fade complete; LVGL status UI ready");
 #else
     lvgl_port_lock(0);
-    Feature::EEZUI::start();
+    Feature::TouchUI::start();
     lvgl_port_unlock();
 #endif
 }
@@ -1118,17 +1115,14 @@ static bool dsi_panel_responds(esp_lcd_panel_io_handle_t io) {
 #endif
 
 /**
- * @brief Initialize the selected MIPI/SPI panel and LVGL screen.
+ * @brief Initialize the selected MIPI/RGB panel and LVGL screen.
  * @return ESP_ERR_NOT_FOUND if the display is an optional add-on and none answers: nothing is
  *         started for it (no LVGL, no tasks) and the caller carries on without a display.
  */
 inline esp_err_t init() {
     constexpr const char* TAG = "FeatureLVGL";
 
-#if defined(CONFIG_APP_DISPLAY_OUTPUT_SPI)
-    ESP_RETURN_ON_ERROR(Feature::SPIDisplay::init(), TAG, "SPI display initialization failed");
-    esp_lcd_panel_handle_t panel = Feature::SPIDisplay::panel;
-#elif defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
+#if defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
     ESP_LOGI(TAG, "Initializing RGB display for %s (%dx%d)", CurrentBoard::BOARD_NAME,
              CurrentBoard::DISPLAY_NATIVE_WIDTH, CurrentBoard::DISPLAY_NATIVE_HEIGHT);
 
@@ -1324,7 +1318,7 @@ inline esp_err_t init() {
                             "Backlight enable failed");
     }
 
-#endif // CONFIG_APP_DISPLAY_OUTPUT_SPI
+#endif // CONFIG_APP_DISPLAY_OUTPUT_RGB
 
     lvgl_port_cfg_t lvgl_config = ESP_LVGL_PORT_INIT_CONFIG();
     // Library default is task_affinity = -1 (unpinned); this project pins every task it
@@ -1332,7 +1326,7 @@ inline esp_err_t init() {
     // work instead of leaving it free to migrate.
     lvgl_config.task_affinity = App::MAIN_CORE;
     lvgl_config.task_max_sleep_ms = 33;
-    // 8 KiB: a little above the port default (7 KiB) for the EEZ UI callbacks.
+    // 8 KiB: a little above the port default (7 KiB) for the touch UI callbacks.
     lvgl_config.task_stack = 8 * 1024; // measured peak use ~4.5 KiB (the splash is decoded on the init task, not here)
     ESP_RETURN_ON_ERROR(lvgl_port_init(&lvgl_config), TAG, "LVGL port initialization failed");
 
@@ -1346,32 +1340,7 @@ inline esp_err_t init() {
         image_handlers->buf_malloc_cb = image_cache_buf_malloc;
         image_handlers->buf_free_cb = image_cache_buf_free;
     }
-#if defined(CONFIG_APP_DISPLAY_OUTPUT_SPI)
-    lvgl_port_display_cfg_t display_config = {};
-    display_config.io_handle = Feature::SPIDisplay::io;
-    display_config.panel_handle = panel;
-    display_config.hres = CONFIG_APP_DISPLAY_WIDTH;
-    display_config.vres = CONFIG_APP_DISPLAY_HEIGHT;
-    display_config.buffer_size = CONFIG_APP_DISPLAY_WIDTH * Feature::SPIDisplay::buffer_lines;
-    display_config.double_buffer = true;
-    display_config.color_format = LV_COLOR_FORMAT_RGB565;
-    display_config.flags.buff_dma = true;
-    display_config.flags.swap_bytes = true;
-    display_config.rotation.swap_xy = CONFIG_APP_DISPLAY_WIDTH > 240;
-    display_config.rotation.mirror_x = CONFIG_APP_DISPLAY_WIDTH > 240;
-    lv_display_t* display = lvgl_port_add_disp(&display_config);
-#if APP_BOOT_SPLASH
-    if (display != nullptr) {
-        lv_display_add_event_cb(display, [](lv_event_t* event) {
-            auto* screen = static_cast<lv_display_t*>(lv_event_get_target(event));
-            if (lv_display_flush_is_last(screen) &&
-                s_splash_frame_pending.exchange(false, std::memory_order_acq_rel)) {
-                s_splash_visible_since.store(xTaskGetTickCount(), std::memory_order_release);
-            }
-        }, LV_EVENT_FLUSH_FINISH, nullptr);
-    }
-#endif
-#elif defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
+#if defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
     lv_display_t* display = create_rgb_display(panel);
 #elif defined(CONFIG_BOARD_JC1060P470C_7_INCH)
     // The panel is natively landscape, so LVGL renders in the panel's own orientation.
@@ -1536,7 +1505,7 @@ inline esp_err_t init() {
     }
 #endif
 
-    Feature::EEZUI::init();
+    Feature::TouchUI::init();
 #if APP_BOOT_SPLASH
     show_splash_screen(display); // no-op (logged) when splash.jpg is missing or undecodable
 #endif

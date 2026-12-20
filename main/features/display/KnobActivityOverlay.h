@@ -6,11 +6,9 @@
 #include <vector>
 
 #include "lvgl.h"
-#include "screens.h"
 #include "features/synth/KnobActivity.h"
 #include "features/display/PortDisplayLabels.h"
-#include "esp_log.h"
-#include "features/display/MidiButtonCard.h"
+#include "features/display/touch_ui_widgets.hpp"
 
 class KnobActivityOverlay
 {
@@ -62,7 +60,7 @@ class KnobActivityOverlay
         };
         label(card.value, value);
         label(card.name, activity.name);
-        label(card.device, activity.device[0] ? activity.device : "Nicht verbunden");
+        label(card.device, activity.device[0] ? activity.device : "Not connected");
         label(card.port, portlabels::display(static_cast<NodeType>(activity.targetType), activity.port));
         char nodeValue[24] = "";
         if (activity.targetId[0])
@@ -83,14 +81,13 @@ class KnobActivityOverlay
         const int availableHeight = lv_display_get_vertical_resolution(nullptr) - 32;
         const bool hasEnvelope = std::any_of(cards_.begin(), cards_.end(), [](const Card &card) { return card.activity.isEnvelope; });
         const int cellWidth = hasEnvelope ? 206 : 161;
-        const bool hasButtonOrEnvelope = std::any_of(cards_.begin(), cards_.end(), [](const Card &card) { return card.activity.isButton || card.activity.isEnvelope; });
-        const int rowHeight = hasButtonOrEnvelope ? 150 : 95;
+        const int rowHeight = hasEnvelope ? kUiEnvelopeHeight : kUiCardHeight;
         const int columns = std::max(1, (availableWidth - 4) / (cellWidth + 12));
         const int count = static_cast<int>(cards_.size());
         const int usedColumns = std::min(count, columns);
         const int rows = (count + columns - 1) / columns;
-        lv_obj_set_size(panel_, usedColumns * cellWidth + (usedColumns - 1) * 12 + 16,
-                        std::min(availableHeight, rows * rowHeight + (rows - 1) * 12 + 16));
+        lv_obj_set_size(panel_, usedColumns * cellWidth + (usedColumns - 1) * 12 + 18, // 2 x (8 padding + 1 frame)
+                        std::min(availableHeight, rows * rowHeight + (rows - 1) * 12 + 18));
         lv_obj_center(panel_);
     }
 
@@ -107,11 +104,14 @@ class KnobActivityOverlay
         {
             if (panel_ == nullptr)
             {
-                panel_ = lv_obj_create(lv_layer_top());
+                panel_ = ui_box(lv_layer_top());
+                ui_card(panel_);
+                lv_obj_set_style_border_color(panel_, UI_C_ACCENT, 0);
+                lv_obj_set_style_radius(panel_, 8, 0);
+                lv_obj_add_flag(panel_, LV_OBJ_FLAG_SCROLLABLE);
                 lv_obj_set_style_pad_all(panel_, 8, 0);
                 lv_obj_set_style_pad_row(panel_, 12, 0);
                 lv_obj_set_style_pad_column(panel_, 12, 0);
-                lv_obj_set_style_border_width(panel_, 0, 0);
                 lv_obj_set_flex_flow(panel_, LV_FLEX_FLOW_ROW_WRAP);
                 lv_obj_clear_flag(panel_, LV_OBJ_FLAG_CLICKABLE);
                 lv_obj_set_scroll_dir(panel_, LV_DIR_VER);
@@ -125,66 +125,47 @@ class KnobActivityOverlay
                 spare_.erase(reuse);
                 lv_obj_set_parent(card.root, panel_);
             } else {
-            card.root = lv_obj_create(panel_);
-            lv_obj_set_size(card.root, activity.isEnvelope ? 200 : (activity.isButton ? 150 : 155), (activity.isButton || activity.isEnvelope) ? 150 : 95);
-            lv_obj_set_style_margin_hor(card.root, 3, 0);
-            lv_obj_set_style_pad_all(card.root, 0, 0);
-            lv_obj_set_style_border_width(card.root, 0, 0);
-            lv_obj_set_style_bg_opa(card.root, LV_OPA_TRANSP, 0);
-            lv_obj_clear_flag(card.root, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-            // EEZ's reusable factories write their handles into objects[].
-            // Capture them under the LVGL lock and immediately restore screen handles.
-            const objects_t screenObjects = objects;
-            auto **handles = reinterpret_cast<lv_obj_t **>(&objects);
-            if (activity.isEnvelope)
-            {
-                create_user_widget_envelope(card.root, 0);
-                card.name = handles[0];
-                card.chart = handles[1];
-                lv_obj_clear_flag(card.chart, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-                lv_chart_set_type(card.chart, LV_CHART_TYPE_SCATTER);
-                lv_chart_set_point_count(card.chart, 6);
-                lv_chart_set_range(card.chart, LV_CHART_AXIS_PRIMARY_X, 0, 1000);
-                lv_chart_set_range(card.chart, LV_CHART_AXIS_PRIMARY_Y, 0, 1000);
-                lv_chart_set_div_line_count(card.chart, 4, 0);
-                lv_obj_set_style_pad_all(card.chart, 8, 0);
-                lv_obj_set_style_line_width(card.chart, 2, LV_PART_ITEMS);
-                lv_obj_set_style_size(card.chart, 4, 4, LV_PART_INDICATOR);
-                card.series = lv_chart_add_series(card.chart, lv_color_hex(0x32bbed), LV_CHART_AXIS_PRIMARY_Y);
-            }
-            else if (activity.isButton)
-            {
-                create_user_widget_midi_button(card.root, 0);
-                card.bar = nullptr;
-                card.value = handles[0];
-                card.device = handles[1];
-                card.port = handles[2];
-                card.name = handles[3];
-                card.nodeValue = handles[4];
-                // Display only, not pressable.
-                if (lv_obj_t *button = midiButtonOf(card.root)) lv_obj_clear_flag(button, LV_OBJ_FLAG_CLICKABLE);
-            }
-            else
-            {
-                create_user_widget_knob(card.root, 0);
-                const KnobHandles knob = KnobHandles::from(handles);
-                if (!knob.valid())
+                if (activity.isEnvelope)
                 {
-                    objects = screenObjects;
-                    ESP_LOGE("KnobOverlay", "Knob widget handle order does not match firmware (screens.c re-exported?)");
-                    lv_obj_delete(card.root);
-                    return;
+                    const UiEnvelopeCard widget = ui_envelope_card(panel_);
+                    card.root = widget.root;
+                    card.name = widget.name;
+                    card.chart = widget.chart;
+                    lv_obj_clear_flag(card.chart, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+                    lv_chart_set_type(card.chart, LV_CHART_TYPE_SCATTER);
+                    lv_chart_set_point_count(card.chart, 6);
+                    lv_chart_set_range(card.chart, LV_CHART_AXIS_PRIMARY_X, 0, 1000);
+                    lv_chart_set_range(card.chart, LV_CHART_AXIS_PRIMARY_Y, 0, 1000);
+                    lv_chart_set_div_line_count(card.chart, 4, 0);
+                    lv_obj_set_style_pad_all(card.chart, 8, 0);
+                    lv_obj_set_style_line_width(card.chart, 2, LV_PART_ITEMS);
+                    lv_obj_set_style_size(card.chart, 4, 4, LV_PART_INDICATOR);
+                    card.series = lv_chart_add_series(card.chart, UI_C_LCD, LV_CHART_AXIS_PRIMARY_Y);
                 }
-                card.bar = knob.bar;
-                card.value = knob.value;
-                card.device = knob.device;
-                card.port = knob.port;
-                card.name = knob.name;
-                card.nodeValue = knob.nodeValue;
-                lv_bar_set_range(card.bar, 0, 127);
-                lv_obj_clear_flag(card.bar, LV_OBJ_FLAG_CLICKABLE);
-            }
-            objects = screenObjects;
+                else if (activity.isButton)
+                {
+                    const UiButtonCard widget = ui_button_card(panel_);
+                    card.root = widget.root;
+                    card.bar = nullptr;
+                    card.value = widget.value;
+                    card.device = widget.device;
+                    card.port = widget.port;
+                    card.name = widget.name;
+                    card.nodeValue = widget.nodeValue;
+                    lv_obj_clear_flag(widget.button, LV_OBJ_FLAG_CLICKABLE); // display only
+                }
+                else
+                {
+                    const UiKnobCard widget = ui_knob_card(panel_);
+                    card.root = widget.root;
+                    card.bar = widget.bar;
+                    card.value = widget.value;
+                    card.device = widget.device;
+                    card.port = widget.port;
+                    card.name = widget.name;
+                    card.nodeValue = widget.nodeValue;
+                }
+                lv_obj_set_style_margin_hor(card.root, 3, 0);
             }
             card.activity = activity;
             cards_.push_back(card);
@@ -222,7 +203,7 @@ public:
         layoutDirty_ = false;
     }
 
-    // Prepare the reusable EEZ widgets behind the startup splash, before first CC.
+    // Prepare reusable cards behind the startup splash, before the first CC.
     void warmup()
     {
         if (sparePanel_ != nullptr) return;

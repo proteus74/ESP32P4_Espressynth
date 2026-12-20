@@ -2,7 +2,7 @@
 
 #include "app_core.hpp"
 #include "boards/board_init.hpp"
-#include "eez_ui_bridge.hpp"
+#include "touch_ui.hpp"
 #include "features/display/PortDisplayLabels.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
@@ -145,12 +145,12 @@ inline void draw_line_fmt(int line, const char* format, ...) {
 }
 
 // Same values as the large display's status bar, one 1x line each.
-inline void draw_status(const EezSynthStatus& status, float core0) {
+inline void draw_status(const UiSynthStatus& status, float core0) {
     constexpr size_t mib = 1024 * 1024;
     const unsigned psram_free = static_cast<unsigned>((heap_caps_get_free_size(MALLOC_CAP_SPIRAM) * 10ULL + mib / 2) / mib);
     const unsigned psram_total = static_cast<unsigned>((heap_caps_get_total_size(MALLOC_CAP_SPIRAM) * 10ULL + mib / 2) / mib);
     char ip[24] = {};
-    eez_network_ip(ip, sizeof(ip));
+    ui_network_ip(ip, sizeof(ip));
     draw_line_fmt(0, "%u %s", static_cast<unsigned>(status.preset_number), status.preset_name);
     draw_line_fmt(1, "%.2f BPM V%u/%u", static_cast<double>(status.master_clock_bpm),
                   status.active_voices, status.maximum_voices);
@@ -169,7 +169,7 @@ inline void draw_status(const EezSynthStatus& status, float core0) {
 constexpr int64_t PRESET_NUMBER_US = 1200000;
 constexpr int64_t PRESET_NAME_US = 3000000;
 
-inline void draw_preset_splash(const EezSynthStatus& status, bool number) {
+inline void draw_preset_splash(const UiSynthStatus& status, bool number) {
     if (!number) {
         draw_centered(status.preset_name[0] ? status.preset_name : "Kein Preset");
         return;
@@ -270,8 +270,8 @@ inline void update_task(void*) {
             previous_us = now_us;
             previous_idle = idle;
         }
-        EezSynthStatus status = {};
-        eez_synth_status(&status);
+        UiSynthStatus status = {};
+        ui_synth_status(&status);
         if (status.preset_change_sequence != preset_sequence) {
             if (running) preset_changed_us = now_us;
             preset_sequence = status.preset_change_sequence;

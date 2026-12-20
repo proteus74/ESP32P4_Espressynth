@@ -171,7 +171,7 @@ ESP32P4_Espressynth/
 ├── data/                web editor (index.html, static/js, help pages), flashed to the www partition
 ├── littlefs_data/       seed data: presets, FM8 banks, samples, soundfonts
 ├── coprocessor_fw/      ESP32-C6 co-processor firmware
-├── eezstudio/           touch UI project (EEZ Studio)
+├── eezstudio/           former EEZ Studio layout of the touch UI (reference only, not compiled)
 ├── tools/               deploy.py, latency test, audio engine parity tests
 ├── documentation/       guides, board data sheets, website
 └── partitions.csv       16 MB flash: factory app, slave_fw, www, littlefs

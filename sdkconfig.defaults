@@ -95,7 +95,7 @@ CONFIG_FREERTOS_CORETIMER_SYSTIMER_LVL3=y
 
 # LVGL default theme in dark mode.
 CONFIG_LV_THEME_DEFAULT_DARK=y
-# 33 ms = the RGB panel's ~28 Hz scan-out (12 MHz pixel clock); the EEZ UI timer runs at 33 ms too. Reuse style and rounded-edge calculations.
+# 33 ms = the RGB panel's ~28 Hz scan-out (12 MHz pixel clock); the touch UI timer runs at 33 ms too. Reuse style and rounded-edge calculations.
 CONFIG_LV_DEF_REFR_PERIOD=33
 CONFIG_LV_OBJ_STYLE_CACHE=y
 CONFIG_LV_DRAW_SW_CIRCLE_CACHE_SIZE=16

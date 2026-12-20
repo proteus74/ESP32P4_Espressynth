@@ -171,10 +171,12 @@ menu "Espressynth"
 
                 config CUSTOM_DISPLAY_WIDTH
                     int "Display Width (px)"
+                    range 800 4096
                     default 800
 
                 config CUSTOM_DISPLAY_HEIGHT
                     int "Display Height (px)"
+                    range 480 4096
                     default 480
             endmenu
         endif
@@ -762,9 +764,6 @@ menu "Espressynth"
             config APP_DISPLAY_OUTPUT_MIPI
                 bool "MIPI"
                 depends on BOARD_HAS_VARIABLE_DISPLAY || BOARD_JC8012P4A1 || BOARD_JC1060P470C_7_INCH
-            config APP_DISPLAY_OUTPUT_SPI
-                bool "SPI"
-                depends on BOARD_HAS_VARIABLE_DISPLAY
             config APP_DISPLAY_OUTPUT_RGB
                 bool "RGB (parallel, 16-bit)"
                 depends on BOARD_CUSTOM_P4 || BOARD_CROWPANEL_5INCH
@@ -776,8 +775,7 @@ menu "Espressynth"
 
         config APP_DISPLAY_WIDTH
             int "Display Width (px)" if BOARD_HAS_VARIABLE_DISPLAY
-            range 1 4096
-            default 240 if APP_DISPLAY_OUTPUT_SPI
+            range 800 4096
             default 1280 if BOARD_JC8012P4A1
             default 1024 if BOARD_JC1060P470C_7_INCH || BOARD_IS_WAVESHARE_P4
             default CUSTOM_DISPLAY_WIDTH if BOARD_CUSTOM_P4
@@ -785,32 +783,11 @@ menu "Espressynth"
 
         config APP_DISPLAY_HEIGHT
             int "Display Height (px)" if BOARD_HAS_VARIABLE_DISPLAY
-            range 1 4096
-            default 320 if APP_DISPLAY_OUTPUT_SPI
+            range 480 4096
             default 800 if BOARD_JC8012P4A1
             default 600 if BOARD_JC1060P470C_7_INCH || BOARD_IS_WAVESHARE_P4
             default CUSTOM_DISPLAY_HEIGHT if BOARD_CUSTOM_P4
             default 480
-
-        choice APP_UI_LAYOUT
-            prompt "EEZ UI layout"
-            default APP_UI_LAYOUT_800_480 if BOARD_CROWPANEL_5INCH
-            default APP_UI_LAYOUT_1280_800 if BOARD_JC8012P4A1
-            default APP_UI_LAYOUT_1024_600
-            help
-                Which EEZ Studio UI export (eezstudio/src/ui/<layout>) is compiled in.
-                Only the selected one is built. Defaults follow the board's panel.
-
-            config APP_UI_LAYOUT_1024_600
-                bool "1024x600 (eezstudio/src/ui/1024_800)"
-                depends on BOARD_HAS_VARIABLE_DISPLAY || !(BOARD_CROWPANEL_5INCH || BOARD_JC8012P4A1)
-            config APP_UI_LAYOUT_1280_800
-                bool "1280x800 (eezstudio/src/ui/1280_800)"
-                depends on BOARD_HAS_VARIABLE_DISPLAY || BOARD_JC8012P4A1
-            config APP_UI_LAYOUT_800_480
-                bool "800x480 (eezstudio/src/ui/800_480)"
-                depends on BOARD_HAS_VARIABLE_DISPLAY || BOARD_CROWPANEL_5INCH
-        endchoice
 
         if APP_DISPLAY_OUTPUT_MIPI
             choice APP_DISPLAY_MIPI_TYPE
@@ -827,59 +804,10 @@ menu "Espressynth"
             endchoice
         endif
 
-        if APP_DISPLAY_OUTPUT_SPI
-            choice APP_DISPLAY_SPI_TYPE
-                prompt "Display Type"
-                default APP_DISPLAY_SPI_ST7789
-
-                config APP_DISPLAY_SPI_ST7789
-                    bool "ST7789"
-                config APP_DISPLAY_SPI_ILI9341
-                    bool "ILI9341"
-            endchoice
-
-            config APP_DISPLAY_SPI_PIN_CLK
-                int "GPIO SPI CLK (-1 = disabled)"
-                range -1 54
-                default -1
-
-            config APP_DISPLAY_SPI_PIN_MISO
-                int "GPIO SPI MISO (-1 = disabled)"
-                range -1 54
-                default -1
-
-            config APP_DISPLAY_SPI_PIN_MOSI
-                int "GPIO SPI MOSI (-1 = disabled)"
-                range -1 54
-                default -1
-
-            config APP_DISPLAY_SPI_PIN_DC
-                int "GPIO SPI D/C (-1 = disabled)"
-                range -1 54
-                default -1
-
-            config APP_DISPLAY_SPI_PIN_CS
-                int "GPIO SPI CS (-1 = disabled)"
-                range -1 54
-                default -1
-
-            config APP_DISPLAY_SPI_PIN_RESET
-                int "GPIO SPI RESET (-1 = disabled)"
-                range -1 54
-                default -1
-
-            config APP_DISPLAY_SPI_PIN_BACKLIGHT
-                int "GPIO SPI BACKLIGHT (-1 = disabled)"
-                range -1 54
-                default -1
-
-        endif
-
         config APP_ENABLE_LVGL
             bool "Enable LVGL GUI Engine"
             default y
             depends on !APP_DISPLAY_OUTPUT_NONE
-            depends on !APP_DISPLAY_OUTPUT_SPI || APP_DISPLAY_SPI_PIN_CLK >= 0
             help
                 Enables LVGL graphics library and display rendering pipeline.
 
