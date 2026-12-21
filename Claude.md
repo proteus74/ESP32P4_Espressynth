@@ -14,10 +14,12 @@ Configuration) and derives its fixed pins/capabilities itself (main/Kconfig.proj
 "Configuration model"). Additional hardware such as WM8960 is not a board default but a feature in menuconfig.
 
 Only exception: `python tools/deploy.py --all` builds release images for all boards except Custom, each in
-`build/boards/<board>/` with a generated sdkconfig (`sdkconfig.defaults` + board choice). Only
+`build/boards/<image>/` with a generated sdkconfig (`sdkconfig.defaults` + board choice + chip revision). Boards that do
+not pin the ESP32-P4 chip revision in the Kconfig (JC8012P4A1, JC1060P470C) get two images, `<board>_v1` and `<board>_v3`:
+a v3 bootloader does not start on a v1.x chip and vice versa. Only
 tools/deploy.py does this, never by hand. `python tools/deploy.py` without `--all` builds the board selected in menuconfig from the
-root `sdkconfig` into `build/`. Result in each case: `build/EspressiveSynths-<board>.bin`.
+root `sdkconfig` into `build/`. Result in each case: `build/EspressiveSynths-<image>.bin`.
 
-Only if `--all` succeeds for all boards: deploy.py replaces `../../../JoLaBi_Homepage/static/firmware/espressynth/`
-(per board partition binaries + ESP Web Tools `manifest.json`, flashable via `/de/projekte/espressynth/flashen` on jolabi.de) and
+Only if `--all` succeeds for all images: deploy.py replaces `../../../JoLaBi_Homepage/static/firmware/espressynth/`
+(per image partition binaries + ESP Web Tools `manifest.json` in `<board>/` or `<board>/v1/` and `<board>/v3/`, flashable via `/de/projekte/espressynth/flashen` on jolabi.de) and
 then increments `FIRMWARE_VERSION` in `main/version.h` by 0.01. Do not increment `main/version.h` by hand.

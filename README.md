@@ -24,8 +24,8 @@ Built with ESP-IDF 6.1 · [Apache License 2.0](LICENSE)
 
 | Board | Display | Audio on board | Notes |
 | --- | --- | --- | --- |
-| JC8012P4A1 | 10.1" 1280x800 MIPI DSI, touch | ES8311 | ESP32-C6 co-processor |
-| JC1060P470C | 7" 1024x600 MIPI DSI, touch | ES8311 | ESP32-C6 co-processor, Ethernet |
+| JC8012P4A1 | 10.1" 1280x800 MIPI DSI, touch | ES8311 | ESP32-P4 v1.x or v3.x (separate images), ESP32-C6 co-processor |
+| JC1060P470C | 7" 1024x600 MIPI DSI, touch | ES8311 | ESP32-P4 v1.x or v3.x (separate images), ESP32-C6 co-processor, Ethernet |
 | Waveshare ESP32-P4-WIFI6-DEV-KIT | none | ES8311 | ESP32-P4 v1.x, Ethernet; WM8960 Audio HAT supported ([wiring](documentation/Boards/Waveshare_ESP32-P4-WIFI6_mit_WM8960_HAT.md)) |
 | Waveshare ESP32-P4-Nano | optional MIPI DSI | ES8311 + mono speaker amp, microphone | ESP32-P4 v1.x, Ethernet, one USB-A port; pin layout like the dev kit ([notes](documentation/Boards/Waveshare_ESP32-P4-Nano.md), not yet run on hardware) |
 | Elecrow CrowPanel Advanced 5" | 5" 800x480 parallel RGB, touch | NS4168 amp, PDM mic | ESP32-P4 v1.x |
@@ -61,7 +61,7 @@ idf.py -p <COM-Port> flash
 idf.py monitor
 ```
 
-`python tools/deploy.py` builds the same merged image as in option A for the board chosen in menuconfig (`build/EspressiveSynths-<board>.bin`). `python tools/deploy.py --all` builds release images for all boards except Custom.
+`python tools/deploy.py` builds the same merged image as in option A for the board chosen in menuconfig (`build/EspressiveSynths-<board>.bin`). `python tools/deploy.py --all` builds release images for all boards except Custom; the JC boards exist with both ESP32-P4 silicon generations and get one image each (`<board>_v1`, `<board>_v3`), because an image built for v3.x does not boot on a v1.x chip and vice versa.
 
 On boards with an ESP32-C6 co-processor, the C6 firmware is built from `coprocessor_fw` and pushed from the P4 over the ESP-Hosted link. See [Co-processor firmware](#co-processor-firmware).
 

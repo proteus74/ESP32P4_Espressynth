@@ -6,16 +6,19 @@ Espressynth deploy script: builds complete merged flash images.
                            (exactly what `idf.py build` builds, including local menuconfig settings)
   python tools/deploy.py --all   every board of the "Target Board" choice in main/Kconfig.projbuild
                            except the custom board (new boards there are picked up automatically).
-                           Each board gets its own build dir build/boards/<board>/ with a generated sdkconfig
-                           (sdkconfig.defaults + the board choice). The root sdkconfig is NOT used:
-                           release images must not depend on local menuconfig tweaks (or carry the
-                           local Wi-Fi credentials).
-                           When every board succeeds, the images are also published to the website
-                           (JoLaBi_Homepage/static/firmware/espressynth/<board>/: partition binaries plus an
-                           ESP Web Tools manifest.json, flashable from the browser) and FIRMWARE_VERSION
-                           in main/version.h is raised by 0.01 for the next release.
+                           A board that does not pin the ESP32-P4 chip revision in the Kconfig is sold
+                           with both silicon generations and gets two images, <board>_v1 and <board>_v3.
+                           Each image gets its own build dir build/boards/<image>/ with a generated sdkconfig
+                           (sdkconfig.defaults + the board choice + the chip revision). The root sdkconfig
+                           is NOT used: release images must not depend on local menuconfig tweaks (or carry
+                           the local Wi-Fi credentials).
+                           When every image succeeds, they are also published to the website
+                           (JoLaBi_Homepage/static/firmware/espressynth/<board>/, or <board>/v1/ and
+                           <board>/v3/: partition binaries plus an ESP Web Tools manifest.json, flashable
+                           from the browser) and FIRMWARE_VERSION in main/version.h is raised by 0.01 for
+                           the next release.
 
-Each build/EspressiveSynths-<board>.bin contains:
+Each build/EspressiveSynths-<image>.bin contains:
   - bootloader (0x2000) and partition table (0x8000)
   - factory app firmware
   - coprocessor firmware (slave_fw partition, built once, shared by all boards)
@@ -45,6 +48,11 @@ FLASH_SIZE = 16 * 1024 * 1024  # 16 MB
 
 # Skipped by --all: the custom board only has placeholder pins until configured in menuconfig.
 NOT_IN_ALL = {"BOARD_CUSTOM_P4"}
+
+# ESP32-P4 silicon generations ('choice APP_P4_CHIP_REV'). The bootloader of one does not even
+# start on the other (different RAM layout: illegal instruction at its entry, reset loop), and
+# ESP Web Tools only matches the chip family, so each generation needs its own image and manifest.
+CHIP_REVS = {"v1": "APP_P4_CHIP_REV_V1", "v3": "APP_P4_CHIP_REV_V3"}
 
 # Partition offsets and sizes (from partitions.csv)
 PARTITIONS = {
@@ -115,6 +123,13 @@ def board_label(symbol):
     m = re.search(rf'^\s*config {symbol}\s*\n\s*bool "((?:[^"\\]|\\.)*)"', text, re.M)
     return m.group(1).replace('\\"', '"') if m else symbol
 
+def pins_chip_rev(symbol):
+    """True if the board's Kconfig entry selects the pre-v3 chip itself. Such a board gets one
+    image; any other is sold with both silicon generations and gets one image per CHIP_REVS."""
+    text = KCONFIG.read_text(encoding="utf-8")
+    block = re.search(rf"^\s*config {symbol}\s*\n(.*?)^\s*(?:config|endchoice)\b", text, re.S | re.M)
+    return bool(block and re.search(r"^\s*select ESP32P4_SELECTS_REV_LESS_V3\b", block.group(1), re.M))
+
 VERSION_RE = re.compile(r'(#define FIRMWARE_VERSION ")([\d.]+)(")')
 
 def read_version():
@@ -172,8 +187,9 @@ def build_menuconfig_board(boards):
                 f"Building {name} from sdkconfig (firmware, www, littlefs)")
     return name, BUILD_DIR
 
-def build_board(name, symbol):
-    """Build app, www and littlefs images for one board. Returns its build dir, or None on failure."""
+def build_board(name, symbol, rev=None):
+    """Build app, www and littlefs images for one board, for the chip revision `rev` of CHIP_REVS
+    (None: the one the board pins). Returns its build dir, or None on failure."""
     build_dir = BOARDS_BUILD_DIR / name
     ensure_build_dir(build_dir)
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -183,7 +199,7 @@ def build_board(name, symbol):
     # (ESP-Hosted SDIO pins, ...) are only applied to a new config. Unchanged inputs keep it, which
     # saves the CMake re-run of app and bootloader; the build itself is incremental either way.
     board_defaults = build_dir / "board.defaults"
-    board_defaults.write_text(f"CONFIG_{symbol}=y\n")
+    board_defaults.write_text(f"CONFIG_{symbol}=y\n" + (f"CONFIG_{CHIP_REVS[rev]}=y\n" if rev else ""))
     sdkconfig = build_dir / "sdkconfig"
     stamp = build_dir / "sdkconfig.inputs"
     inputs = sdkconfig_inputs_hash(board_defaults)
@@ -243,19 +259,20 @@ def merge_binaries(parts, output):
     print(f"✓ {output.name} ({len(merged) / (1024 * 1024):.1f} MB)")
 
 def publish_web(published, version):
-    """Replace the website's firmware dir with the partition binaries of every board plus one ESP Web
-    Tools manifest per board. Separate parts instead of the merged image: the 16 MB image is mostly
-    0xFF padding the browser would have to download and flash."""
+    """Replace the website's firmware dir with the partition binaries of every image plus one ESP Web
+    Tools manifest each: <board>/, or <board>/<rev>/ for a board with one image per chip revision
+    (the flash page offers the revisions it finds there). Separate parts instead of the merged image:
+    the 16 MB image is mostly 0xFF padding the browser would have to download and flash."""
     print(f"→ Publishing {version} to {WEB_FIRMWARE_DIR}...")
     if WEB_FIRMWARE_DIR.exists():
         shutil.rmtree(WEB_FIRMWARE_DIR)  # boards removed from the Kconfig disappear from the site
-    for name, (symbol, parts) in published.items():
-        board_dir = WEB_FIRMWARE_DIR / name
+    for name, (board, symbol, rev, parts) in published.items():
+        board_dir = WEB_FIRMWARE_DIR / board / (rev or "")
         board_dir.mkdir(parents=True)
         for part, path in parts:
             shutil.copyfile(path, board_dir / f"{part}.bin")
         manifest = {
-            "name": f"Espressynth – {board_label(symbol)}",
+            "name": f"Espressynth – {board_label(symbol)}" + (f" · ESP32-P4 {rev}.x" if rev else ""),
             "version": version,
             "new_install_prompt_erase": True,
             "builds": [{
@@ -287,19 +304,22 @@ def main():
 
     coprocessor_bin = build_coprocessor()
 
-    builds = []  # (name, build dir or None)
+    builds = []  # (image name, board, chip rev or None, build dir or None)
     if build_all:
-        for name, symbol in boards.items():
+        for board, symbol in boards.items():
             if symbol in NOT_IN_ALL:
                 continue
-            print(f"\n{'━' * 20} {name} ({symbol}) {'━' * 20}")
-            builds.append((name, build_board(name, symbol)))
+            for rev in [None] if pins_chip_rev(symbol) else CHIP_REVS:
+                name = f"{board}_{rev}" if rev else board
+                print(f"\n{'━' * 20} {name} ({symbol}) {'━' * 20}")
+                builds.append((name, board, rev, build_board(name, symbol, rev)))
     else:
-        builds.append(build_menuconfig_board(boards))
+        name, build_dir = build_menuconfig_board(boards)
+        builds.append((name, name, None, build_dir))
 
     results = {}
-    published = {}  # name -> (symbol, parts)
-    for name, build_dir in builds:
+    published = {}  # image name -> (board, symbol, chip rev or None, parts)
+    for name, board, rev, build_dir in builds:
         if build_dir is None:
             results[name] = None
             continue
@@ -308,7 +328,7 @@ def main():
             parts = board_parts(build_dir, coprocessor_bin)
             merge_binaries(parts, output)
             results[name] = output
-            published[name] = (boards[name], parts)
+            published[name] = (board, boards[board], rev, parts)
         except (OSError, ValueError) as e:
             print(f"✗ Merging {name} failed: {e}")
             results[name] = None
@@ -318,7 +338,7 @@ def main():
         status = output.relative_to(PROJECT_ROOT) if output else "FAILED"
         print(f"  {'✓' if output else '✗'} {name:<28} {status}")
     print("\n  Flash one image (all partitions at once):")
-    print("  python -m esptool --chip esp32p4 -p <COM-Port> write-flash 0x0 build\\EspressiveSynths-<board>.bin")
+    print("  python -m esptool --chip esp32p4 -p <COM-Port> write-flash 0x0 build\\EspressiveSynths-<image>.bin")
     if not all(results.values()):
         sys.exit(1)
 
