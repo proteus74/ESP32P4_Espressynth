@@ -3,10 +3,11 @@
 #include "app_core.hpp"
 #include "boards/board_config.hpp"
 #include "boards/board_init.hpp"
-#include "boards/pin_utils.hpp"
+#include "features/io/hardware_settings.hpp"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -47,34 +48,6 @@ uint8_t wm8960_convertDBtoSetting(float dB, float offset, float stepSize, float 
 // implementation available, and the user wants direct access to the chip object. So this
 // file owns its own I2S channel (read/write directly via i2s_channel_*) and exposes the
 // wm8960_t control object as-is.
-namespace Feature::Audio {
-namespace {
-// User-configurable pins (Kconfig), shared by Feature::Audio::WM8960 and
-// Feature::Audio::WM8960Button below. Since these can be set to any GPIO, they're checked
-// at compile time against the current board's physically-reserved pins (boards/*.hpp
-// RESERVED_PINS), the "I2C Subsystem" pins (no longer board-fixed either), and each other.
-constexpr gpio_num_t WM8960_PIN_BCLK   = static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_BCLK);
-constexpr gpio_num_t WM8960_PIN_LRCK   = static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_LRCK);
-constexpr gpio_num_t WM8960_PIN_DIN    = static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_DIN);
-constexpr gpio_num_t WM8960_PIN_DOUT   = static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_DOUT);
-constexpr gpio_num_t WM8960_PIN_BUTTON = static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_BUTTON);
-
-BOARD_ASSERT_PIN_FREE(CONFIG_ONBOARD_AUDIO_WM8960_PIN_BCLK);
-BOARD_ASSERT_PIN_FREE(CONFIG_ONBOARD_AUDIO_WM8960_PIN_LRCK);
-BOARD_ASSERT_PIN_FREE(CONFIG_ONBOARD_AUDIO_WM8960_PIN_DIN);
-BOARD_ASSERT_PIN_FREE(CONFIG_ONBOARD_AUDIO_WM8960_PIN_DOUT);
-BOARD_ASSERT_PIN_FREE(CONFIG_ONBOARD_AUDIO_WM8960_PIN_BUTTON);
-static_assert(WM8960_PIN_BCLK != WM8960_PIN_LRCK && WM8960_PIN_BCLK != WM8960_PIN_DIN &&
-              WM8960_PIN_BCLK != WM8960_PIN_DOUT && WM8960_PIN_LRCK != WM8960_PIN_DIN &&
-              WM8960_PIN_LRCK != WM8960_PIN_DOUT && WM8960_PIN_DIN != WM8960_PIN_DOUT,
-              "ONBOARD_AUDIO_WM8960_PIN_{BCLK,LRCK,DIN,DOUT} must all be distinct");
-static_assert(WM8960_PIN_BUTTON == GPIO_NUM_NC ||
-              (WM8960_PIN_BUTTON != WM8960_PIN_BCLK && WM8960_PIN_BUTTON != WM8960_PIN_LRCK &&
-               WM8960_PIN_BUTTON != WM8960_PIN_DIN && WM8960_PIN_BUTTON != WM8960_PIN_DOUT),
-              "ONBOARD_AUDIO_WM8960_PIN_BUTTON conflicts with one of the WM8960 I2S data pins");
-} // namespace
-} // namespace Feature::Audio
-
 namespace Feature::Audio::WM8960Button {
 
 /** @brief Fired once per confirmed (debounced) button press. */
@@ -84,6 +57,7 @@ using EventCallback = void (*)(const Event& event);
 namespace {
 inline EventCallback s_callback         = nullptr;
 inline TaskHandle_t  s_debounce_task    = nullptr;
+inline gpio_num_t    s_pin              = GPIO_NUM_NC;
 constexpr uint32_t   DEBOUNCE_MS        = 50;
 
 // esp_timer is not ISR-safe to call from a GPIO ISR, so debouncing is handed off to a
@@ -98,7 +72,7 @@ void debounce_task(void* /*arg*/) {
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         vTaskDelay(pdMS_TO_TICKS(DEBOUNCE_MS));
-        if (gpio_get_level(WM8960_PIN_BUTTON) != 0) continue; // still active-low pressed?
+        if (gpio_get_level(s_pin) != 0) continue; // still active-low pressed?
         if (s_callback != nullptr) {
             const Event event{};
             s_callback(event);
@@ -121,45 +95,40 @@ inline void set_callback(EventCallback callback) {
  */
 inline esp_err_t init_button() {
     constexpr const char* TAG = "FeatureAudioWM8960Button";
-    // if constexpr, not a plain if: WM8960_PIN_BUTTON is a compile-time constant, and with
-    // the default -1 (GPIO_NUM_NC) a plain runtime "if" still leaves the else branch's
-    // "1ULL << WM8960_PIN_BUTTON" as a constant expression the compiler folds and rejects
-    // (-Werror=shift-count-negative) even though it would never run. if constexpr discards
-    // the untaken branch instead of just skipping it at runtime.
-    if constexpr (WM8960_PIN_BUTTON == GPIO_NUM_NC) {
-        return ESP_ERR_NOT_SUPPORTED;
-    } else {
-        // A GPIO debounce poll, not audio sample data, so this stays on the main core
-        // (see app_core.hpp) rather than the audio core alongside the codec's I2S/I2C work.
-        if (xTaskCreatePinnedToCore(debounce_task, "wm8960_btn", 2048, nullptr, 5, &s_debounce_task,
-                                    App::MAIN_CORE) != pdPASS) {
-            ESP_LOGE(TAG, "Failed to create button debounce task");
-            return ESP_ERR_NO_MEM;
-        }
+    const int button = Feature::Hardware::active().wm8960.button;
+    if (button < 0) return ESP_ERR_NOT_SUPPORTED;
+    s_pin = static_cast<gpio_num_t>(button);
 
-        gpio_config_t io_conf = {};
-        io_conf.intr_type    = GPIO_INTR_NEGEDGE;
-        io_conf.mode          = GPIO_MODE_INPUT;
-        io_conf.pin_bit_mask  = (1ULL << WM8960_PIN_BUTTON);
-        io_conf.pull_up_en    = GPIO_PULLUP_ENABLE;
-        io_conf.pull_down_en  = GPIO_PULLDOWN_DISABLE;
-        gpio_config(&io_conf);
-
-        // First caller wins - nothing else in this codebase installs the shared ISR service yet.
-        esp_err_t err = gpio_install_isr_service(0);
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) { // INVALID_STATE = already installed
-            ESP_LOGE(TAG, "Failed to install GPIO ISR service: %s", esp_err_to_name(err));
-            return err;
-        }
-        err = gpio_isr_handler_add(WM8960_PIN_BUTTON, gpio_isr_handler, nullptr);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to add GPIO ISR handler: %s", esp_err_to_name(err));
-            return err;
-        }
-
-        ESP_LOGI(TAG, "WM8960 button initialized on GPIO%d", WM8960_PIN_BUTTON);
-        return ESP_OK;
+    // A GPIO debounce poll, not audio sample data, so this stays on the main core
+    // (see app_core.hpp) rather than the audio core alongside the codec's I2S/I2C work.
+    if (xTaskCreatePinnedToCore(debounce_task, "wm8960_btn", 2048, nullptr, 5, &s_debounce_task,
+                                App::MAIN_CORE) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create button debounce task");
+        return ESP_ERR_NO_MEM;
     }
+
+    gpio_config_t io_conf = {};
+    io_conf.intr_type    = GPIO_INTR_NEGEDGE;
+    io_conf.mode          = GPIO_MODE_INPUT;
+    io_conf.pin_bit_mask  = (1ULL << s_pin);
+    io_conf.pull_up_en    = GPIO_PULLUP_ENABLE;
+    io_conf.pull_down_en  = GPIO_PULLDOWN_DISABLE;
+    gpio_config(&io_conf);
+
+    // First caller wins - nothing else in this codebase installs the shared ISR service yet.
+    esp_err_t err = gpio_install_isr_service(0);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) { // INVALID_STATE = already installed
+        ESP_LOGE(TAG, "Failed to install GPIO ISR service: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = gpio_isr_handler_add(s_pin, gpio_isr_handler, nullptr);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to add GPIO ISR handler: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    ESP_LOGI(TAG, "WM8960 button initialized on GPIO%d", s_pin);
+    return ESP_OK;
 }
 
 } // namespace Feature::Audio::WM8960Button
@@ -186,6 +155,10 @@ constexpr float    DEFAULT_DAC_VOLUME_DB       = 0.0f;  // digital trim before t
 inline wm8960_t         s_wm8960    = {};
 inline i2s_chan_handle_t s_tx_handle = nullptr;
 inline i2s_chan_handle_t s_rx_handle = nullptr;
+// Interleaved stereo capture FIFO (see read_block_stereo()), allocated by init() only when the
+// ADC is used: a WM8960 that is switched off costs no internal RAM.
+inline constexpr size_t RX_FIFO_FRAMES = 2048;
+inline int16_t* s_rx_fifo = nullptr;
 
 // True DMA-ring-underrun tracking - see the identical comment in es8311_manager.hpp
 // (on_send_q_ovf fires from I2S driver ISR context once the ring has genuinely run out of
@@ -238,7 +211,7 @@ inline void mic_boost_gain_round(float requested_db, uint8_t* out_setting, float
 /**
  * @brief Get the WM8960 control object so callers can drive chip-specific features directly
  *        (any wm8960_* function from the vendored jonlidgard/wm8960 component).
- *        Returns nullptr if ONBOARD_AUDIO_WM8960 init() failed/was not called.
+ *        Returns nullptr if init() failed/was not called.
  */
 inline wm8960_t* get_object() {
     return s_wm8960.handle != nullptr ? &s_wm8960 : nullptr;
@@ -266,17 +239,16 @@ inline bool input_available() {
  *        mid-stream. Called from the render task only (SynthEngine::setWm8960Input()).
  */
 inline void read_block_stereo(float* left, float* right, size_t frames) {
-    constexpr size_t FIFO_FRAMES = 2048;
-    static int16_t fifo[FIFO_FRAMES * 2];
+    int16_t* const fifo = s_rx_fifo;
     static size_t held = 0;
 
-    if (s_rx_handle != nullptr && held < FIFO_FRAMES) {
+    if (s_rx_handle != nullptr && fifo != nullptr && held < RX_FIFO_FRAMES) {
         size_t got_bytes = 0;
-        i2s_channel_read(s_rx_handle, &fifo[held * 2], (FIFO_FRAMES - held) * 2 * sizeof(int16_t),
+        i2s_channel_read(s_rx_handle, &fifo[held * 2], (RX_FIFO_FRAMES - held) * 2 * sizeof(int16_t),
                          &got_bytes, 0);
         held += got_bytes / (2 * sizeof(int16_t));
     }
-    if (frames > held || frames > FIFO_FRAMES) {
+    if (frames > held || frames > RX_FIFO_FRAMES) {
         for (size_t i = 0; i < frames; ++i) left[i] = right[i] = 0.0f;
         return;
     }
@@ -509,27 +481,36 @@ inline void request_input_settings(float pga_db, float boost_db, float adc_db, b
 }
 
 /**
- * @brief Initialize I2S bus and WM8960 codec (ONBOARD_AUDIO_WM8960)
+ * @brief Initialize I2S bus and WM8960 codec. ESP_ERR_NOT_SUPPORTED when it is switched off in the
+ *        hardware settings (features/io/hardware_settings.hpp).
  */
 inline esp_err_t init() {
     constexpr const char* TAG = "FeatureAudioWM8960";
+    const auto& cfg = Feature::Hardware::active().wm8960;
+    if (!cfg.enabled) return ESP_ERR_NOT_SUPPORTED;
     ESP_LOGI(TAG, "Initializing WM8960 codec for %s", CurrentBoard::BOARD_NAME);
 
-    if (WM8960_PIN_BCLK == GPIO_NUM_NC || WM8960_PIN_LRCK == GPIO_NUM_NC ||
-        WM8960_PIN_DOUT == GPIO_NUM_NC) {
-        ESP_LOGW(TAG, "WM8960 playback pins not configured (BCLK/LRCK/DOUT left at -1)");
-        return ESP_ERR_NOT_SUPPORTED;
+    const auto pin_bclk = static_cast<gpio_num_t>(cfg.bclk);
+    const auto pin_lrck = static_cast<gpio_num_t>(cfg.lrck);
+    const auto pin_din  = static_cast<gpio_num_t>(cfg.din);
+    const auto pin_dout = static_cast<gpio_num_t>(cfg.dout);
+    const int i2s_port = Feature::Hardware::i2s_ports().wm8960;
+    const bool enable_rx = pin_din != GPIO_NUM_NC;
+
+    if (enable_rx && s_rx_fifo == nullptr) {
+        s_rx_fifo = static_cast<int16_t*>(heap_caps_malloc(RX_FIFO_FRAMES * 2 * sizeof(int16_t),
+                                                           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (s_rx_fifo == nullptr) {
+            ESP_LOGE(TAG, "No memory for the capture FIFO");
+            return ESP_ERR_NO_MEM;
+        }
     }
 
-    const int i2s_port = CONFIG_ONBOARD_AUDIO_WM8960_I2S_PORT;
-    const bool enable_rx = WM8960_PIN_DIN != GPIO_NUM_NC;
-
-    // --- I2C control interface (register access, port selected via
-    // ONBOARD_AUDIO_WM8960_I2C_PORT - see "I2C Subsystem" Kconfig) ---
-    const int i2c_port = CONFIG_ONBOARD_AUDIO_WM8960_I2C_PORT;
+    // --- I2C control interface (register access) ---
+    const int i2c_port = cfg.i2c_port;
     i2c_master_bus_handle_t i2c_bus = Board::get_i2c_bus_handle(i2c_port);
     if (i2c_bus == nullptr) {
-        ESP_LOGE(TAG, "I2C port %d not enabled - check I2C Subsystem Kconfig", i2c_port);
+        ESP_LOGE(TAG, "I2C port %d is not running", i2c_port);
         return ESP_ERR_INVALID_STATE;
     }
     s_wm8960.i2c_config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
@@ -709,10 +690,10 @@ inline esp_err_t init() {
             static_cast<i2s_data_bit_width_t>(BITS_PER_SAMPLE), I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
             .mclk = GPIO_NUM_NC, // WM8960 board has its own onboard MCLK oscillator
-            .bclk = WM8960_PIN_BCLK,
-            .ws   = WM8960_PIN_LRCK,
-            .dout = WM8960_PIN_DOUT,
-            .din  = WM8960_PIN_DIN,
+            .bclk = pin_bclk,
+            .ws   = pin_lrck,
+            .dout = pin_dout,
+            .din  = pin_din,
             .invert_flags = {
                 .mclk_inv = false,
                 .bclk_inv = false,
@@ -753,7 +734,7 @@ inline esp_err_t init() {
     ESP_LOGI(TAG,
              "WM8960 initialized on I2S%d (BCLK:%d LRCK:%d DOUT:%d DIN:%d%s), %lu Hz / %u-bit / 2 ch, "
              "headphone:%ddB speaker:%ddB mic_pga:%ddB",
-             i2s_port, WM8960_PIN_BCLK, WM8960_PIN_LRCK, WM8960_PIN_DOUT, WM8960_PIN_DIN,
+             i2s_port, pin_bclk, pin_lrck, pin_dout, pin_din,
              enable_rx ? "" : " disabled",
              static_cast<unsigned long>(SAMPLE_RATE_HZ), BITS_PER_SAMPLE,
              static_cast<int>(DEFAULT_HEADPHONE_VOLUME_DB), static_cast<int>(DEFAULT_SPEAKER_VOLUME_DB),

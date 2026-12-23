@@ -1,5 +1,6 @@
 #pragma once
 #include "boards/board_init.hpp"
+#include "features/io/hardware_settings.hpp"
 #include "features/io/i2c_device_registry.h"
 #include "features/io/ads1115_driver.hpp"
 #include "features/io/gp8413_driver.hpp"
@@ -42,7 +43,6 @@ inline Gp8413Slot s_gp8413[2][8];
 inline void scan_ads1115(int port) {
     i2c_master_bus_handle_t bus = Board::get_i2c_bus_handle(port);
     if (bus == nullptr) {
-        ESP_LOGW(SCAN_TAG, "ADS1115: I2C port %d not enabled - check I2C Subsystem Kconfig", port);
         return;
     }
     uint8_t found[4];
@@ -70,7 +70,6 @@ inline void scan_ads1115(int port) {
 inline void scan_gp8413(int port) {
     i2c_master_bus_handle_t bus = Board::get_i2c_bus_handle(port);
     if (bus == nullptr) {
-        ESP_LOGW(SCAN_TAG, "GP8413: I2C port %d not enabled - check I2C Subsystem Kconfig", port);
         return;
     }
     uint8_t found[8];
@@ -84,7 +83,7 @@ inline void scan_gp8413(int port) {
 #if defined(CONFIG_BOARD_JC1060P470C_7_INCH) || defined(CONFIG_BOARD_CROWPANEL_5INCH)
         if (port == 0 && addr == 0x5D) {
             ESP_LOGW(SCAN_TAG,
-                     "GP8413: skipping I2C0 0x5D; address is reserved by the JC1060 GT911 touch controller");
+                     "GP8413: skipping I2C0 0x5D; address is reserved by the GT911 touch controller");
             continue;
         }
 #endif
@@ -121,18 +120,11 @@ inline GP8413Driver* gp8413(int port, uint8_t address) {
 inline void scan_configured_devices() {
     I2CDeviceRegistry::clear();
     ESP_LOGI(SCAN_TAG, "Scanning enabled I2C buses for external hardware");
-#if defined(CONFIG_APP_ENABLE_I2C0) && defined(CONFIG_APP_ADS1115_SUPPORT)
-    scan_ads1115(0);
-#endif
-#if defined(CONFIG_APP_ENABLE_I2C0) && defined(CONFIG_APP_GP8413_SUPPORT)
-    scan_gp8413(0);
-#endif
-#if defined(CONFIG_APP_ENABLE_I2C1) && defined(CONFIG_APP_ADS1115_SUPPORT)
-    scan_ads1115(1);
-#endif
-#if defined(CONFIG_APP_ENABLE_I2C1) && defined(CONFIG_APP_GP8413_SUPPORT)
-    scan_gp8413(1);
-#endif
+    for (int port = 0; port < 2; ++port) {
+        if (Board::get_i2c_bus_handle(port) == nullptr) continue;
+        if (Feature::Hardware::active().ads1115) scan_ads1115(port);
+        if (Feature::Hardware::active().gp8413) scan_gp8413(port);
+    }
     ESP_LOGI(SCAN_TAG, "External I2C scan complete: %u device(s) ready",
              static_cast<unsigned>(I2CDeviceRegistry::count()));
 }

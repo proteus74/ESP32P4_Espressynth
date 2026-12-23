@@ -11,7 +11,8 @@ There is only one configuration: the `sdkconfig` in the project directory, edite
 Always build from it - no `-B <other build folder>`, no `-D SDKCONFIG=...`, no
 board-specific `SDKCONFIG_DEFAULTS`. The board is selected in menuconfig (Espressynth -> Board
 Configuration) and derives its fixed pins/capabilities itself (main/Kconfig.projbuild, see README
-"Configuration model"). Additional hardware such as WM8960 is not a board default but a feature in menuconfig.
+"Configuration model"). Add-on hardware (WM8960, I2S DAC, PDM mic, I2C1, ADS1115, GP8413, WS2812, GPIO) is not in the
+Kconfig at all: its drivers are always built and it is set up at runtime in the web UI (NVS, main/features/io/hardware_settings.hpp).
 
 Only exception: `python tools/deploy.py --all` builds release images for all boards except Custom, each in
 `build/boards/<image>/` with a generated sdkconfig (`sdkconfig.defaults` + board choice + chip revision). Boards that do

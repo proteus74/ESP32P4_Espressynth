@@ -13,9 +13,9 @@ Sources:
 ## 1. The HAT on the 40-pin header
 
 The 40-pin header `P6` of the board has the pin layout of a Raspberry Pi header. The HAT uses only the
-following pins. The "Standard" column gives the ESP32-P4 GPIO that a directly plugged-in HAT connects to. The "Project" column shows what is set in this project's `sdkconfig`.
+following pins. The "Standard" column gives the ESP32-P4 GPIO that a directly plugged-in HAT connects to. The "Project" column shows the pins used with this project.
 
-| HAT signal | Pin on `P6` | Raspberry Pi name | Standard (ESP32-P4) | Project (`sdkconfig`) |
+| HAT signal | Pin on `P6` | Raspberry Pi name | Standard (ESP32-P4) | Project |
 | --- | --- | --- | --- | --- |
 | I2C SDA | 3 | BCM2 | GPIO7 | GPIO7 (I2C0) |
 | I2C SCL | 5 | BCM3 | GPIO8 | GPIO8 (I2C0) |
@@ -35,14 +35,14 @@ The master clock (MCLK) does not come from the header. The HAT has its own 24 MH
 not pins 38 and 40, where the HAT has its data lines. The reason is
 that both standard pins are already occupied on this board:
 
-- **GPIO27** (ADC data, pin 38) belongs together with GPIO26 to the USB device. The build check rejects GPIO27
+- **GPIO27** (ADC data, pin 38) belongs together with GPIO26 to the USB device. GPIO27 is rejected
   as long as `APP_ENABLE_USB_DEVICE` is on.
 - **GPIO45** (DAC data, pin 40) is the power enable of the SD card (`PIN_SDMMC_PWR_EN`). It is
   reserved as long as `APP_ENABLE_SDCARD` is on.
 
 Therefore the HAT lines ADC (pin 38) and DAC (pin 40) are routed with jumper wires to pin 33 (GPIO48) and
 pin 37 (GPIO47). This is how the setup was actually built (confirmed). If you plug the HAT in directly,
-you must reset the two pins in `menuconfig` to 27 and 45 and disable USB device and SD card.
+you must set the two pins to 27 and 45 in the web UI and build a firmware with USB device and SD card disabled in `menuconfig`.
 
 ### Properties of the HAT
 
@@ -54,30 +54,30 @@ you must reset the two pins in `menuconfig` to 27 and 45 and disable USB device 
 
 ## 2. Settings for this combination
 
-`idf.py menuconfig`, board "Waveshare ESP32-P4 WiFi Dev Kit":
+The HAT is set up in the web UI: **Settings > Hardware > Configure Audio & I²C**, then **Save** and **Restart now**.
 
-| Entry | Value |
+| WM8960 setting | Value |
 | --- | --- |
-| `ONBOARD_AUDIO_WM8960` | on |
-| `ONBOARD_AUDIO_WM8960_I2S_PORT` | 1 |
-| `ONBOARD_AUDIO_WM8960_I2C_PORT` | 0 |
-| `ONBOARD_AUDIO_WM8960_PIN_BCLK` | 22 |
-| `ONBOARD_AUDIO_WM8960_PIN_LRCK` | 53 |
-| `ONBOARD_AUDIO_WM8960_PIN_DIN` | 48 |
-| `ONBOARD_AUDIO_WM8960_PIN_DOUT` | 47 |
-| `ONBOARD_AUDIO_WM8960_PIN_BUTTON` | -1 (for button `K1`: 21) |
-| `ONBOARD_AUDIO_ES8311` | **off** (see below) |
-| `I2C0_PIN_SDA` / `I2C0_PIN_SCL` | 7 / 8 |
+| I²C bus | I2C0 (board), SDA GPIO7, SCL GPIO8 |
+| BCLK | 22 |
+| LRCLK / WS | 53 |
+| DIN (from ADC) | 48 |
+| DOUT (to DAC) | 47 |
+| Button | off (for button `K1`: 21) |
 
-**The onboard codec ES8311 and the HAT are mutually exclusive.** The amplifier control pin of the ES8311 is
-GPIO53, and that is the LRCLK line of the HAT.
+**GPIO53 is only free without the onboard codec.** It is the amplifier control pin of the ES8311 and also the
+LRCLK line of the HAT. There are two ways out:
+
+- Build your own firmware with `ONBOARD_AUDIO_ES8311` switched off in `idf.py menuconfig`.
+- With a ready-made image, where the ES8311 is always on, route the LRCLK line (pin 35) to a free GPIO with a
+  jumper wire as well and select that GPIO.
 
 Button `K1` is connected to GND and has a 4.7 kΩ pull-up to 3.3 V. It is active low.
 
 ## 3. What else is occupied on the board
 
 These GPIOs are marked as occupied in the board definition. The HAT and your own functions must not
-use them. The build check reports a collision with pin number and name.
+use them. The web UI rejects an occupied pin and names what uses it.
 
 | Function | GPIOs |
 | --- | --- |

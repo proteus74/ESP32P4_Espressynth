@@ -31,6 +31,7 @@ struct CvOutTarget {
 namespace {
 constexpr const char* BUS_MGR_TAG = "I2CBusManager";
 
+constexpr uint32_t kAdsPollRateHz = 20; // polls per second and active ADS1115 channel
 QueueHandle_t s_cvInMailbox[kCvInSlotCount] = {};
 QueueHandle_t s_cvOutMailbox[kCvOutSlotCount] = {};
 std::atomic<bool> s_cvOutFound[kCvOutSlotCount] = {};
@@ -146,12 +147,7 @@ void i2c_bus_worker_task(void* arg) {
     uint32_t dacTargets = 0;
     uint32_t dacWrites = 0;
     uint32_t dacErrors = 0;
-#if defined(CONFIG_APP_ADS1115_POLL_RATE_HZ)
-    constexpr uint32_t adsPollRateHz = CONFIG_APP_ADS1115_POLL_RATE_HZ;
-#else
-    constexpr uint32_t adsPollRateHz = 20;
-#endif
-    const TickType_t adsPollPeriod = pdMS_TO_TICKS((1000u + adsPollRateHz - 1) / adsPollRateHz);
+    const TickType_t adsPollPeriod = pdMS_TO_TICKS((1000u + kAdsPollRateHz - 1) / kAdsPollRateHz);
     const TickType_t adsSettlingTime = pdMS_TO_TICKS(ADS1115Driver::kChannelSettlingMs);
     TickType_t nextSummary = xTaskGetTickCount() + pdMS_TO_TICKS(5000);
 
@@ -364,26 +360,16 @@ inline esp_err_t i2c_bus_manager_init() {
         }
     }
     int workerCount = 0;
-#if defined(CONFIG_APP_ENABLE_I2C0)
-    if (xTaskCreatePinnedToCore(i2c_bus_worker_task, "i2c0_sched", 4096, &s_busWorkerPorts[0], 5,
-                                &s_busWorkerTasks[0], App::MAIN_CORE) == pdPASS) {
-        ++workerCount;
+    int expectedWorkers = 0;
+    constexpr const char* kTaskNames[] = {"i2c0_sched", "i2c1_sched"};
+    for (int port = 0; port < 2; ++port) {
+        if (Board::get_i2c_bus_handle(port) == nullptr) continue;
+        ++expectedWorkers;
+        if (xTaskCreatePinnedToCore(i2c_bus_worker_task, kTaskNames[port], 4096, &s_busWorkerPorts[port], 5,
+                                    &s_busWorkerTasks[port], App::MAIN_CORE) == pdPASS) {
+            ++workerCount;
+        }
     }
-#endif
-#if defined(CONFIG_APP_ENABLE_I2C1)
-    if (xTaskCreatePinnedToCore(i2c_bus_worker_task, "i2c1_sched", 4096, &s_busWorkerPorts[1], 5,
-                                &s_busWorkerTasks[1], App::MAIN_CORE) == pdPASS) {
-        ++workerCount;
-    }
-#endif
-    const int expectedWorkers =
-#if defined(CONFIG_APP_ENABLE_I2C0) && defined(CONFIG_APP_ENABLE_I2C1)
-        2;
-#elif defined(CONFIG_APP_ENABLE_I2C0) || defined(CONFIG_APP_ENABLE_I2C1)
-        1;
-#else
-        0;
-#endif
     if (workerCount != expectedWorkers) {
         for (TaskHandle_t& task : s_busWorkerTasks) {
             if (task != nullptr) vTaskDelete(task);
@@ -394,13 +380,7 @@ inline esp_err_t i2c_bus_manager_init() {
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(BUS_MGR_TAG, "%d I2C scheduler task(s) started on core %d; ADS1115 target=%d polls/s",
-             workerCount, static_cast<int>(App::MAIN_CORE),
-#if defined(CONFIG_APP_ADS1115_POLL_RATE_HZ)
-             CONFIG_APP_ADS1115_POLL_RATE_HZ
-#else
-             20
-#endif
-    );
+             workerCount, static_cast<int>(App::MAIN_CORE), static_cast<int>(kAdsPollRateHz));
     return ESP_OK;
 }
 

@@ -1,9 +1,11 @@
 #pragma once
 #include <atomic>
+#include <cstring>
 
 #include "app_core.hpp"
 #include "boards/board_config.hpp"
 #include "boards/board_init.hpp"
+#include "features/io/hardware_settings.hpp"
 #include "features/io/i2c_device_scan.hpp"
 #include "features/io/i2c_bus_manager.hpp"
 #include "esp_log.h"
@@ -58,14 +60,9 @@
     #include "features/audio/es8311_manager.hpp"
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     #include "features/audio/wm8960_manager.hpp"
-#endif
-
-#if defined(CONFIG_ONBOARD_AUDIO_NS4168)
     #include "features/audio/ns4168_manager.hpp"
-#endif
-#if defined(CONFIG_ONBOARD_AUDIO_PDM_MIC)
     #include "features/audio/pdm_mic_manager.hpp"
 #endif
 
@@ -206,13 +203,10 @@ inline void init() {
     esp_log_level_set("vfs_fat_sdmmc", ESP_LOG_NONE);
 #endif
 
-    ESP_ERROR_CHECK(Board::init());
+    const esp_err_t nvs_err = Board::init_nvs();
+    if (nvs_err != ESP_OK) ESP_LOGW(TAG, "NVS unavailable: %s", esp_err_to_name(nvs_err));
 
-#if defined(CONFIG_APP_ADS1115_SUPPORT) || defined(CONFIG_APP_GP8413_SUPPORT)
-    ESP_LOGI(TAG, "Scanning for optional I2C devices (ADS1115/GP8413)...");
-    Feature::IO::scan_configured_devices();
-    ESP_ERROR_CHECK(Feature::IO::i2c_bus_manager_init());
-#endif
+    ESP_ERROR_CHECK(Board::init());
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE)
     ESP_LOGI(TAG, "Feature: USB 1.1 Device (TinyUSB) enabled -> Initializing...");
@@ -247,13 +241,6 @@ inline void init() {
     }
 #endif
 
-#if defined(CONFIG_APP_ENABLE_SSD1306)
-    const esp_err_t oled_err = Feature::SSD1306::init();
-    if (oled_err != ESP_OK) {
-        ESP_LOGW(TAG, "SSD1306 unavailable: %s", esp_err_to_name(oled_err));
-    }
-#endif
-
 #if defined(CONFIG_APP_ENABLE_WIFI) || defined(CONFIG_APP_ENABLE_ETHERNET)
     // esp_netif_init() blocks until the lwip tcpip task is up and its mbox created, and is
     // safe to call redundantly (Feature::WiFi::init()/Feature::Ethernet::init() each call it
@@ -285,6 +272,34 @@ inline void init() {
         const bool touch_held = false;
 #endif
         safestart::begin(touch_held, boot_preset);
+    }
+#endif
+
+    // Add-on hardware from the web UI. A safe start leaves it off, so wrong pins cannot lock the user
+    // out - except when only the network was missing, which has nothing to do with the wiring.
+    // Nothing in here may stop the boot: the pins are user input.
+    {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+        const bool use_addons = !safestart::active() || strcmp(safestart::reason(), "network") == 0;
+#else
+        const bool use_addons = true;
+#endif
+        Feature::Hardware::load(use_addons);
+        const auto &hw = Feature::Hardware::active();
+        if (hw.i2c1.enabled) {
+            Feature::Hardware::status().i2c1 = Board::init_i2c1(hw.i2c1.sda, hw.i2c1.scl, hw.i2c1.hz);
+        }
+        if (hw.ads1115 || hw.gp8413) {
+            Feature::IO::scan_configured_devices();
+            const esp_err_t cv_err = Feature::IO::i2c_bus_manager_init();
+            if (cv_err != ESP_OK) ESP_LOGW(TAG, "I2C CV modules unavailable: %s", esp_err_to_name(cv_err));
+        }
+    }
+
+#if defined(CONFIG_APP_ENABLE_SSD1306)
+    const esp_err_t oled_err = Feature::SSD1306::init();
+    if (oled_err != ESP_OK) {
+        ESP_LOGW(TAG, "SSD1306 unavailable: %s", esp_err_to_name(oled_err));
     }
 #endif
 
@@ -332,27 +347,19 @@ inline void init() {
     }
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
-    ESP_LOGI(TAG, "Feature: WM8960 Audio HAT enabled -> Initializing...");
-    const esp_err_t wm8960_err = Feature::Audio::WM8960::init();
-    if (wm8960_err != ESP_OK) {
-        ESP_LOGW(TAG, "WM8960 codec unavailable: %s", esp_err_to_name(wm8960_err));
-    }
-#endif
-
-#if defined(CONFIG_ONBOARD_AUDIO_NS4168)
-    ESP_LOGI(TAG, "Feature: NS4168 amplifier enabled -> Initializing...");
-    const esp_err_t ns4168_err = Feature::Audio::NS4168::init();
-    if (ns4168_err != ESP_OK) {
-        ESP_LOGW(TAG, "NS4168 amplifier unavailable: %s", esp_err_to_name(ns4168_err));
-    }
-#endif
-
-#if defined(CONFIG_ONBOARD_AUDIO_PDM_MIC)
-    ESP_LOGI(TAG, "Feature: PDM microphone enabled -> Initializing...");
-    const esp_err_t mic_err = Feature::Audio::PdmMic::init();
-    if (mic_err != ESP_OK) {
-        ESP_LOGW(TAG, "PDM microphone unavailable: %s", esp_err_to_name(mic_err));
+#if defined(CONFIG_APP_ENABLE_AUDIO)
+    {
+        // Each init() returns ESP_ERR_NOT_SUPPORTED right away when its device is switched off.
+        auto &status = Feature::Hardware::status();
+        const auto report = [](const char *name, esp_err_t err) {
+            if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
+                ESP_LOGW("MainApp", "%s unavailable: %s", name, esp_err_to_name(err));
+            }
+            return err;
+        };
+        status.wm8960 = report("WM8960 codec", Feature::Audio::WM8960::init());
+        status.i2s_out = report("I2S output", Feature::Audio::NS4168::init());
+        status.pdm_mic = report("PDM microphone", Feature::Audio::PdmMic::init());
     }
 #endif
 

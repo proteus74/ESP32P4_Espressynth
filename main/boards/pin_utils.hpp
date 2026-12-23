@@ -6,8 +6,7 @@
 
 namespace Board {
 
-// Compile-time check used to catch a user-configurable pin (I2C0/I2C1, WM8960 I2S/button,
-// ...) colliding with a pin already reserved elsewhere. GPIO_NUM_NC never conflicts.
+// Compile-time check used to catch a Kconfig pin (I2C0 on a custom board, ...) colliding with a pin already reserved elsewhere. GPIO_NUM_NC never conflicts.
 template <size_t N>
 constexpr bool pin_in_list(gpio_num_t pin, const ReservedPin (&list)[N]) {
     if (pin == GPIO_NUM_NC) return false;
@@ -27,8 +26,8 @@ constexpr const char* reserved_pin_name(gpio_num_t pin, const ReservedPin (&list
     return nullptr;
 }
 
-// Who owns a pin (see BOARD_ASSERT_PIN_FREE below).
-enum class PinOwner { None, BoardReserved, UsbDevice, I2c0, I2c1 };
+// Who owns a pin (see BOARD_ASSERT_PIN_NOT_BOARD below).
+enum class PinOwner { None, BoardReserved, UsbDevice, I2c0 };
 
 constexpr PinOwner pin_owner(gpio_num_t pin) {
     if (pin == GPIO_NUM_NC) return PinOwner::None;
@@ -40,10 +39,6 @@ constexpr PinOwner pin_owner(gpio_num_t pin) {
     if (pin == static_cast<gpio_num_t>(CONFIG_I2C0_PIN_SDA) ||
         pin == static_cast<gpio_num_t>(CONFIG_I2C0_PIN_SCL)) return PinOwner::I2c0;
 #endif
-#if defined(CONFIG_APP_ENABLE_I2C1)
-    if (pin == static_cast<gpio_num_t>(CONFIG_I2C1_PIN_SDA) ||
-        pin == static_cast<gpio_num_t>(CONFIG_I2C1_PIN_SCL)) return PinOwner::I2c1;
-#endif
     return PinOwner::None;
 }
 
@@ -53,12 +48,9 @@ constexpr PinOwner board_pin_owner(gpio_num_t pin) {
     return pin_in_list(pin, CurrentBoard::RESERVED_PINS) ? PinOwner::BoardReserved : PinOwner::None;
 }
 
-// Canonical "is this GPIO already claimed by the current board or a user-configured
-// shared-bus pin" check - the single source of truth for both compile-time static_asserts
-// (board_init.cpp, wm8960_manager.hpp) and the runtime GPIO-settings free-pin query
-// (features/io/gpio_manager.hpp). Deliberately excludes feature-specific pins that need a
-// self-referential check against this same set (e.g. WM8960's own pins) - those layer this
-// as a base check instead of folding themselves in.
+// Canonical "is this GPIO already claimed by the current board or its I2C0 bus" check. Add-on
+// hardware is configured at runtime and checked on top of this (features/io/hardware_settings.hpp,
+// features/io/gpio_manager.hpp).
 constexpr bool is_pin_reserved(gpio_num_t pin) {
     return pin_owner(pin) != PinOwner::None;
 }
@@ -68,7 +60,6 @@ constexpr const char* pin_owner_text(PinOwner owner) {
         case PinOwner::BoardReserved: return "the board pin ";
         case PinOwner::UsbDevice:  return "the USB device (GPIO26/27; disable APP_ENABLE_USB_DEVICE or use another pin)";
         case PinOwner::I2c0:       return "I2C0 (Kconfig I2C0_PIN_SDA / I2C0_PIN_SCL)";
-        case PinOwner::I2c1:       return "I2C1 (Kconfig I2C1_PIN_SDA / I2C1_PIN_SCL)";
         default:                   return "nothing";
     }
 }
@@ -112,15 +103,8 @@ constexpr PinMessage pin_conflict_message(const char* option, int pin, PinOwner 
 
 } // namespace Board
 
-// Compile-time "pin must be free" check. On failure the compiler prints one line, e.g.
-//   static assertion failed: PIN CONFLICT: CONFIG_MY_PIN = GPIO53 is already used by the board pin PIN_AUDIO_PA (...)
-// BOARD_ASSERT_PIN_FREE checks every claim (board, USB, I2C);
-// BOARD_ASSERT_PIN_NOT_BOARD checks only the board's RESERVED_PINS list.
-#define BOARD_ASSERT_PIN_FREE(pin) \
-    static_assert(Board::pin_owner(static_cast<gpio_num_t>(pin)) == Board::PinOwner::None, \
-                  Board::pin_conflict_message(#pin, static_cast<int>(pin), \
-                                              Board::pin_owner(static_cast<gpio_num_t>(pin))))
-
+// Compile-time "not a board pin" check. On failure the compiler prints one line, e.g.
+//   static assertion failed: PIN CONFLICT: I2C0_PIN_SDA = GPIO53 is already used by the board pin PIN_AUDIO_PA (...)
 #define BOARD_ASSERT_PIN_NOT_BOARD(pin) \
     static_assert(Board::board_pin_owner(static_cast<gpio_num_t>(pin)) == Board::PinOwner::None, \
                   Board::pin_conflict_message(#pin, static_cast<int>(pin), \

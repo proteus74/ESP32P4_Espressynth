@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "boards/board_config.hpp"
+#include "features/io/hardware_settings.hpp"
 #include "boards/board_init.hpp"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
@@ -13,7 +14,7 @@
 #include "esp_timer.h"
 
 // Generic ES8311 codec support. Pins and I2S/I2C port are Kconfig-configurable rather than
-// board-fixed (same pattern as wm8960_manager.hpp) - defaults match the onboard wiring of
+// board-fixed - defaults match the onboard wiring of
 // boards that actually carry an ES8311 (JC8012P4A1, Waveshare P4 WiFi Dev Kit), but any board
 // (e.g. a CONFIG_BOARD_CUSTOM_P4 board, or an external ES8311 breakout) can point this at
 // whatever pins it's actually wired to. Unlike WM8960, this codec IS wrapped in esp_codec_dev
@@ -101,7 +102,7 @@ inline esp_err_t init() {
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    const int i2s_port = CONFIG_ONBOARD_AUDIO_ES8311_I2S_PORT;
+    const int i2s_port = Feature::Hardware::i2s_ports().es8311; // the Kconfig port unless a PDM mic needs it
 
     // --- I2S data interface (BCLK/LRCK/DOUT/DIN, optional MCLK) ---
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(i2s_port, I2S_ROLE_MASTER);

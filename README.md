@@ -15,7 +15,7 @@ Built with ESP-IDF 6.1 · [Apache License 2.0](LICENSE)
 - **Low latency**: about 11 ms from MIDI note-on to sound with the default settings (calculated, no underruns measured). See [Audio and latency](#audio-and-latency).
 - **Polyphony** through the Midi-In node, with MIDI key filtering.
 - **MIDI in** from USB devices (host), BLE MIDI, and a computer over USB (device mode).
-- **Audio out** through ES8311, WM8960 and NS4168 codecs or USB Audio Class 2.0, plus **CV and gate** through external modules.
+- **Audio out** through ES8311 and WM8960 codecs, I2S DACs and amps (NS4168, PCM5102, MAX98357A) or USB Audio Class 2.0, plus **CV and gate** through external modules.
 - **Build patches with an AI assistant** over [MCP](documentation/MCP.md): "build me a bass, then play a scale".
 - **Safe start**: a bad preset or a lost network cannot lock you out of the device.
 - **Browser preview**: the editor also renders the patch in the browser with a port of the firmware's engine.
@@ -33,12 +33,13 @@ Built with ESP-IDF 6.1 · [Apache License 2.0](LICENSE)
 
 Board data sheets and schematics are in [documentation/Boards](documentation/Boards). On the CrowPanel the speaker-output ferrites need to be removed for clean sound.
 
-Add-on hardware is not tied to a board. Enable and wire it in menuconfig on whichever board it is attached to:
+Add-on hardware is not tied to a board or a build: every image contains all drivers. Switch it on and choose its pins in the web UI under **Settings > Hardware**; audio, I2C and WS2812 changes take effect after a restart.
 
-- WM8960 codec HAT, NS4168 amp or PDM microphone
+- WM8960 codec HAT, I2S DAC or amp (PCM5102, MAX98357A, NS4168) or PDM microphone
 - DFRobot ADS1115 (CV in, 0-10 V) and GP8413 (CV out, 2 channels, 15 bit)
 - WS2812 LEDs and GPIO in/out nodes
-- SD card
+
+The SD card slot is part of the board and stays a menuconfig option.
 
 ## Getting started
 
@@ -100,7 +101,7 @@ The [web editor guide](documentation/WebEditor.md) covers menus, canvas controls
 | Math and logic | Adder, Multiplier, Divide, Frequency Divider, Counter, Abs, Value Mapper, Logic AND/OR/XOR/NOT |
 | Effects | Reverb Light, Chorus, Delay, Bitcrusher, Wave Folder, Overdrive, Envelope Follower, Pan |
 | Mixing and output | Gain, Mixer, Linked Input/Output (1, 4 or 8 channels) |
-| External audio | Audio-Out, USB-Out, ES8311-Out, WM8960-Out, NS4168-Out, Mic-In, WM8960-In |
+| External audio | Audio-Out, USB-Out, ES8311-Out, WM8960-Out, I2S-Out, Mic-In, WM8960-In |
 | Meters and misc | Annotation, Debug, Voltmeter, VU Meter, Oscilloscope, Spectrum |
 | External hardware | CV-In, CV-Out, Digital-In, Digital-Out, RGB LED |
 
@@ -136,6 +137,7 @@ The board is picked under **Espressynth > Board Configuration > Target Board**, 
 - Fixed pins have no input field on the built-in boards, so switching boards cannot leave the previous board's pins behind. Only the Custom board exposes all of them.
 - Hardware a board lacks disappears from the menus (for example Ethernet on boards without a PHY).
 - Fixed panels only offer their own display type and resolution.
+- Add-on hardware is not in menuconfig. Its pins and switches are set in the web UI, checked against the pins the board, USB, I2C0, the console, the GPIO table and the LED string use, and stored in NVS (`main/features/io/hardware_settings.hpp`). They survive firmware, web UI and LittleFS updates, but not a full flash erase or flashing the merged image. I2S ports are assigned automatically. A safe start leaves the add-on hardware off for that boot and keeps the values.
 - Features stay switchable on every board: audio, SD card, Wi-Fi/BLE, web server, USB host/device classes, I2C.
 - Pins owned by other components (ESP-Hosted SDIO, console channel) are checked at compile time with `static_assert`, so a wrong leftover value fails the build with a pointer to the menuconfig entry.
 
@@ -204,6 +206,7 @@ Recent changes (full list in [ChangeLog.MD](ChangeLog.MD), written in German):
 
 - MCP server: AI assistants can build and play patches through the editor.
 - Parameter journal for knobs and buttons changed on the device.
+- Add-on hardware (WM8960, I2S DACs and amps, PDM microphone, second I2C bus, CV modules) is set up in the web UI instead of menuconfig and works with the ready-made images.
 - Lower audio latency (about 11 ms note-on to sound) and no boot underruns.
 - New Midi-In node with key filtering, FM8 (DX7) widget with a Dexed-style editor, drum sequencer, multi-pattern step arpeggiator and more modulators.
 - Support for the Elecrow CrowPanel Advanced 5" and a WS2812 RGB LED node.

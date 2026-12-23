@@ -1,7 +1,7 @@
 #pragma once
 
 // Audio volume/mute commands. Registered when either onboard codec is enabled
-// (CONFIG_ONBOARD_AUDIO_ES8311 and/or CONFIG_ONBOARD_AUDIO_WM8960). Volume/mute go through
+// (CONFIG_ONBOARD_AUDIO_ES8311 and/or the add-on WM8960). Volume/mute go through
 // esp_codec_dev, which only wraps ES8311 (see main/features/audio/es8311_manager.hpp) - the
 // WM8960 path (main/features/audio/wm8960_manager.hpp) has its own DB-based volume API, not
 // wired up here.

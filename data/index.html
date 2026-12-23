@@ -240,6 +240,11 @@
       <fieldset id="settingsHardwareGroup" class="settings-section settings-section-full" hidden>
         <legend>Hardware</legend>
         <div class="settings-hardware-grid">
+          <div id="settingsAddonSection" class="settings-item" hidden>
+            <h4>Audio &amp; I²C</h4>
+            <p id="addonSummaryText" class="modal-field-readout">No add-on hardware</p>
+            <button type="button" id="openAddonSettings" class="btn-secondary">Configure Audio &amp; I²C…</button>
+          </div>
           <div id="settingsGpioSection" class="settings-item" hidden>
             <h4>GPIO</h4>
             <p id="gpioSummaryText" class="modal-field-readout">No pins configured</p>
@@ -328,10 +333,25 @@
         <button id="gpioAddBtn" type="button" class="btn-secondary">Add Pin</button>
       </div>
     </div>
-    <p id="gpioAddDisabledHint" class="modal-hint" hidden>Enable "GPIO Digital Input"/"GPIO Digital Output" in menuconfig to add pins.</p>
+    <p id="gpioAddDisabledHint" class="modal-hint" hidden>This firmware has no GPIO support.</p>
     <div class="modal-actions">
       <button id="gpioSettingsCancel" class="btn-secondary">Cancel</button>
       <button id="gpioSettingsSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<div id="addonSettingsOverlay" class="modal-overlay hidden">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addonSettingsTitle">
+    <h3 id="addonSettingsTitle">Audio &amp; I²C Hardware</h3>
+    <p class="modal-hint">Switch on what you have wired to the board and select its pins. Changes take effect after a restart.</p>
+    <p id="addonNotice" class="modal-field-hint" role="status"></p>
+    <div id="addonDeviceList"></div>
+    <p id="addonError" class="addon-error" role="alert" hidden></p>
+    <div class="modal-actions">
+      <button id="addonRestart" type="button" class="btn-secondary" hidden>Restart now</button>
+      <button id="addonSettingsCancel" type="button" class="btn-secondary">Close</button>
+      <button id="addonSettingsSave" type="button">Save</button>
     </div>
   </div>
 </div>

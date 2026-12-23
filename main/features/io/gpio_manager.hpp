@@ -2,6 +2,7 @@
 #include "audio/engine/GpioSettings.h"
 #include "boards/pin_utils.hpp"
 #include "driver/gpio.h"
+#include "features/io/hardware_settings.hpp"
 
 // Applies the user-configured GPIO pin table (GpioSettings.h) via gpio_config(), and gives
 // DigitalInNode.h/DigitalOutNode.h direct render()-time access to the pins. Unlike
@@ -10,20 +11,10 @@
 // them across a scheduler task - render() just calls them directly, once per block.
 namespace Feature::IO {
 
-// Whether `pin` is available to be picked in the GPIO Settings dialog - the generic
-// board/bus reservation (Board::is_pin_reserved) plus the WM8960 codec's pins, which are
-// user-configured via Kconfig but (deliberately) excluded from Board::is_pin_reserved()
-// since that function also backs WM8960's own self-referential collision static_asserts.
+// Whether `pin` is taken and must not be picked in the GPIO or LED string settings: the board's own
+// pins plus those of the add-on hardware, both running now and saved for the next boot.
 inline bool is_pin_reserved_for_gpio_settings(gpio_num_t pin) {
-    if (Board::is_pin_reserved(pin)) return true;
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
-    if (pin == static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_BCLK) ||
-        pin == static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_LRCK) ||
-        pin == static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_DIN) ||
-        pin == static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_DOUT) ||
-        pin == static_cast<gpio_num_t>(CONFIG_ONBOARD_AUDIO_WM8960_PIN_BUTTON)) return true;
-#endif
-    return false;
+    return Board::is_pin_reserved(pin) || Feature::Hardware::pin_owner(pin) != nullptr;
 }
 
 // Applies gpio_config() for every entry in gpioSettings() - call once at boot (after
@@ -33,6 +24,8 @@ inline void apply_gpio_settings() {
     for (uint8_t i = 0; i < gs.count; ++i) {
         const GpioEntry &e = gs.entries[i];
         if (e.pin < 0 || !GPIO_IS_VALID_GPIO(static_cast<gpio_num_t>(e.pin))) continue;
+        // Never reconfigure a pin that running add-on hardware (I2S, I2C1, ...) drives.
+        if (Feature::Hardware::pin_owner(e.pin) != nullptr) continue;
         gpio_config_t cfg = {};
         cfg.pin_bit_mask = 1ULL << e.pin;
         cfg.mode = e.direction == GpioDirection::Output ? GPIO_MODE_OUTPUT : GPIO_MODE_INPUT;

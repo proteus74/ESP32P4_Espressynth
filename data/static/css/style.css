@@ -4598,6 +4598,21 @@ body.show-oscilloscopes .oscilloscope-only-body {
   font-size: 0.9rem;
 }
 
+.addon-device {
+  margin-bottom: 0.75rem;
+}
+
+.addon-pin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 0.65rem;
+}
+
+.addon-error {
+  margin: 0.5rem 0 0;
+  color: #f87171;
+}
+
 .settings-footer {
   flex-shrink: 0;
   margin: 0;

@@ -27,14 +27,9 @@
     #include "features/audio/es8311_manager.hpp"
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     #include "features/audio/wm8960_manager.hpp"
-#endif
-
-#if defined(CONFIG_ONBOARD_AUDIO_NS4168)
     #include "features/audio/ns4168_manager.hpp"
-#endif
-#if defined(CONFIG_ONBOARD_AUDIO_PDM_MIC)
     #include "features/audio/pdm_mic_manager.hpp"
 #endif
 
@@ -81,6 +76,15 @@ inline std::atomic<bool> s_gpioSettingsDirty{false};
 inline void request_device_settings_save() { s_deviceSettingsDirty.store(true); }
 inline void request_master_clock_save() { s_masterClockDirty.store(true); }
 inline void request_gpio_settings_save() { s_gpioSettingsDirty.store(true); }
+
+/** @brief Writes everything still waiting for an output pause. For a deliberate restart only. */
+inline void save_pending_state() {
+    if (synth::deviceSettings().paramAutosave) paramjournal::saveNow();
+    presetcache::flushAll();
+    if (s_deviceSettingsDirty.exchange(false)) synth::saveDeviceSettingsToFs();
+    if (s_masterClockDirty.exchange(false)) synth::saveMasterClockToFs();
+    if (s_gpioSettingsDirty.exchange(false)) Feature::IO::saveGpioSettingsToFs();
+}
 
 /** @brief The live SynthEngine instance - valid once init() has returned successfully. */
 inline SynthEngine &engine() {
@@ -352,7 +356,7 @@ void tap_mix(float *blockL, float *blockR, size_t frames) {
 } // namespace
 #endif // CONFIG_APP_ENABLE_USB_DEVICE && CONFIG_USB_DEV_ENABLE_UAC2
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
 namespace {
 // WM8960-In widget -> codec input stages (see nodes/Wm8960InNode.h).
 void apply_wm8960_input_settings(float pgaDb, int boostDb, float adcDb, bool micBias) {
@@ -607,10 +611,8 @@ inline uint32_t dma_underrun_count() {
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     total += Feature::Audio::ES8311::underrunCount();
 #endif
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     total += Feature::Audio::WM8960::underrunCount();
-#endif
-#if defined(CONFIG_ONBOARD_AUDIO_NS4168)
     total += Feature::Audio::NS4168::underrunCount();
 #endif
     return total;
@@ -625,10 +627,8 @@ inline void reset_dma_underrun_count() {
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     Feature::Audio::ES8311::resetUnderrunCount();
 #endif
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     Feature::Audio::WM8960::resetUnderrunCount();
-#endif
-#if defined(CONFIG_ONBOARD_AUDIO_NS4168)
     Feature::Audio::NS4168::resetUnderrunCount();
 #endif
 }
@@ -662,10 +662,8 @@ inline void dma_underrun_tick() {
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     if (Feature::Audio::ES8311::lastUnderrunUs() > last_us) last_us = Feature::Audio::ES8311::lastUnderrunUs();
 #endif
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     if (Feature::Audio::WM8960::lastUnderrunUs() > last_us) last_us = Feature::Audio::WM8960::lastUnderrunUs();
-#endif
-#if defined(CONFIG_ONBOARD_AUDIO_NS4168)
     if (Feature::Audio::NS4168::lastUnderrunUs() > last_us) last_us = Feature::Audio::NS4168::lastUnderrunUs();
 #endif
     ESP_LOGW(TAG, "Audio-Underrun: DMA ring ran dry (+%lu, %lu total since last reset, last at t=%lld us)",
@@ -680,9 +678,8 @@ inline void dma_underrun_tick() {
  *        the enabled codec manager(s)' init() have both already succeeded.
  */
 inline esp_err_t init() {
-#if !defined(CONFIG_ONBOARD_AUDIO_ES8311) && !defined(CONFIG_ONBOARD_AUDIO_WM8960) && \
-    !defined(CONFIG_ONBOARD_AUDIO_NS4168)
-    ESP_LOGE(TAG, "Synth engine requires an onboard audio output (ES8311, WM8960 or NS4168)");
+#if !defined(CONFIG_APP_ENABLE_AUDIO)
+    ESP_LOGE(TAG, "Synth engine requires the audio subsystem");
     return ESP_ERR_NOT_SUPPORTED;
 #else
     // Every hardware sink is optional; the engine needs at least one, since its blocking DMA
@@ -695,14 +692,21 @@ inline esp_err_t init() {
     codec = Feature::Audio::ES8311::get_handle();
     esI2sTxHandle = Feature::Audio::ES8311::get_tx_handle();
 #endif
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     secondaryI2sTxHandle = Feature::Audio::WM8960::get_tx_handle();
-#endif
-#if defined(CONFIG_ONBOARD_AUDIO_NS4168)
     ns4168I2sTxHandle = Feature::Audio::NS4168::get_tx_handle();
 #endif
+    // Device-wide, independent of any preset (see MasterClock.h) - load before
+    // the render task starts so the first Clock-node render already sees it.
+    // Also before the "no audio output" exit: the settings dialog needs the pin tables to set one up.
+    synth::loadMasterClockFromFs();
+    synth::loadDeviceSettingsFromFs();
+    Feature::IO::loadGpioSettingsFromFs();
+    Feature::IO::apply_gpio_settings(); // gpio_config() every configured pin before any preset's DigitalIn/DigitalOut render()s
+    Feature::LedStrip::init(); // after the GPIO table, so it can refuse a pin already claimed there
+
     if (codec == nullptr && secondaryI2sTxHandle == nullptr && ns4168I2sTxHandle == nullptr) {
-        ESP_LOGE(TAG, "No audio output initialized - cannot start synth engine");
+        ESP_LOGE(TAG, "No audio output - cannot start the synth engine. Set one up in Settings -> Hardware");
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -721,13 +725,13 @@ inline esp_err_t init() {
     s_engine.setUsbAudioTap(&tap_submit, &tap_mix);
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_PDM_MIC)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     if (Feature::Audio::PdmMic::available()) {
         s_engine.setMicInput(&Feature::Audio::PdmMic::read_block);
     }
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     if (Feature::Audio::WM8960::input_available()) {
         s_engine.setWm8960Input(&Feature::Audio::WM8960::read_block_stereo);
         nodes::wm8960in::applyHook = &apply_wm8960_input_settings;
@@ -738,14 +742,6 @@ inline esp_err_t init() {
     s_engine.setMidiCcOutCallback(&send_midi_cc_out);
     s_engine.setMidiFeedbackCallbacks(&try_send_midi_cc_out, &midi_connection_sequence);
 #endif
-
-    // Device-wide, independent of any preset (see MasterClock.h) - load before
-    // the render task starts so the first Clock-node render already sees it.
-    synth::loadMasterClockFromFs();
-    synth::loadDeviceSettingsFromFs();
-    Feature::IO::loadGpioSettingsFromFs();
-    Feature::IO::apply_gpio_settings(); // gpio_config() every configured pin before any preset's DigitalIn/DigitalOut render()s
-    Feature::LedStrip::init(); // after the GPIO table, so it can refuse a pin already claimed there
 
     // Core 0, low priority - same placement as SynthEngine's "preset_loader" task just below
     // (SynthEngine.h): pure background filesystem work, must never land on core 1, which

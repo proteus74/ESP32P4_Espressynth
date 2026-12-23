@@ -575,8 +575,7 @@ const gpioAddDisabledHint = document.getElementById("gpioAddDisabledHint");
 const gpioAddDirectionIn = document.getElementById("gpioAddDirectionIn");
 const gpioAddDirectionOut = document.getElementById("gpioAddDirectionOut");
 
-// Only offers a direction the firmware was actually built with (CONFIG_APP_ENABLE_GPIO_INPUT/
-// _OUTPUTS, see gpioInputAvailable/gpioOutputsAvailable above) - matches how the canvas
+// Only offers a direction the firmware supports (always both with current firmware, see gpioInputAvailable/gpioOutputsAvailable above) - matches how the canvas
 // widget picker hides Digital In/Out under the same two flags (applyCvIoAvailability).
 function updateGpioDirectionOptions() {
   gpioAddDirectionIn.hidden = !gpioInputAvailable;
@@ -731,7 +730,9 @@ function updateSettingsHardwareVisibility() {
   const ledSection = document.getElementById("settingsLedStripSection");
   gpioSection.hidden = !(gpioInputAvailable || gpioOutputsAvailable);
   ledSection.hidden = !ledStripInfo || ledStripInfo.enabled !== true;
-  document.getElementById("settingsHardwareGroup").hidden = gpioSection.hidden && ledSection.hidden;
+  const addonSection = document.getElementById("settingsAddonSection");
+  addonSection.hidden = !addonInfo;
+  document.getElementById("settingsHardwareGroup").hidden = gpioSection.hidden && ledSection.hidden && addonSection.hidden;
 }
 
 async function openSettings() {
@@ -794,6 +795,8 @@ async function openSettings() {
   } catch (err) {
     appendLog(`Could not load LED string settings: ${err.message}`);
   }
+  await loadAddonSettings();
+  updateSettingsHardwareVisibility();
   // /api/ble only exists when the firmware was built with Bluetooth LE.
   try {
     updateBleSummary(await fetchBleState());
@@ -880,6 +883,193 @@ document.getElementById("gpioSettingsSave").addEventListener("click", () => clos
 document.getElementById("gpioSettingsCancel").addEventListener("click", () => closeGpioSettings({ save: false }));
 gpioSettingsOverlay.addEventListener("click", (e) => {
   if (e.target === gpioSettingsOverlay) closeGpioSettings({ save: false });
+});
+
+// Add-on hardware (Settings -> Audio & I2C): /api/settings/hardware, hardware_settings.hpp. The
+// firmware checks everything again on save; this dialog only keeps obviously taken pins out of reach.
+const ADDON_DEVICES = [
+  { key: "i2sOut", label: "I2S DAC / amplifier", hint: "PCM5102, MAX98357A, NS4168 or any other I2S output without a control bus. Played by the I2S-Out widget. PCM5102: connect SCK to GND.",
+    pins: [["bclk", "BCLK"], ["lrck", "LRCLK / WS"], ["dout", "DOUT (to DIN)"], ["enable", "Enable / unmute", true]] },
+  { key: "wm8960", label: "WM8960 codec", hint: "Audio in and out, controlled over I²C. DIN is only needed for the input.",
+    pins: [["bclk", "BCLK"], ["lrck", "LRCLK / WS"], ["dout", "DOUT (to DAC)"], ["din", "DIN (from ADC)", true], ["button", "Button", true]],
+    choices: [["i2cPort", "I²C bus", [[0, "I2C0 (board)"], [1, "I2C1"]]]] },
+  { key: "pdmMic", label: "PDM microphone", hint: "Source of the Mic-In widget.",
+    pins: [["clk", "CLK"], ["din", "DATA"]],
+    choices: [["gain", "Gain", [1, 2, 4, 8, 16, 32, 64].map((g) => [g, `x${g}`])]] },
+  { key: "i2c1", label: "Second I²C bus (I2C1)", hint: "For modules that should not share the board's own bus. Long wires need a low speed.",
+    pins: [["sda", "SDA"], ["scl", "SCL"]],
+    choices: [["hz", "Speed", [[50000, "50 kHz"], [100000, "100 kHz"], [200000, "200 kHz"], [400000, "400 kHz"], [1000000, "1 MHz"]]]] },
+  { key: "ads1115", label: "ADS1115 CV input", hint: "DFRobot DFR1184, 0-10 V. Found automatically at 0x48-0x4B on every active I²C bus." },
+  { key: "gp8413", label: "GP8413 CV output", hint: "DFRobot 2-channel DAC, 0-10 V. Found automatically at 0x58-0x5F on every active I²C bus." },
+];
+const addonSettingsOverlay = document.getElementById("addonSettingsOverlay");
+const addonDeviceList = document.getElementById("addonDeviceList");
+const addonError = document.getElementById("addonError");
+const addonRestartBtn = document.getElementById("addonRestart");
+const addonSaveBtn = document.getElementById("addonSettingsSave");
+let addonInfo = null; // last GET, null = firmware without this endpoint
+let addonDraft = null;
+
+const addonEnabled = (settings, dev) => (dev.pins ? settings[dev.key].enabled : settings[dev.key]) === true;
+
+async function loadAddonSettings() {
+  try {
+    const res = await fetch("/api/settings/hardware");
+    addonInfo = res.ok ? await res.json() : null;
+  } catch (err) {
+    addonInfo = null;
+    appendLog(`Could not load hardware settings: ${err.message}`);
+  }
+  if (!addonInfo) return;
+  const names = ADDON_DEVICES.filter((d) => addonEnabled(addonInfo.saved, d)).map((d) => d.label);
+  document.getElementById("addonSummaryText").textContent =
+    (names.join(" · ") || "No add-on hardware") + (addonInfo.restartRequired ? " (restart required)" : "");
+}
+
+// Pin -> who uses it: other parts of the firmware plus the devices switched on in this dialog.
+function addonPinOwners() {
+  const owners = new Map(addonInfo.pins.filter((p) => p.owner).map((p) => [p.pin, p.owner]));
+  for (const dev of ADDON_DEVICES) {
+    if (!dev.pins || !addonDraft[dev.key].enabled) continue;
+    for (const [field, label] of dev.pins) {
+      const pin = addonDraft[dev.key][field];
+      if (pin >= 0 && !owners.has(pin)) owners.set(pin, `${dev.label}: ${label}`);
+    }
+  }
+  return owners;
+}
+
+function addonSelect(label, options, value, onChange, disabled) {
+  const wrap = document.createElement("label");
+  wrap.className = "modal-field";
+  const span = document.createElement("span");
+  span.textContent = label;
+  const select = document.createElement("select");
+  for (const [optValue, text, optDisabled] of options) {
+    const opt = document.createElement("option");
+    opt.value = String(optValue);
+    opt.textContent = text;
+    opt.disabled = optDisabled === true;
+    select.appendChild(opt);
+  }
+  select.value = String(value);
+  select.disabled = disabled;
+  select.addEventListener("change", () => onChange(parseInt(select.value, 10)));
+  wrap.append(span, select);
+  return wrap;
+}
+
+function renderAddonDevices(focusId) {
+  const owners = addonPinOwners();
+  addonDeviceList.innerHTML = "";
+  for (const dev of ADDON_DEVICES) {
+    const fixed = addonInfo.fixed[dev.key] === true;
+    const enabled = addonEnabled(addonDraft, dev);
+    const box = document.createElement("fieldset");
+    box.className = "settings-section addon-device";
+    const toggle = document.createElement("label");
+    toggle.className = "modal-field modal-field-checkbox";
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.id = `addon-${dev.key}`;
+    check.checked = enabled;
+    check.disabled = fixed;
+    check.addEventListener("change", () => {
+      if (dev.pins) addonDraft[dev.key].enabled = check.checked;
+      else addonDraft[dev.key] = check.checked;
+      renderAddonDevices(check.id);
+    });
+    const name = document.createElement("span");
+    // esp_err_t names mean nothing to most users; keep them for bug reports.
+    const state = addonInfo.status[dev.key]?.replace(/^(ESP_.*|ERROR)$/, "not working, check the wiring ($1)");
+    name.textContent = dev.label + (fixed ? " (built into this board)" : "") + (state && state !== "off" ? ` – ${state}` : "");
+    toggle.append(check, name);
+    const hint = document.createElement("p");
+    hint.className = "modal-field-hint";
+    hint.textContent = dev.hint;
+    box.append(toggle, hint);
+    if (enabled && dev.pins) {
+      const grid = document.createElement("div");
+      grid.className = "addon-pin-grid";
+      const values = addonDraft[dev.key];
+      for (const [field, label, optional] of dev.pins) {
+        const own = values[field];
+        const options = [[-1, optional ? "Not connected" : "Select…"]];
+        for (const { pin } of addonInfo.pins) {
+          const owner = pin === own ? null : owners.get(pin);
+          options.push([pin, owner ? `GPIO${pin} (${owner})` : `GPIO${pin}`, !!owner]);
+        }
+        grid.appendChild(addonSelect(label, options, own, (pin) => {
+          values[field] = pin;
+          renderAddonDevices();
+        }, fixed));
+      }
+      for (const [field, label, options] of dev.choices || []) {
+        const usable = dev.key === "wm8960" && field === "i2cPort" && !addonInfo.i2c0 ? options.filter(([v]) => v !== 0) : options;
+        grid.appendChild(addonSelect(label, usable, values[field], (v) => { values[field] = v; }, fixed));
+      }
+      box.appendChild(grid);
+    }
+    addonDeviceList.appendChild(box);
+  }
+  if (focusId) document.getElementById(focusId)?.focus();
+}
+
+function renderAddonSettings(justSaved = false) {
+  addonDraft = structuredClone(addonInfo.saved);
+  // Without a board bus the codec can only sit on I2C1.
+  if (!addonInfo.i2c0) addonDraft.wm8960.i2cPort = 1;
+  addonError.hidden = true;
+  addonRestartBtn.hidden = !addonInfo.restartRequired;
+  document.getElementById("addonNotice").textContent = addonInfo.skipped && !justSaved
+    ? "The add-on hardware was left off at this start (safe start or invalid settings). Check the pins, then restart."
+    : addonInfo.restartRequired || addonInfo.skipped ? "Saved. Restart the device to use the new settings." : "";
+  renderAddonDevices();
+}
+
+document.getElementById("openAddonSettings").addEventListener("click", () => {
+  if (!addonInfo) return;
+  renderAddonSettings();
+  addonSettingsOverlay.classList.remove("hidden");
+});
+
+const closeAddonSettings = () => addonSettingsOverlay.classList.add("hidden");
+document.getElementById("addonSettingsCancel").addEventListener("click", closeAddonSettings);
+addonSettingsOverlay.addEventListener("click", (e) => {
+  if (e.target === addonSettingsOverlay) closeAddonSettings();
+});
+
+addonSaveBtn.addEventListener("click", async () => {
+  addonSaveBtn.disabled = true;
+  addonError.hidden = true;
+  try {
+    const res = await fetch("/api/settings/hardware", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(addonDraft),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    await loadAddonSettings();
+    if (addonInfo) renderAddonSettings(true);
+  } catch (err) {
+    addonError.textContent = err.message;
+    addonError.hidden = false;
+  } finally {
+    addonSaveBtn.disabled = false;
+  }
+});
+
+addonRestartBtn.addEventListener("click", async () => {
+  if (!confirm("Restart the device now? Unsaved changes to the current preset are lost.")) return;
+  addonRestartBtn.disabled = true;
+  try {
+    const res = await fetch("/api/system/restart", { method: "POST" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    document.getElementById("addonNotice").textContent = "Restarting… Reload this page in a few seconds.";
+  } catch (err) {
+    addonError.textContent = `Restart failed: ${err.message}`;
+    addonError.hidden = false;
+    addonRestartBtn.disabled = false;
+  }
 });
 
 // LED String: own modal too - Save persists pin/count right away (applied at next boot).
@@ -1900,7 +2090,7 @@ const WIDGET_TYPES = {
     ],
   },
   "ns4168-out": {
-    label: "NS4168-Out",
+    label: "I2S-Out",
     icon: "🔊",
     inputs: [
       { id: "left", label: "In L" },

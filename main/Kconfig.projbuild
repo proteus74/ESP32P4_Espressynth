@@ -211,9 +211,10 @@ menu "Espressynth"
             bool "Enable I2C Subsystem" if BOARD_CUSTOM_P4
             default y
             help
-                Master switch for the ESP32-P4's I2C controllers (I2C0/I2C1),
-                used by onboard peripherals such as the ES8311/WM8960 audio
-                codecs. Disable to compile out I2C entirely.
+                Master switch for the board's own I2C bus (I2C0), used by
+                onboard peripherals such as the ES8311 audio codec. The
+                optional second bus (I2C1) is set up in the web UI under
+                Settings -> Hardware.
 
         if APP_ENABLE_I2C
 
@@ -266,117 +267,7 @@ menu "Espressynth"
                 default 1000000 if APP_I2C0_SPEED_1MHZ
                 default 50000
 
-            config APP_ENABLE_I2C1
-                bool "Enable I2C Port 1"
-                default n
-                help
-                    Optional second, independent I2C bus - e.g. to wire a
-                    WM8960 codec to different pins than the board's default
-                    I2C bus.
-
-            if APP_ENABLE_I2C1
-                config I2C1_PIN_SDA
-                    int "I2C1 SDA GPIO"
-                    default -1
-
-                config I2C1_PIN_SCL
-                    int "I2C1 SCL GPIO"
-                    default -1
-
-                choice APP_I2C1_SPEED
-                    prompt "I2C1 Bus Speed"
-                    default APP_I2C1_SPEED_50KHZ
-                    help
-                        Clock used by every device attached to I2C1. All
-                        devices and the physical bus must support the selected
-                        speed.
-
-                    config APP_I2C1_SPEED_50KHZ
-                        bool "50 kHz"
-                    config APP_I2C1_SPEED_100KHZ
-                        bool "100 kHz"
-                    config APP_I2C1_SPEED_200KHZ
-                        bool "200 kHz"
-                    config APP_I2C1_SPEED_400KHZ
-                        bool "400 kHz"
-                    config APP_I2C1_SPEED_1MHZ
-                        bool "1 MHz"
-                endchoice
-            endif
-
-            config APP_I2C1_SPEED_HZ
-                int
-                default 50000 if APP_I2C1_SPEED_50KHZ
-                default 100000 if APP_I2C1_SPEED_100KHZ
-                default 200000 if APP_I2C1_SPEED_200KHZ
-                default 400000 if APP_I2C1_SPEED_400KHZ
-                default 1000000 if APP_I2C1_SPEED_1MHZ
-                default 50000
-
         endif
-
-    endmenu
-
-    menu "External Hardware"
-
-        config APP_ENABLE_WS2812
-            bool "Enable WS2812 LED System"
-            default y if BOARD_CUSTOM_P4
-            help
-                Enables the WS2812 LED string driver and its update task.
-                The GPIO and LED count are configured at runtime in Settings.
-                Disable to remove the driver and pixel buffer from the firmware.
-                Saved LED string settings are retained for later re-enabling.
-
-        config APP_ADS1115_SUPPORT
-            bool "DFRobot ADS1115 0-10V Support (external CV ADC)"
-            default y if BOARD_CUSTOM_P4
-            depends on APP_ENABLE_I2C
-            help
-                Enables two-channel CV input support. At startup, every
-                enabled I2C bus is searched for DFRobot DFR1184 modules at
-                addresses 0x48-0x4B.
-
-        if APP_ADS1115_SUPPORT
-            config APP_ADS1115_POLL_RATE_HZ
-                int "ADS1115 target polls per second per active channel"
-                range 1 125
-                default 20
-                help
-                    Scheduler target from 1 to 125 polls per second per active
-                    channel. The DFRobot DFR1184 controller exposes channel
-                    selection and voltage data, but no command for configuring
-                    the internal ADS1115 sample rate.
-        endif
-
-        config APP_GP8413_SUPPORT
-            bool "DFRobot GP8413 Support (2Ch 15 Bit DAC)"
-            default y if BOARD_CUSTOM_P4
-            depends on APP_ENABLE_I2C
-            help
-                Enables two-channel 0-10V CV output support. At startup,
-                every enabled I2C bus is searched for GP8413 modules at
-                addresses 0x58-0x5F.
-
-        config APP_ENABLE_GPIO_INPUT
-            bool "Enable GPIO Digital Input"
-            default y if BOARD_CUSTOM_P4
-            default n
-            help
-                Enables user-configurable GPIO pins as Digital Input widgets
-                (optional pull-up/pull-down). Which physical pins are used is
-                chosen at runtime in the Settings dialog, not here - this
-                flag only compiles the capability in.
-
-        config APP_ENABLE_GPIO_OUTPUTS
-            bool "Enable GPIO Digital Output"
-            default y if BOARD_CUSTOM_P4
-            default n
-            help
-                Enables user-configurable GPIO pins as Digital Output
-                widgets. Which physical pins are used is chosen at runtime
-                in the Settings dialog, not here - this flag only compiles
-                the capability in.
 
     endmenu
 
@@ -384,102 +275,16 @@ menu "Espressynth"
 
         config APP_ENABLE_AUDIO
             bool "Enable Audio Subsystem"
-            default y if !BOARD_CUSTOM_P4
-            default n
+            default y
             help
                 Master switch for all audio functionality: the onboard ES8311
-                codec, the generic WM8960 codec, and/or the USB Audio Class 2.0
-                (UAC2) sound card. All audio paths run at a fixed 44.1 kHz.
+                codec, add-on audio hardware (WM8960, I2S DAC/amp, PDM
+                microphone; switched on and wired in the web UI under
+                Settings -> Hardware) and the USB Audio Class 2.0 (UAC2)
+                sound card. All audio paths run at a fixed 44.1 kHz.
                 Disable to compile out all audio support.
 
         if APP_ENABLE_AUDIO
-
-            config ONBOARD_AUDIO_NS4168
-                bool "Enable NS4168 I2S Class-D Amplifier (no codec, no I2C)"
-                default y if BOARD_CROWPANEL_5INCH
-                default n
-                help
-                    NS4168 mono class-D speaker amp (onboard on the Elecrow CrowPanel
-                    Advanced boards, or any NS4168 breakout): plain I2S input
-                    (BCLK/LRCK/DOUT, no MCLK, no register interface). It is its own
-                    output sink with its own "NS4168-Out" widget in the web UI and can
-                    run alongside the ES8311 and/or WM8960 codecs on a different I2S
-                    port. Volume and mute are applied in software by the synth engine.
-
-            if ONBOARD_AUDIO_NS4168
-                config ONBOARD_AUDIO_NS4168_I2S_PORT
-                    int "I2S Port Number (0-2)" if !BOARD_CROWPANEL_5INCH
-                    range 0 2
-                    default 1 if BOARD_CROWPANEL_5INCH
-                    default 0
-                    help
-                        Selects which I2S peripheral instance (I2S0, I2S1 or I2S2)
-                        drives the NS4168. Must differ from the ES8311/WM8960 I2S
-                        port if those codecs are enabled too (checked at compile
-                        time).
-
-                config ONBOARD_AUDIO_NS4168_PIN_BCLK
-                    int "I2S BCLK GPIO" if !BOARD_CROWPANEL_5INCH
-                    range -1 54
-                    default 22 if BOARD_CROWPANEL_5INCH
-                    default -1
-
-                config ONBOARD_AUDIO_NS4168_PIN_LRCK
-                    int "I2S LRCLK (word-select) GPIO" if !BOARD_CROWPANEL_5INCH
-                    range -1 54
-                    default 21 if BOARD_CROWPANEL_5INCH
-                    default -1
-
-                config ONBOARD_AUDIO_NS4168_PIN_DOUT
-                    int "I2S DOUT GPIO (ESP32 -> NS4168 SDATA)" if !BOARD_CROWPANEL_5INCH
-                    range -1 54
-                    default 23 if BOARD_CROWPANEL_5INCH
-                    default -1
-
-                config ONBOARD_AUDIO_NS4168_PIN_CTRL
-                    int "CTRL (shutdown) GPIO, driven high to enable the amp (-1 = not wired)" if !BOARD_CROWPANEL_5INCH
-                    range -1 54
-                    default -1
-                    help
-                        Optional GPIO wired to the NS4168 CTRL pin (low = shutdown).
-                        Leave at -1 if CTRL is hard-wired. On the CrowPanel the amp
-                        is switched by the STC8 co-MCU instead (see
-                        CROWPANEL_AUDIO_SD_ACTIVE_HIGH), so this stays -1 there.
-            endif
-
-            config ONBOARD_AUDIO_PDM_MIC
-                bool "Enable PDM microphone input (Mic-In widget)"
-                default y if BOARD_CROWPANEL_5INCH
-                default n
-                help
-                    Onboard PDM MEMS microphone (CrowPanel Advanced: MMICT5838 on
-                    GPIO24/25, or any PDM mic) as the source of the "Mic-In" widget
-                    under External Audio. The ESP32-P4 receives PDM on I2S0 only, so
-                    every other I2S audio device must use port 1 or 2 (checked at
-                    compile time).
-
-            if ONBOARD_AUDIO_PDM_MIC
-                config ONBOARD_AUDIO_PDM_MIC_PIN_CLK
-                    int "PDM CLK GPIO" if !BOARD_CROWPANEL_5INCH
-                    range -1 54
-                    default 24 if BOARD_CROWPANEL_5INCH
-                    default -1
-
-                config ONBOARD_AUDIO_PDM_MIC_PIN_DIN
-                    int "PDM DATA GPIO" if !BOARD_CROWPANEL_5INCH
-                    range -1 54
-                    default 25 if BOARD_CROWPANEL_5INCH
-                    default -1
-
-                config ONBOARD_AUDIO_PDM_MIC_GAIN
-                    int "Digital gain (x)"
-                    range 1 64
-                    default 8
-                    help
-                        Multiplier applied to the PCM samples before they reach the
-                        Mic-In widget (a bare MEMS mic is quiet). Patch a Gain/VCA
-                        widget behind Mic-In for finer, live adjustment.
-            endif
 
             config ONBOARD_AUDIO_ES8311
                 bool "Enable ES8311 Audio Codec (I2S + I2C)"
@@ -503,8 +308,8 @@ menu "Espressynth"
                     help
                         Selects which I2S peripheral instance (I2S0, I2S1 or I2S2)
                         drives the ES8311 codec's audio data lines
-                        (MCLK/BCLK/LRCK/DOUT/DIN). Must differ from
-                        ONBOARD_AUDIO_WM8960_I2S_PORT if both codecs are enabled.
+                        (MCLK/BCLK/LRCK/DOUT/DIN). Moved to another port at boot
+                        if a PDM microphone needs I2S0.
 
                 config ONBOARD_AUDIO_ES8311_I2C_PORT
                     int "I2C Port Number (0-1)" if BOARD_CUSTOM_P4
@@ -565,77 +370,10 @@ menu "Espressynth"
                     default -1
             endif
 
-            config ONBOARD_AUDIO_WM8960
-                bool "Enable WM8960 Audio Codec (I2S + I2C)"
-                default n
-                help
-                    Generic WM8960 stereo codec support (e.g. a Waveshare WM8960
-                    Audio HAT on a Raspberry-Pi-compatible 40-pin header, or any
-                    other WM8960 wiring). Register control uses I2C (shared board
-                    I2C bus, address 0x1A); audio data uses I2S on the four pins
-                    configured below. Can be enabled alongside the onboard ES8311
-                    codec - just pick a different I2S port and non-conflicting
-                    pins (checked at compile time against the current board's
-                    reserved pins).
-
-            if ONBOARD_AUDIO_WM8960
-                config ONBOARD_AUDIO_WM8960_I2S_PORT
-                    int "I2S Port Number (0-2)"
-                    range 0 2
-                    default 1
-                    help
-                        Selects which I2S peripheral instance drives the WM8960's
-                        audio data lines. Must differ from
-                        ONBOARD_AUDIO_ES8311_I2S_PORT if both codecs are enabled
-                        (the I2S driver rejects a duplicate claim at runtime if
-                        not).
-
-                config ONBOARD_AUDIO_WM8960_I2C_PORT
-                    int "I2C Port Number (0-1)"
-                    range 0 1
-                    default 0
-                    help
-                        Selects which I2C bus (see "I2C Subsystem" above) drives
-                        the WM8960's register control interface. That port must
-                        be enabled there, or WM8960 init fails at runtime.
-
-                config ONBOARD_AUDIO_WM8960_PIN_BCLK
-                    int "I2S BCLK GPIO"
-                    default -1
-                    help
-                        Bit clock, driven by the ESP32-P4 (WM8960 runs as I2S
-                        peripheral). -1 (GPIO_NUM_NC) leaves the codec disabled
-                        at runtime.
-
-                config ONBOARD_AUDIO_WM8960_PIN_LRCK
-                    int "I2S LRCLK (word-select) GPIO"
-                    default -1
-
-                config ONBOARD_AUDIO_WM8960_PIN_DIN
-                    int "I2S DIN GPIO (WM8960 ADC -> ESP32, microphone data)"
-                    default -1
-                    help
-                        WM8960 microphone/ADC data input. Set to -1 for playback-only
-                        operation. GPIO26 and GPIO27 are reserved for USB Device D-/D+.
-
-                config ONBOARD_AUDIO_WM8960_PIN_DOUT
-                    int "I2S DOUT GPIO (ESP32 -> WM8960 DAC, speaker data)"
-                    default -1
-
-                config ONBOARD_AUDIO_WM8960_PIN_BUTTON
-                    int "Onboard button GPIO (-1 to disable)"
-                    default -1
-                    help
-                        Active-low push-button on the WM8960 board/HAT, if
-                        present and wired. -1 (GPIO_NUM_NC) disables the button
-                        feature entirely.
-            endif
-
             config AUDIO_I2S_DMA_DESC_NUM
                 int "I2S DMA descriptor count (onboard codecs)"
                 range 2 16
                 default 3
-                depends on ONBOARD_AUDIO_ES8311 || ONBOARD_AUDIO_NS4168 || ONBOARD_AUDIO_WM8960 || ONBOARD_AUDIO_PDM_MIC
                 help
                     Part 1 of the I2S output buffer's size, shared by every
                     onboard I2S codec (ES8311 and/or WM8960 -- NOT the USB
@@ -681,7 +419,6 @@ menu "Espressynth"
                 int "I2S DMA frames per descriptor (onboard codecs)"
                 range 32 960
                 default 128
-                depends on ONBOARD_AUDIO_ES8311 || ONBOARD_AUDIO_NS4168 || ONBOARD_AUDIO_WM8960 || ONBOARD_AUDIO_PDM_MIC
                 help
                     Part 2 of the I2S output buffer's size -- see
                     AUDIO_I2S_DMA_DESC_NUM above for the full explanation,
@@ -814,16 +551,18 @@ menu "Espressynth"
         config APP_ENABLE_SSD1306
             bool "Enable I2C SSD1306 Output"
             default n
-            depends on APP_ENABLE_I2C && (APP_ENABLE_I2C0 || APP_ENABLE_I2C1)
+            depends on APP_ENABLE_I2C
 
         if APP_ENABLE_SSD1306
             config APP_SSD1306_I2C_PORT
                 int "I2C Port Number (0-1)"
-                range 0 0 if !APP_ENABLE_I2C1
                 range 1 1 if !APP_ENABLE_I2C0
                 range 0 1
                 default 0 if APP_ENABLE_I2C0
                 default 1
+                help
+                    Port 1 only works while I2C1 is switched on in the web UI
+                    (Settings -> Hardware).
 
             choice APP_SSD1306_SIZE
                 prompt "Display Size"

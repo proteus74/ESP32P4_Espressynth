@@ -4,16 +4,18 @@
 #include "esp_log.h"
 #include "driver/i2c_master.h"
 #include "driver/gpio.h"
+#include "nvs_flash.h"
 #include <cstdio>
 
 static const char* TAG = "BoardInit";
 static i2c_master_bus_handle_t s_i2c_bus_handle[2] = {nullptr, nullptr};
+static uint32_t s_i2c1_hz = 50000;
 #if defined(CONFIG_BOARD_CROWPANEL_5INCH)
 static i2c_master_dev_handle_t s_stc8_dev = nullptr;
 #endif
 
-// Compile-time pin sanity checks for the "I2C Subsystem" Kconfig pins - they're free-form
-// GPIO numbers (like the WM8960 pins), so a bad choice is caught here instead of at runtime.
+// Compile-time pin sanity checks for the I2C0 Kconfig pins, which are free-form GPIO numbers on a
+// custom board. (I2C1 is configured at runtime: features/io/hardware_settings.hpp.)
 #if defined(CONFIG_APP_ENABLE_I2C0)
 namespace {
 constexpr gpio_num_t I2C0_PIN_SDA = static_cast<gpio_num_t>(CONFIG_I2C0_PIN_SDA);
@@ -22,21 +24,6 @@ constexpr gpio_num_t I2C0_PIN_SCL = static_cast<gpio_num_t>(CONFIG_I2C0_PIN_SCL)
 static_assert(I2C0_PIN_SDA != I2C0_PIN_SCL, "I2C0_PIN_SDA/SCL must be distinct pins");
 BOARD_ASSERT_PIN_NOT_BOARD(I2C0_PIN_SDA);
 BOARD_ASSERT_PIN_NOT_BOARD(I2C0_PIN_SCL);
-#endif
-
-#if defined(CONFIG_APP_ENABLE_I2C1)
-namespace {
-constexpr gpio_num_t I2C1_PIN_SDA = static_cast<gpio_num_t>(CONFIG_I2C1_PIN_SDA);
-constexpr gpio_num_t I2C1_PIN_SCL = static_cast<gpio_num_t>(CONFIG_I2C1_PIN_SCL);
-} // namespace
-static_assert(I2C1_PIN_SDA != I2C1_PIN_SCL, "I2C1_PIN_SDA/SCL must be distinct pins");
-BOARD_ASSERT_PIN_NOT_BOARD(I2C1_PIN_SDA);
-BOARD_ASSERT_PIN_NOT_BOARD(I2C1_PIN_SCL);
-#if defined(CONFIG_APP_ENABLE_I2C0)
-static_assert(I2C1_PIN_SDA != I2C0_PIN_SDA && I2C1_PIN_SDA != I2C0_PIN_SCL &&
-              I2C1_PIN_SCL != I2C0_PIN_SDA && I2C1_PIN_SCL != I2C0_PIN_SCL,
-              "I2C1_PIN_SDA/SCL conflicts with I2C0_PIN_SDA/SCL");
-#endif
 #endif
 
 namespace {
@@ -81,55 +68,56 @@ i2c_master_bus_handle_t get_i2c_bus_handle(int port) {
     return s_i2c_bus_handle[port];
 }
 
+uint32_t i2c_bus_frequency_hz(int port) {
+    if (port == 1) return s_i2c1_hz;
+#if defined(CONFIG_APP_ENABLE_I2C0)
+    return CONFIG_APP_I2C0_SPEED_HZ;
+#else
+    return 50000;
+#endif
+}
+
+esp_err_t init_nvs() {
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    return err;
+}
+
+static esp_err_t init_i2c_bus(int port, int sda, int scl) {
+    i2c_master_bus_config_t i2c_bus_config = {};
+    i2c_bus_config.i2c_port = port;
+    i2c_bus_config.sda_io_num = static_cast<gpio_num_t>(sda);
+    i2c_bus_config.scl_io_num = static_cast<gpio_num_t>(scl);
+    i2c_bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
+    i2c_bus_config.glitch_ignore_cnt = 7;
+    i2c_bus_config.intr_priority = 0;
+    i2c_bus_config.trans_queue_depth = 0;
+    i2c_bus_config.flags.enable_internal_pullup = 1;
+    i2c_bus_config.flags.allow_pd = 0;
+
+    const esp_err_t ret = i2c_new_master_bus(&i2c_bus_config, &s_i2c_bus_handle[port]);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize I2C%d bus: %s", port, esp_err_to_name(ret));
+        return ret;
+    }
+    ESP_LOGI(TAG, "I2C%d master initialized (SDA:GPIO%d SCL:GPIO%d, %luHz)", port, sda, scl,
+             static_cast<unsigned long>(i2c_bus_frequency_hz(port)));
+    i2c_scan_bus(port == 0 ? "I2C0" : "I2C1", s_i2c_bus_handle[port]);
+    return ESP_OK;
+}
+
+esp_err_t init_i2c1(int sda, int scl, uint32_t hz) {
+    s_i2c1_hz = hz;
+    return init_i2c_bus(1, sda, scl);
+}
+
 esp_err_t init() {
 #if defined(CONFIG_APP_ENABLE_I2C0)
-    {
-        i2c_master_bus_config_t i2c_bus_config = {};
-        i2c_bus_config.i2c_port = I2C_NUM_0;
-        i2c_bus_config.sda_io_num = static_cast<gpio_num_t>(CONFIG_I2C0_PIN_SDA);
-        i2c_bus_config.scl_io_num = static_cast<gpio_num_t>(CONFIG_I2C0_PIN_SCL);
-        i2c_bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
-        i2c_bus_config.glitch_ignore_cnt = 7;
-        i2c_bus_config.intr_priority = 0;
-        i2c_bus_config.trans_queue_depth = 0;
-        i2c_bus_config.flags.enable_internal_pullup = 1;
-        i2c_bus_config.flags.allow_pd = 0;
-
-        esp_err_t ret = i2c_new_master_bus(&i2c_bus_config, &s_i2c_bus_handle[0]);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to initialize I2C0 bus: %s", esp_err_to_name(ret));
-            return ret;
-        }
-        ESP_LOGI(TAG, "I2C0 master initialized (SDA:GPIO%d SCL:GPIO%d, %luHz)",
-                 CONFIG_I2C0_PIN_SDA, CONFIG_I2C0_PIN_SCL,
-                 static_cast<unsigned long>(i2c_bus_frequency_hz(0)));
-        i2c_scan_bus("I2C0", s_i2c_bus_handle[0]);
-    }
-#endif
-
-#if defined(CONFIG_APP_ENABLE_I2C1)
-    {
-        i2c_master_bus_config_t i2c_bus_config = {};
-        i2c_bus_config.i2c_port = I2C_NUM_1;
-        i2c_bus_config.sda_io_num = static_cast<gpio_num_t>(CONFIG_I2C1_PIN_SDA);
-        i2c_bus_config.scl_io_num = static_cast<gpio_num_t>(CONFIG_I2C1_PIN_SCL);
-        i2c_bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
-        i2c_bus_config.glitch_ignore_cnt = 7;
-        i2c_bus_config.intr_priority = 0;
-        i2c_bus_config.trans_queue_depth = 0;
-        i2c_bus_config.flags.enable_internal_pullup = 1;
-        i2c_bus_config.flags.allow_pd = 0;
-
-        esp_err_t ret = i2c_new_master_bus(&i2c_bus_config, &s_i2c_bus_handle[1]);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to initialize I2C1 bus: %s", esp_err_to_name(ret));
-            return ret;
-        }
-        ESP_LOGI(TAG, "I2C1 master initialized (SDA:GPIO%d SCL:GPIO%d, %luHz)",
-                 CONFIG_I2C1_PIN_SDA, CONFIG_I2C1_PIN_SCL,
-                 static_cast<unsigned long>(i2c_bus_frequency_hz(1)));
-        i2c_scan_bus("I2C1", s_i2c_bus_handle[1]);
-    }
+    const esp_err_t i2c0_err = init_i2c_bus(0, CONFIG_I2C0_PIN_SDA, CONFIG_I2C0_PIN_SCL);
+    if (i2c0_err != ESP_OK) return i2c0_err;
 #endif
 
 #if defined(CONFIG_BOARD_CROWPANEL_5INCH)

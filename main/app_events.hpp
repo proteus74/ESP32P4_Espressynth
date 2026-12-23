@@ -47,7 +47,7 @@
     #include "features/audio/es8311_manager.hpp"
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     #include "features/audio/wm8960_manager.hpp"
 #endif
 
@@ -259,7 +259,7 @@ void on_device_midi_event(const Feature::USBDevice::MIDI::Event& event) {
 // Demo: loop whatever the host plays on the "speaker" straight back out on the "microphone",
 // so a PC-side recorder shows exactly what was played - proof audio flows both ways.
 // Test wiring: also play it out on the onboard ES8311 codec, if enabled, for a quick listen.
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
 struct Wm8960PlaybackStatistics {
     std::atomic<uint32_t> callback_calls{0};
     std::atomic<uint32_t> nonzero_frames{0};
@@ -288,7 +288,7 @@ void on_device_speaker_audio(const int16_t* samples, size_t frame_count) {
                              static_cast<int>(frame_count * 2 * sizeof(int16_t)));
     }
 #endif
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     const size_t sample_count = frame_count * 2;
     uint16_t block_peak = 0;
     for (size_t i = 0; i < sample_count; ++i) {
@@ -348,7 +348,7 @@ void es8311_mic_to_usb_task(void* arg) {
 }
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960) && defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_UAC2) && !defined(CONFIG_APP_ENABLE_SYNTH)
+#if defined(CONFIG_APP_ENABLE_AUDIO) && defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_UAC2) && !defined(CONFIG_APP_ENABLE_SYNTH)
 // Demo (only without the synth engine, see above): stream the WM8960 HAT's
 // microphones straight to the USB microphone (device -> host),
 // so a PC-side recorder captures whatever the HAT's onboard mics pick up.
@@ -375,7 +375,7 @@ void wm8960_mic_to_usb_task(void* arg) {
 }
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
 // Hook for the WM8960 HAT's onboard button. Fill in the desired action here.
 void on_wm8960_button_event(const Feature::Audio::WM8960Button::Event& /*event*/) {
     ESP_LOGI(TAG, "WM8960 button pressed");
@@ -424,7 +424,7 @@ inline void register_callbacks() {
     Feature::USBDevice::Audio::set_speaker_callback(on_device_speaker_audio);
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     Feature::Audio::WM8960Button::set_callback(on_wm8960_button_event);
 #endif
 }
@@ -437,7 +437,7 @@ inline void start_background_tasks() {
                             AUDIO_CORE);
 #endif
 
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960) && defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_UAC2) && !defined(CONFIG_APP_ENABLE_SYNTH)
+#if defined(CONFIG_APP_ENABLE_AUDIO) && defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_UAC2) && !defined(CONFIG_APP_ENABLE_SYNTH)
     xTaskCreatePinnedToCore(wm8960_mic_to_usb_task, "wm8960_mic_usb", 4096, nullptr, 5, nullptr,
                             AUDIO_CORE);
 #endif
@@ -457,7 +457,7 @@ inline void log_usb_audio_stats_tick() {
              static_cast<unsigned>(stats.microphone_frames_requested),
              static_cast<unsigned>(stats.microphone_frames_queued),
              static_cast<unsigned>(stats.microphone_frames_dropped));
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
+#if defined(CONFIG_APP_ENABLE_AUDIO)
     ESP_LOGI(TAG, "WM8960 USB playback: callbacks=%u nonzero=%u peak=%u requested=%u written=%u errors=%u",
              static_cast<unsigned>(wm8960_playback_stats.callback_calls.load(std::memory_order_relaxed)),
              static_cast<unsigned>(wm8960_playback_stats.nonzero_frames.load(std::memory_order_relaxed)),

@@ -158,3 +158,9 @@ CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE=12
 CONFIG_ESP_HOSTED_HOST_SDIO_RX_Q_SIZE=12
 # CONFIG_BT_NIMBLE_ROLE_PERIPHERAL is not set
 # CONFIG_BT_NIMBLE_ROLE_BROADCASTER is not set
+
+# The WS2812 driver (RMT) is in every build. Its interrupt code would not fit into the internal RAM
+# (sram_low) next to the render code; at 20 LED frames per second it runs fine from PSRAM.
+# CONFIG_RMT_ENCODER_FUNC_IN_IRAM is not set
+# CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM is not set
+# CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM is not set

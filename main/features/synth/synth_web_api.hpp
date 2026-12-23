@@ -19,6 +19,7 @@
 #include "esp_littlefs.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
@@ -38,6 +39,7 @@
 
 #include "features/filesystem/littlefs_manager.hpp"
 #include "features/io/gpio_manager.hpp"
+#include "features/io/hardware_settings.hpp"
 #include "boards/board_init.hpp"
 #include "features/io/led_strip_manager.hpp"
 #include "features/io/i2c_device_registry.h"
@@ -2092,7 +2094,7 @@ esp_err_t device_settings_handler(httpd_req_t *req) {
     const auto &led = Feature::LedStrip::settings();
     snprintf(json + n - 1, sizeof(json) - static_cast<size_t>(n - 1),
              ",\"ledEnabled\":%s,\"ledPin\":%d,\"ledCount\":%u,\"ledActiveCount\":%u,\"ledMaxCount\":%u}",
-             Feature::LedStrip::kEnabled ? "true" : "false", led.pin,
+             "true", led.pin,
              static_cast<unsigned>(led.count), static_cast<unsigned>(Feature::LedStrip::active_count()),
              static_cast<unsigned>(Feature::LedStrip::kMaxLeds));
     httpd_resp_sendstr(req, json);
@@ -2282,6 +2284,10 @@ esp_err_t version_handler(httpd_req_t *req) {
         snprintf(safe_start, sizeof(safe_start), "{\"reason\":\"%s\",\"skipped\":\"%s\"}", safestart::reason(),
                  skipped_escaped);
     }
+    // Add-on hardware that this boot runs with (hardware_settings.hpp); the editor hides the widgets
+    // of everything else. The gpio flags are always true, kept for older editors.
+    const auto &hw = Feature::Hardware::active();
+    const auto flag = [](bool on) { return on ? "true" : "false"; };
     char json[700];
     snprintf(json, sizeof(json),
              "{\"version\":\"%s\",\"es8311\":%s,\"ns4168\":%s,\"pdmMic\":%s,\"battery\":%s,\"wm8960\":%s,\"wm8960In\":%s,\"ads1115\":%s,\"gp8413\":%s,\"gpioInput\":%s,"
@@ -2292,51 +2298,14 @@ esp_err_t version_handler(httpd_req_t *req) {
 #else
              "false",
 #endif
-#if defined(CONFIG_ONBOARD_AUDIO_NS4168)
-             "true",
-#else
-             "false",
-#endif
-#if defined(CONFIG_ONBOARD_AUDIO_PDM_MIC)
-             "true",
-#else
-             "false",
-#endif
+             flag(hw.i2s_out.enabled), flag(hw.pdm_mic.enabled),
 #if defined(CONFIG_CROWPANEL_BATTERY_STATUS)
              "true",
 #else
              "false",
 #endif
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960)
-             "true",
-#else
-             "false",
-#endif
-#if defined(CONFIG_ONBOARD_AUDIO_WM8960) && CONFIG_ONBOARD_AUDIO_WM8960_PIN_DIN >= 0
-             "true",
-#else
-             "false",
-#endif
-#if defined(CONFIG_APP_ADS1115_SUPPORT)
-             "true",
-#else
-             "false",
-#endif
-#if defined(CONFIG_APP_GP8413_SUPPORT)
-             "true",
-#else
-             "false",
-#endif
-#if defined(CONFIG_APP_ENABLE_GPIO_INPUT)
-             "true",
-#else
-             "false",
-#endif
-#if defined(CONFIG_APP_ENABLE_GPIO_OUTPUTS)
-             "true",
-#else
-             "false",
-#endif
+             flag(hw.wm8960.enabled), flag(hw.wm8960.enabled && hw.wm8960.din >= 0), flag(hw.ads1115),
+             flag(hw.gp8413), flag(true), flag(true),
              desc->version, safe_start);
     httpd_resp_sendstr(req, json);
     return ESP_OK;
@@ -2360,6 +2329,143 @@ esp_err_t i2c_devices_handler(httpd_req_t *req) {
     }
     snprintf(json + len, sizeof(json) - static_cast<size_t>(len), "]}");
     httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+// ---- /api/settings/hardware, /api/system/restart ----
+
+// Add-on hardware (features/io/hardware_settings.hpp). Independent of the synth engine, so that a
+// board without any audio output can be given one here.
+esp_err_t hardware_settings_get_handler(httpd_req_t *req) {
+    namespace hw = Feature::Hardware;
+    const auto describe = [](bool on, esp_err_t err) {
+        if (!on) return "off";
+        if (err == ESP_OK) return "running";
+        return err == ESP_ERR_NOT_FINISHED ? "starting" : esp_err_to_name(err);
+    };
+    const auto modules = [](const char *name) {
+        int count = 0;
+        for (size_t i = 0; i < Feature::IO::I2CDeviceRegistry::count(); ++i) {
+            Feature::IO::DetectedI2CDevice device;
+            if (Feature::IO::I2CDeviceRegistry::get(i, device) && strcmp(device.name, name) == 0) ++count;
+        }
+        return count;
+    };
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddItemToObject(root, "saved", hw::to_json(hw::saved()));
+    cJSON_AddBoolToObject(root, "restartRequired", !hw::same(hw::active(), hw::saved()));
+    cJSON_AddBoolToObject(root, "skipped", hw::skipped());
+#if defined(CONFIG_APP_ENABLE_I2C0)
+    cJSON_AddBoolToObject(root, "i2c0", true);
+#else
+    cJSON_AddBoolToObject(root, "i2c0", false);
+#endif
+#if defined(CONFIG_ONBOARD_AUDIO_ES8311)
+    cJSON_AddBoolToObject(root, "es8311", true);
+#else
+    cJSON_AddBoolToObject(root, "es8311", false);
+#endif
+    cJSON *fixed = cJSON_AddObjectToObject(root, "fixed");
+    cJSON_AddBoolToObject(fixed, "i2sOut", hw::kI2sOutFixed);
+    cJSON_AddBoolToObject(fixed, "pdmMic", hw::kPdmMicFixed);
+
+    const auto &active = hw::active();
+    const auto &status = hw::status();
+    cJSON *state = cJSON_AddObjectToObject(root, "status");
+    cJSON_AddStringToObject(state, "i2c1", describe(active.i2c1.enabled, status.i2c1));
+    cJSON_AddStringToObject(state, "wm8960", describe(active.wm8960.enabled, status.wm8960));
+    cJSON_AddStringToObject(state, "i2sOut", describe(active.i2s_out.enabled, status.i2s_out));
+    cJSON_AddStringToObject(state, "pdmMic", describe(active.pdm_mic.enabled, status.pdm_mic));
+    char text[24];
+    const auto add_modules = [&](const char *key, const char *name, bool on) {
+        const int count = modules(name);
+        if (!on) snprintf(text, sizeof(text), "off");
+        else if (count == 0) snprintf(text, sizeof(text), "not found");
+        else snprintf(text, sizeof(text), "%d found", count);
+        cJSON_AddStringToObject(state, key, text);
+    };
+    add_modules("ads1115", "ADS1115", active.ads1115);
+    add_modules("gp8413", "GP8413", active.gp8413);
+
+    // Every usable GPIO; "owner" when something other than add-on hardware holds it.
+    cJSON *pins = cJSON_AddArrayToObject(root, "pins");
+    for (int pin = 0; pin < SOC_GPIO_PIN_COUNT; ++pin) {
+        if (!GPIO_IS_VALID_GPIO(pin)) continue;
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddNumberToObject(entry, "pin", pin);
+        const char *owner = hw::other_pin_owner(pin, Feature::LedStrip::settings().pin);
+        if (owner != nullptr) cJSON_AddStringToObject(entry, "owner", owner);
+        cJSON_AddItemToArray(pins, entry);
+    }
+
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == nullptr) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "encode failed");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    cJSON_free(json);
+    return ESP_OK;
+}
+
+// Checks and stores the configuration; it takes effect at the next boot.
+esp_err_t hardware_settings_post_handler(httpd_req_t *req) {
+    namespace hw = Feature::Hardware;
+    constexpr size_t kMaxBodyLen = 1024;
+    if (req->content_len == 0 || req->content_len > kMaxBodyLen) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid size");
+        return ESP_FAIL;
+    }
+    char body[kMaxBodyLen + 1];
+    size_t received = 0;
+    while (received < req->content_len) {
+        const int ret = httpd_req_recv(req, body + received, req->content_len - received);
+        if (ret <= 0) {
+            if (ret == HTTPD_SOCK_ERR_TIMEOUT) httpd_resp_send_408(req);
+            return ESP_FAIL;
+        }
+        received += static_cast<size_t>(ret);
+    }
+    cJSON *root = cJSON_ParseWithLength(body, received);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid JSON");
+        return ESP_FAIL;
+    }
+    const hw::Settings settings = hw::from_json(root);
+    cJSON_Delete(root);
+
+    char error[128] = {};
+    if (hw::validate(settings, Feature::LedStrip::settings().pin, error, sizeof(error))) {
+        const esp_err_t err = hw::save(settings);
+        if (err != ESP_OK) snprintf(error, sizeof(error), "Saving failed: %s", esp_err_to_name(err));
+    }
+    httpd_resp_set_type(req, "application/json");
+    char json[200];
+    if (error[0] != '\0') {
+        httpd_resp_set_status(req, "400 Bad Request");
+        snprintf(json, sizeof(json), "{\"error\":\"%s\"}", error);
+    } else {
+        snprintf(json, sizeof(json), "{\"saved\":true,\"restartRequired\":%s}",
+                 hw::same(hw::active(), hw::saved()) ? "false" : "true");
+    }
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+esp_err_t restart_handler(httpd_req_t *req) {
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"restarting\":true}");
+    // From a task of its own, so that the response still leaves the device.
+    const auto restart = [](void *) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        save_pending_state();
+        esp_restart();
+    };
+    if (xTaskCreatePinnedToCore(restart, "web_restart", 6144, nullptr, 3, nullptr, 0) != pdPASS) esp_restart();
     return ESP_OK;
 }
 
@@ -2651,7 +2757,7 @@ esp_err_t websocket_handler(httpd_req_t *req) {
                     // WS2812 string pin/count - persisted only, applied at the next boot.
                     cJSON *ledPin = cJSON_GetObjectItemCaseSensitive(params, "ledPin");
                     cJSON *ledCount = cJSON_GetObjectItemCaseSensitive(params, "ledCount");
-                    if (Feature::LedStrip::kEnabled && (cJSON_IsNumber(ledPin) || cJSON_IsNumber(ledCount))) {
+                    if (cJSON_IsNumber(ledPin) || cJSON_IsNumber(ledCount)) {
                         auto &led = Feature::LedStrip::settings();
                         if (cJSON_IsNumber(ledPin)) {
                             const int pin = ledPin->valueint;
@@ -2687,6 +2793,7 @@ esp_err_t websocket_handler(httpd_req_t *req) {
                             cJSON *pull = cJSON_GetObjectItemCaseSensitive(entry, "pull");
                             cJSON *invert = cJSON_GetObjectItemCaseSensitive(entry, "invert");
                             if (!cJSON_IsNumber(pin)) continue;
+                            if (Feature::Hardware::pin_owner(pin->valueint) != nullptr) continue;
                             Feature::IO::GpioEntry &e = gs.entries[gs.count++];
                             e.pin = static_cast<int8_t>(pin->valueint);
                             e.direction = (cJSON_IsString(dir) && strcmp(dir->valuestring, "out") == 0)
@@ -2901,6 +3008,21 @@ inline void register_web_routes() {
         .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
     httpd_register_uri_handler(server, &wifi_scan_get_uri);
 #endif
+
+    static const httpd_uri_t hardware_get_uri = {
+        .uri = "/api/settings/hardware", .method = HTTP_GET, .handler = &hardware_settings_get_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &hardware_get_uri);
+
+    static const httpd_uri_t hardware_post_uri = {
+        .uri = "/api/settings/hardware", .method = HTTP_POST, .handler = &hardware_settings_post_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &hardware_post_uri);
+
+    static const httpd_uri_t restart_uri = {
+        .uri = "/api/system/restart", .method = HTTP_POST, .handler = &restart_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &restart_uri);
 
     static const httpd_uri_t gpio_info_uri = {
         .uri = "/api/system/gpio", .method = HTTP_GET, .handler = &gpio_info_handler, .user_ctx = nullptr,

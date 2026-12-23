@@ -6,14 +6,17 @@
 
 namespace Board {
 
-constexpr uint32_t i2c_bus_frequency_hz(int port) {
-#if defined(CONFIG_APP_ENABLE_I2C)
-    return port == 1 ? CONFIG_APP_I2C1_SPEED_HZ : CONFIG_APP_I2C0_SPEED_HZ;
-#else
-    (void)port;
-    return 50000;
-#endif
-}
+/** @brief Bus speed: I2C0 from Kconfig, I2C1 as passed to init_i2c1(). */
+uint32_t i2c_bus_frequency_hz(int port);
+
+/** @brief Initialize NVS, erasing it if its layout is unusable. Safe to call repeatedly. */
+esp_err_t init_nvs();
+
+/**
+ * @brief Bring up the optional second I2C bus (add-on hardware, features/io/hardware_settings.hpp).
+ *        A failure leaves the port disabled and must not stop the boot: the pins are user input.
+ */
+esp_err_t init_i2c1(int sda, int scl, uint32_t hz);
 
 /**
  * @brief Initialize all hardware peripherals for the selected board
@@ -22,8 +25,8 @@ constexpr uint32_t i2c_bus_frequency_hz(int port) {
 esp_err_t init();
 
 /**
- * @brief Get the I2C master bus handle for the given port (0 or 1), set up in Board::init()
- *        if "I2C Subsystem > Enable I2C Port N" is on. Returns nullptr for a disabled or
+ * @brief Get the I2C master bus handle for the given port: 0 is set up in Board::init(), 1 in
+ *        init_i2c1(). Returns nullptr for a disabled or
  *        out-of-range port.
  */
 i2c_master_bus_handle_t get_i2c_bus_handle(int port = 0);

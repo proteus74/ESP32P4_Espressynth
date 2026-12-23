@@ -1,5 +1,7 @@
 #pragma once
 
+#include "boards/board_init.hpp"
+
 #include "boards/board_config.hpp"
 #include <atomic>
 #include <cinttypes>
@@ -601,11 +603,7 @@ inline esp_err_t forget(const char* mac_str) {
  *        HID host, BLE-MIDI host) that recognises the peer still drives its own GATT setup.
  */
 inline esp_err_t init() {
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
+    esp_err_t err = Board::init_nvs();
     if (err != ESP_OK) return err;
 
     known_mutex = xSemaphoreCreateMutexStatic(&known_mutex_buffer);
