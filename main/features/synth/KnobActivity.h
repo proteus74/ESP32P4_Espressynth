@@ -11,6 +11,7 @@ struct KnobActivity
     uint8_t raw = 0;
     bool isButton = false; // Button node (MidiButton card) instead of a Knob
     bool isEnvelope = false;
+    int8_t pickup = 0;     // a panel pot moved, but the value is still above (1) or below (-1) its position
     bool on = false;       // Button: pressed or switched on
     uint8_t listIndex = 0; // Button: value-list entry
     struct Point { uint16_t x = 0, y = 0; } envelope[6]; // normalized chart coordinates, 0..1000

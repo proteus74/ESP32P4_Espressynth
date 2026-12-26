@@ -36,6 +36,11 @@ class PageControlsView
         uint8_t lit = 0, peak = 0; // VU meter: lit segments, held segment (1-based)
         uint32_t peakTick = 0;
         bool dirty = false;
+        int32_t x = 0, y = 0, h = 0;  // place on the page, for the reading order
+        lv_obj_t *tag = nullptr;      // "P1": the panel element that moves it, or an arrow (see updateTag())
+        uint8_t element = 0;          // automatically assigned, 0 = none
+        int8_t pickup = 0;            // KnobActivity::pickup
+        uint32_t pickupTick = 0;
     };
     struct Nav
     {
@@ -60,6 +65,10 @@ class PageControlsView
     lv_obj_t *zoomBox_ = nullptr;        // popup with the large view of an envelope
     UiWidgetViewCard *zoom_ = nullptr;   // in zoomBox_
     uint8_t zoomSlot_ = 0;
+    panel::Assignment assigned_;
+    uint32_t assignedSequence_ = 0;
+    bool pageSent_ = true; // the first page can be drawn before the engine runs
+    static constexpr uint32_t kPickupMs = 1500;
 
     void closeZoom()
     {
@@ -108,6 +117,63 @@ class PageControlsView
         for (const auto &card : cards_)
             if (card.view != nullptr && count < WidgetView::kMaxWatched) ids[count++] = card.control.widget_id;
         ui_watch_widgets(ids, count);
+
+        // The same for the panel: its elements move these controls, unless they were learned for others.
+        static panel::Page page; // LVGL task only; too large for its stack
+        page = panel::Page();
+        std::vector<panel::Placed> placed;
+        for (size_t i = 0; i < cards_.size(); ++i)
+            if (cards_[i].control.kind == UI_CONTROL_KNOB || cards_[i].control.kind == UI_CONTROL_BUTTON)
+                placed.push_back({cards_[i].x, cards_[i].y, cards_[i].h, static_cast<int>(i)});
+        panel::sortReadingOrder(placed.data(), static_cast<int>(placed.size()));
+        for (const auto &place : placed)
+        {
+            const UiPageControl &control = cards_[place.item].control;
+            page.add(control.widget_id, panelIndex(control), control.kind == UI_CONTROL_BUTTON);
+        }
+        pageSent_ = ui_panel_page(&page);
+        updateTags();
+    }
+
+    // Position within its layer, as in WidgetSlot::panel.
+    static uint8_t panelIndex(const UiPageControl &control) { return control.control_index % 16; }
+
+    static void updateTag(Card &card)
+    {
+        char text[16] = "";
+        const char *arrow = card.pickup > 0 ? LV_SYMBOL_UP : card.pickup < 0 ? LV_SYMBOL_DOWN : "";
+        if (card.element != 0) snprintf(text, sizeof(text), "P%u%s%s", card.element, arrow[0] != '\0' ? " " : "", arrow);
+        else snprintf(text, sizeof(text), "%s", arrow);
+        if (card.tag == nullptr)
+        {
+            if (text[0] == '\0') return;
+            card.tag = lv_label_create(card.root);
+            lv_obj_add_flag(card.tag, LV_OBJ_FLAG_IGNORE_LAYOUT);
+            lv_obj_set_style_text_font(card.tag, ui_font(12), 0);
+            lv_obj_set_style_text_color(card.tag, UI_C_ACCENT, 0);
+            lv_obj_set_style_bg_color(card.tag, lv_color_black(), 0); // the bar of a slider has the same color as the text
+            lv_obj_set_style_bg_opa(card.tag, LV_OPA_COVER, 0);
+            lv_obj_set_style_pad_hor(card.tag, 2, 0);
+            lv_obj_align(card.tag, LV_ALIGN_TOP_LEFT, 2, 0);
+        }
+        setText(card.tag, text);
+    }
+
+    void updateTags()
+    {
+        for (auto &card : cards_)
+        {
+            const uint8_t kind = card.control.kind;
+            if (kind != UI_CONTROL_KNOB && kind != UI_CONTROL_BUTTON) continue;
+            const auto &targets = kind == UI_CONTROL_KNOB ? assigned_.turn : assigned_.press;
+            uint8_t element = 0;
+            for (uint8_t i = 0; i < panel::kElements && element == 0; ++i)
+                if (targets[i].index == panelIndex(card.control) && strcmp(targets[i].widget, card.control.widget_id) == 0)
+                    element = static_cast<uint8_t>(i + 1);
+            if (card.element == element) continue;
+            card.element = element;
+            updateTag(card);
+        }
     }
 
     static void refresh(Card &card)
@@ -329,6 +395,9 @@ class PageControlsView
                     for (lv_obj_t *label : {widget.value, widget.nodeValue, widget.name, card.down != nullptr ? card.button : nullptr, card.down})
                         if (label != nullptr) lv_obj_set_style_text_color(label, lv_color_hex(item.text_color), 0);
                 lv_obj_set_pos(widget.root, item.x, item.y);
+                card.x = item.x;
+                card.y = item.y;
+                card.h = item.h;
                 addCard(card);
             }
             else if (item.kind == UI_LAYOUT_BOX)
@@ -405,6 +474,7 @@ class PageControlsView
         for (uint16_t i = 0; i < controls.count; ++i)
         {
             Card card{};
+            card.x = i; // rows of cards: already in reading order
             card.control = controls.controls[i];
             if (card.control.kind == UI_CONTROL_VU) continue; // only where a layout places it
             if (card.control.kind == UI_CONTROL_UPDOWN)
@@ -560,6 +630,30 @@ public:
                });
     }
 
+    // Gives a panel element to the control under a finger. Returns what the user should know, nullptr = done.
+    const char *learnPanel(const lv_point_t &point, int element, bool turns, bool presses, bool pot)
+    {
+        for (auto &card : cards_)
+        {
+            const uint8_t kind = card.control.kind;
+            lv_area_t area;
+            lv_obj_get_coords(card.root, &area);
+            if (kind > UI_CONTROL_UPDOWN || point.x < area.x1 || point.x > area.x2 || point.y < area.y1 || point.y > area.y2) continue;
+            uint8_t index = kind == UI_CONTROL_UPDOWN ? 0 : panelIndex(card.control);
+            if (kind == UI_CONTROL_KNOB && !turns) return "A button cannot move this. Tap another control.";
+            if (kind == UI_CONTROL_BUTTON && !presses) return "This needs a push button. Tap another control.";
+            if (kind == UI_CONTROL_UPDOWN && pot) return "A pot cannot move this. Tap another control.";
+            if (kind == UI_CONTROL_UPDOWN && !turns)
+            {
+                lv_obj_get_coords(card.button, &area);
+                index = point.x >= area.x1 && point.x <= area.x2 && point.y >= area.y1 && point.y <= area.y2 ? 1 : 2;
+            }
+            ui_panel_learn(card.control.widget_id, index, element);
+            return nullptr;
+        }
+        return "Tap a knob, a slider or a button.";
+    }
+
     void setHidden(bool hidden)
     {
         if (panel_ == nullptr) return;
@@ -578,6 +672,15 @@ public:
                 strcmp(card.control.widget_id, activity.sourceId) != 0)
                 continue;
             shown = true;
+            if (activity.pickup != 0 || card.pickup != 0)
+            {
+                card.pickupTick = lv_tick_get();
+                if (card.pickup != activity.pickup)
+                {
+                    card.pickup = activity.pickup;
+                    updateTag(card);
+                }
+            }
             // While a finger is on the bar, the touch is the newest value - don't jump back.
             if (card.control.kind != UI_CONTROL_KNOB) takeState(card, activity);
             else if (!lv_obj_has_state(card.fader != nullptr ? card.fader : card.bar, LV_STATE_PRESSED))
@@ -605,6 +708,14 @@ public:
             if (card.dirty) refresh(card);
         const uint32_t now = lv_tick_get();
         if (panel_ == nullptr || lv_obj_has_flag(panel_, LV_OBJ_FLAG_HIDDEN)) return;
+        if (!pageSent_) watch();
+        if (ui_panel_assignment(&assigned_, &assignedSequence_)) updateTags();
+        for (auto &card : cards_)
+        {
+            if (card.pickup == 0 || now - card.pickupTick < kPickupMs) continue;
+            card.pickup = 0;
+            updateTag(card);
+        }
         if (zoomBox_ != nullptr) { // it covers the page: spare the audio the redraws below
             if (zoom_ != nullptr) zoom_->update(zoomSlot_, now);
             return;

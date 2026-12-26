@@ -88,6 +88,14 @@ const char *presetFillGetString(cJSON *obj, const char *key, const char *def)
 
 void fillParams(NodeType type, cJSON *p, WidgetParams &out)
 {
+    int control = 0;
+    const cJSON *element = nullptr;
+    cJSON_ArrayForEach(element, cJSON_GetObjectItemCaseSensitive(p, "panel"))
+    {
+        if (control >= static_cast<int>(synth::kKnobControlMax)) break;
+        out.panel[control++] = cJSON_IsNumber(element) && element->valueint >= 1 && element->valueint <= 16
+                                   ? static_cast<uint8_t>(element->valueint) : 0;
+    }
     switch (type)
     {
     case NodeType::Oscillator:

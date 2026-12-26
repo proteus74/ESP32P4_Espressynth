@@ -36,6 +36,7 @@ struct KnobControl
     bool hasMin = false, hasMax = false;
     float minVal = 0.0f, maxVal = 0.0f;
     float raw = 0.0f;
+    float savedRaw = 0.0f; // a push on the encoder that turns this control goes back to it (PanelEvents.h)
     float currentValue = 0.0f;
 
     // Value list (main.js: knobStates' listText, already parsed here): as
@@ -128,7 +129,7 @@ inline void build(NodeInstance &inst, const WidgetParams &p)
             control.minVal = source.constraintMin;
             control.hasMax = source.hasConstraintMax;
             control.maxVal = source.constraintMax;
-            control.raw = source.raw;
+            control.raw = control.savedRaw = source.raw;
             control.valueListCount = source.valueListCount;
             for (uint8_t i = 0; i < source.valueListCount && i < synth::kValueListMax; ++i)
             {

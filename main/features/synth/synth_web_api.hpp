@@ -54,6 +54,7 @@
     #include "features/wifi/wifi_manager.hpp"
 #endif
 #include "synth_manager.hpp"
+#include "features/panel/panel_manager.hpp"
 #include "preset_actions.hpp"
 #include "features/display/touch_ui.hpp"
 #include "version.h"
@@ -2498,23 +2499,28 @@ esp_err_t hardware_settings_get_handler(httpd_req_t *req) {
 }
 
 // Receives a small JSON object. nullptr after an error response; the caller owns the result.
-cJSON *receive_json_object(httpd_req_t *req) {
-    constexpr size_t kMaxBodyLen = 1024;
-    if (req->content_len == 0 || req->content_len > kMaxBodyLen) {
+cJSON *receive_json_object(httpd_req_t *req, size_t max_length = 1024) {
+    if (req->content_len == 0 || req->content_len > max_length) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid size");
         return nullptr;
     }
-    char body[kMaxBodyLen + 1];
+    auto *body = static_cast<char *>(heap_caps_malloc(req->content_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (body == nullptr) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+        return nullptr;
+    }
     size_t received = 0;
     while (received < req->content_len) {
         const int ret = httpd_req_recv(req, body + received, req->content_len - received);
         if (ret <= 0) {
+            heap_caps_free(body);
             if (ret == HTTPD_SOCK_ERR_TIMEOUT) httpd_resp_send_408(req);
             return nullptr;
         }
         received += static_cast<size_t>(ret);
     }
     cJSON *root = cJSON_ParseWithLength(body, received);
+    heap_caps_free(body);
     if (!cJSON_IsObject(root)) {
         cJSON_Delete(root);
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid JSON");
@@ -2547,6 +2553,57 @@ esp_err_t hardware_settings_post_handler(httpd_req_t *req) {
     }
     httpd_resp_sendstr(req, json);
     return ESP_OK;
+}
+
+// ---- /api/settings/controls: rotary encoders, buttons and pots (features/panel) ----
+esp_err_t panel_settings_get_handler(httpd_req_t *req) {
+    namespace hw = Feature::Hardware;
+    cJSON *root = Feature::Panel::to_json(Feature::Panel::settings());
+    cJSON *readings = cJSON_AddObjectToObject(root, "readings"); // pots, for "Calibrate"
+    for (int i = 0; i < panel::kElements; ++i) {
+        if (!Feature::Panel::settings().elements[i].pot()) continue;
+        char number[4];
+        snprintf(number, sizeof(number), "%d", i + 1);
+        cJSON_AddNumberToObject(readings, number, static_cast<double>(Feature::Panel::reading(i)));
+    }
+    cJSON_AddBoolToObject(root, "adsActive", hw::active().ads1115_pots);
+    cJSON_AddBoolToObject(root, "adsSaved", hw::saved().ads1115_pots);
+    cJSON *buses = cJSON_AddArrayToObject(root, "buses");
+    for (int port = 0; port < 2; ++port)
+        if (Board::get_i2c_bus_handle(port) != nullptr) cJSON_AddItemToArray(buses, cJSON_CreateNumber(port));
+    cJSON *pins = cJSON_AddArrayToObject(root, "pins"); // usable GPIOs; "owner" when something else holds it
+    for (int pin = 0; pin < SOC_GPIO_PIN_COUNT; ++pin) {
+        if (!GPIO_IS_VALID_GPIO(pin)) continue;
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddNumberToObject(entry, "pin", pin);
+        int unit, channel;
+        if (Feature::Panel::analog_pin(pin, unit, channel)) cJSON_AddBoolToObject(entry, "analog", true);
+        const char *owner = hw::pin_owner(pin);
+        if (owner == nullptr) owner = hw::other_pin_owner(pin, Feature::LedStrip::settings().pin, false);
+        if (owner != nullptr) cJSON_AddStringToObject(entry, "owner", owner);
+        cJSON_AddItemToArray(pins, entry);
+    }
+    return send_json(req, root);
+}
+
+esp_err_t panel_settings_post_handler(httpd_req_t *req) {
+    cJSON *root = receive_json_object(req, 6144);
+    if (root == nullptr) return ESP_FAIL;
+    Feature::Panel::Settings settings;
+    Feature::Panel::from_json(root, settings);
+    cJSON_Delete(root);
+    char error[128] = {};
+    cJSON *reply = cJSON_CreateObject();
+    if (Feature::Panel::validate(settings, Feature::LedStrip::settings().pin, error, sizeof(error))) {
+        Feature::Panel::apply_settings(settings);
+        cJSON_AddBoolToObject(reply, "ok", true);
+    } else {
+        httpd_resp_set_status(req, "400 Bad Request");
+        cJSON_AddStringToObject(reply, "error", error);
+    }
+    const esp_err_t ret = send_json(req, reply);
+    if (error[0] == '\0') broadcast_json("{\"type\":\"panelSettings\"}");
+    return ret;
 }
 
 #if defined(CONFIG_APP_ENABLE_AUDIO)
@@ -3415,6 +3472,10 @@ inline void register_web_routes() {
                                    .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
         httpd_register_uri_handler(server, &route);
     };
+    add("/api/settings/controls", HTTP_GET, &panel_settings_get_handler);
+    add("/api/settings/controls", HTTP_POST, &panel_settings_post_handler);
+    Feature::Panel::detail::s_broadcast = [](const char *json) { broadcast_json(json); };
+    Feature::Panel::detail::s_settings_changed = [] { broadcast_json("{\"type\":\"panelSettings\"}"); };
     add("/api/programs", HTTP_GET, &programs_get_handler);
     add("/api/programs", HTTP_POST, &programs_post_handler);
     add("/api/crash", HTTP_GET, &crash_get_handler);

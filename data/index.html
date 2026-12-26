@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ESPRESSYNTH</title>
 <link rel="icon" type="image/png" href="/static/img/FavLogo.png?v=20260910-64px">
-<link rel="stylesheet" href="/static/css/style.css?v=20261226-basics-1">
+<link rel="stylesheet" href="/static/css/style.css?v=20261226-panel-1">
 </head>
 <body>
 
@@ -311,6 +311,11 @@
             <p id="addonSummaryText" class="modal-field-readout">No add-on hardware</p>
             <button type="button" id="openAddonSettings" class="btn-secondary">Configure Audio &amp; I²C…</button>
           </div>
+          <div id="settingsPanelSection" class="settings-item" hidden>
+            <h4>Controls</h4>
+            <p id="panelSummaryText" class="modal-field-readout">Nothing connected</p>
+            <button type="button" id="openPanelSettings" class="btn-secondary">Configure Controls…</button>
+          </div>
           <div id="settingsGpioSection" class="settings-item" hidden>
             <h4>GPIO</h4>
             <p id="gpioSummaryText" class="modal-field-readout">No pins configured</p>
@@ -398,6 +403,33 @@
   </div>
 </div>
 
+<div id="panelSettingsOverlay" class="modal-overlay hidden">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="panelSettingsTitle">
+    <h3 id="panelSettingsTitle">Controls</h3>
+    <p class="modal-hint">Rotary encoders, buttons and pots wired to the device. Changes apply immediately. To give one a fixed job in a patch, click Learn in the settings of a Knob, Button or Switch and move it.</p>
+    <p class="panel-warning"><strong>Connect pots to 3.3 V only, never to 5 V.</strong> 5 V on a pin destroys the chip. Encoders and buttons switch to GND.</p>
+    <label class="modal-field modal-field-checkbox">
+      <input type="checkbox" id="panelAutomatic">
+      <span>Elements without a job move the knobs and buttons of the open page</span>
+    </label>
+    <div id="panelElementList" class="panel-element-list"></div>
+    <p id="panelError" class="addon-error" role="alert" hidden></p>
+    <div class="modal-cc-learn-row">
+      <label class="modal-field modal-cc-field"><span>New element</span>
+        <select id="panelAddType">
+          <option value="encoder">Rotary encoder</option>
+          <option value="button">Button</option>
+          <option value="pot">Pot on a pin</option>
+          <option value="ads">Pot on an ADS1115</option>
+        </select></label>
+      <button type="button" id="panelAdd" class="btn-secondary">Add</button>
+    </div>
+    <div class="modal-actions">
+      <button id="panelSettingsClose">Close</button>
+    </div>
+  </div>
+</div>
+
 <div id="gpioSettingsOverlay" class="modal-overlay hidden">
   <div class="modal">
     <h3>GPIO</h3>
@@ -475,7 +507,7 @@
 <div id="globalMidiSettingsOverlay" class="modal-overlay hidden">
   <div class="modal">
     <h3>Global MIDI Controls</h3>
-    <p class="modal-hint">Device-wide, independent of the loaded preset. Click Learn, then move the controller. Changes apply immediately.</p>
+    <p class="modal-hint">Device-wide, independent of the loaded preset. Click Learn, then move the MIDI controller or an element wired to the device. Changes apply immediately.</p>
     <div class="modal-cc-learn-row">
       <label class="modal-field modal-cc-field"><span>Previous Preset</span>
         <input type="text" id="globalMidiPrevDisplay" readonly placeholder="– not learned –"></label>
@@ -809,6 +841,7 @@
       <input type="text" id="upDownButtonCcUpDisplay" readonly placeholder="– none yet –">
     </label>
     <button id="upDownButtonLearnUpBtn" class="btn-secondary">Learn</button>
+    <button id="upDownButtonClearUpBtn" class="btn-secondary" aria-label="Clear Up">Clear</button>
     </div>
     <div class="modal-cc-learn-row">
     <label class="modal-field modal-cc-field">
@@ -816,6 +849,7 @@
       <input type="text" id="upDownButtonCcDownDisplay" readonly placeholder="– none yet –">
     </label>
     <button id="upDownButtonLearnDownBtn" class="btn-secondary">Learn</button>
+    <button id="upDownButtonClearDownBtn" class="btn-secondary" aria-label="Clear Down">Clear</button>
     </div>
     <label class="modal-field">
       <span>Voltage list (0-10V, comma-separated, e.g. "0,10") - Up/Down step forward/back</span>
@@ -849,8 +883,9 @@
       <span>Learned CC Number</span>
       <input type="text" id="switchCcDisplay" readonly placeholder="– none yet –">
     </label>
-    <div class="modal-field">
+    <div class="modal-inline-actions">
       <button id="switchLearnBtn" class="btn-secondary">Learn</button>
+      <button id="switchClearBtn" class="btn-secondary">Clear</button>
     </div>
     <p class="modal-hint">A press edge (CC value &gt;= 64) toggles (In 1 &lt;-&gt; In 2), latching.</p>
     <div class="modal-field-row">
@@ -877,8 +912,9 @@
       <span>Learned CC Number</span>
       <input type="text" id="outputSwitchCcDisplay" readonly placeholder="– none yet –">
     </label>
-    <div class="modal-field">
+    <div class="modal-inline-actions">
       <button id="outputSwitchLearnBtn" class="btn-secondary">Learn</button>
+      <button id="outputSwitchClearBtn" class="btn-secondary">Clear</button>
     </div>
     <p class="modal-hint">A press edge (CC value &gt;= 64) toggles (Out 1 &lt;-&gt; Out 2), latching. The output that is not selected holds its last value.</p>
     <div class="modal-actions">
@@ -1568,6 +1604,6 @@
   <div class="log-window-body" id="logWindowBody"></div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261226-basics-1"></script>
+<script type="module" src="/static/js/main.js?v=20261226-panel-1"></script>
 </body>
 </html>

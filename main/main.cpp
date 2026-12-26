@@ -681,6 +681,7 @@ extern "C" void ui_autosave_set(bool on) {
 
 extern "C" bool ui_save_parameters(void) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
+    Feature::Synth::engine().rememberSavedControls();
     return paramjournal::saveNow();
 #else
     return false;
@@ -718,6 +719,7 @@ extern "C" bool ui_global_midi_state(UiGlobalMidi *out) {
     for (int i = 0; i < UI_MIDI_TARGETS; ++i) {
         out->cc[i] = static_cast<int16_t>(bindings[i][0]);
         out->channel[i] = static_cast<int16_t>(bindings[i][1]);
+        out->panel[i] = static_cast<uint8_t>(Feature::Panel::global_element(i));
     }
     out->learning = Feature::Synth::s_globalMidiLearn.load();
     out->volume = ds.volume;
@@ -741,8 +743,96 @@ extern "C" void ui_global_midi_clear(int target) {
     Feature::Synth::s_globalMidiLearn.store(-1);
     Feature::Synth::bind_global_midi(target, -1, -1);
     broadcast_global_midi();
+    if (Feature::Panel::global_element(target) != 0) {
+        Feature::Panel::clear_global(target);
+        if (Feature::Panel::detail::s_settings_changed != nullptr) Feature::Panel::detail::s_settings_changed();
+    }
 #else
     (void)target;
+#endif
+}
+
+extern "C" bool ui_panel_elements(UiPanelElement *out) {
+    for (int i = 0; i < panel::kElements; ++i) out[i] = {};
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    using namespace Feature::Panel;
+    constexpr const char *kTurns[] = {nullptr, "No function", "Master Tempo", "Master Volume", "Preset", "Page"};
+    constexpr const char *kPresses[] = {nullptr, "No function", "Previous Preset", "Next Preset", "Previous Page",
+                                        "Next Page", "Play/Stop", "Panic"};
+    const uint16_t turns = Feature::Synth::engine().panelTurnBound(), presses = Feature::Synth::engine().panelPressBound();
+    for (int i = 0; i < panel::kElements; ++i) {
+        const Element &e = settings().elements[i];
+        if (e.kind == Kind::None) continue;
+        out[i].exists = true;
+        out[i].turns = e.turns();
+        out[i].presses = e.presses();
+        out[i].pot = e.pot();
+        out[i].turn_learned = turns >> i & 1;
+        out[i].press_learned = presses >> i & 1;
+        out[i].automatic = settings().automatic;
+        snprintf(out[i].name, sizeof(out[i].name), "%s", e.name);
+        if (e.turns()) out[i].turn_function = kTurns[static_cast<int>(e.turn)];
+        if (e.presses()) out[i].press_function = kPresses[static_cast<int>(e.press)];
+    }
+    return any();
+#else
+    return false;
+#endif
+}
+
+extern "C" bool ui_panel_page(const panel::Page *page) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return Feature::Synth::engine().setPanelPage(*page);
+#else
+    (void)page;
+    return true;
+#endif
+}
+
+extern "C" bool ui_panel_assignment(panel::Assignment *out, uint32_t *sequence) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return Feature::Synth::engine().readPanelAssignment(*out, *sequence);
+#else
+    (void)out;
+    (void)sequence;
+    return false;
+#endif
+}
+
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+// To the engine and, with another type, to the open browsers.
+static void send_panel_change(const char *type, const char *browser_type, const char *body) {
+    char json[192];
+    snprintf(json, sizeof(json), "{\"type\":\"%s\",%s}", type, body);
+    if (!liveparam::post(Feature::Synth::live_param_queue(), cJSON_Parse(json))) return;
+#if defined(CONFIG_APP_ENABLE_WEBSERVER)
+    snprintf(json, sizeof(json), "{\"type\":\"%s\",%s}", browser_type, body);
+    Feature::Synth::broadcast_json(json);
+#else
+    (void)browser_type;
+#endif
+}
+#endif
+
+extern "C" void ui_panel_learn(const char *widget_id, uint8_t index, int element) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    char body[128];
+    snprintf(body, sizeof(body), "\"widgetId\":\"%s\",\"params\":{\"panelIndex\":%d,\"panel\":%d}", widget_id, index + 1, element);
+    send_panel_change("paramUpdate", "deviceParamUpdate", body);
+#else
+    (void)widget_id;
+    (void)index;
+    (void)element;
+#endif
+}
+
+extern "C" void ui_panel_clear(int element) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    char body[16];
+    snprintf(body, sizeof(body), "\"n\":%d", element);
+    send_panel_change("panelClear", "panelClear", body);
+#else
+    (void)element;
 #endif
 }
 
@@ -1274,6 +1364,19 @@ extern "C" void app_main(void) {
     App::register_callbacks();
     App::init();
     App::start_background_tasks();
+#if defined(CONFIG_APP_ENABLE_SYNTH) && !defined(CONFIG_APP_ENABLE_LVGL)
+    Feature::Panel::detail::s_read_first_page = [](panel::Page &page) {
+        static auto *tabs = static_cast<UiTabList *>(heap_caps_calloc(1, sizeof(UiTabList), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        static auto *controls = static_cast<UiPageControls *>(heap_caps_calloc(1, sizeof(UiPageControls), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (tabs == nullptr || controls == nullptr || !ui_list_tabs(tabs) || tabs->count == 0 ||
+            !ui_list_page_controls(tabs->ids[0], controls)) return;
+        for (uint16_t i = 0; i < controls->count; ++i) {
+            const UiPageControl &c = controls->controls[i];
+            if (c.kind == UI_CONTROL_KNOB || c.kind == UI_CONTROL_BUTTON)
+                page.add(c.widget_id, c.control_index % synth::kKnobControlMax, c.kind == UI_CONTROL_BUTTON);
+        }
+    };
+#endif
 
 #if (defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_UAC2)) || \
     defined(CONFIG_APP_ENABLE_SYNTH)

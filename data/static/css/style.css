@@ -5636,6 +5636,97 @@ input[type="range"].port-slider + .port-value {
   border-bottom: 0;
 }
 
+/* Settings > Hardware > Controls (panel-controls.js) */
+.panel-warning {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #b45309;
+  border-radius: 0.375rem;
+  color: #fcd34d;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.panel-element-list {
+  margin-bottom: 1rem;
+}
+
+.panel-element {
+  border: 1px solid var(--card-border);
+  border-radius: 0.375rem;
+}
+
+.panel-element + .panel-element {
+  margin-top: 0.5rem;
+}
+
+.panel-element summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7rem;
+  align-items: center;
+  column-gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  cursor: pointer;
+}
+
+.panel-element summary strong,
+.panel-wiring {
+  grid-column: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-wiring {
+  color: #94a3b8;
+  font-size: 0.8rem;
+}
+
+.panel-live {
+  grid-area: 1 / 2 / span 2;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-live i {
+  display: none;
+  height: 0.35rem;
+  border-radius: 0.2rem;
+  background: linear-gradient(to right, var(--accent) calc(var(--pos, 0) * 100%), var(--card-border) 0);
+}
+
+.panel-live.is-pot i {
+  display: block;
+}
+
+.panel-element .addon-pin-grid,
+.panel-options,
+.panel-element .addon-error {
+  margin: 0;
+  padding: 0.25rem 0.75rem 0.75rem;
+}
+
+.panel-element .modal-field {
+  margin: 0;
+}
+
+.panel-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+}
+
+.panel-options > button {
+  margin-left: auto;
+}
+
+.panel-calibrate {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
 /* Bluetooth LE dialog (bleSettingsOverlay): wide enough that name, MAC line and the
    row actions never wrap; long names ellipsize instead of forcing a horizontal scrollbar. */
 .ble-settings-modal {

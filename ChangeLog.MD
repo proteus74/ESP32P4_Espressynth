@@ -4,6 +4,14 @@ Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokument
 
 ## [Unreleased]
 
+- Drehgeber, Taster und Potis als Bedienelemente: bis zu 16 Stück direkt an den Pins des Geräts („Panel 1“ bis „Panel 16“). **Potis nur an 3,3 V anschließen, nie an 5 V.** 5 V an einem Pin zerstören den Chip.
+  - Eingerichtet werden sie im Browser unter Settings > Hardware > „Controls“: Drehgeber mit oder ohne Taster (EC11, KY-040), Taster, Potis an analogen Pins und Potis an einem normalen ADS1115. Belegte Pins sind gesperrt, eine Live-Anzeige hilft beim Prüfen der Verdrahtung. Änderungen gelten sofort, nur ein neu eingeschalteter ADS1115 braucht einen Neustart.
+  - Ohne weitere Einstellung bewegen sie der Reihe nach die Regler und Taster der offenen Display-Seite. Ein kleines Schild („P1“) zeigt am Regler, welches Element dran ist. Abschaltbar.
+  - Feste Zuordnung mit „Learn“ wie bei MIDI-Controllern: Knob, Button, Up/Down Button, Switch und Output Switch, dazu Preset, Master Tempo und Master Volume in den Global MIDI Controls. Am Display geht es unter Settings > „Panel“. Zuordnungen zu Reglern stehen im Preset, die Verdrahtung und die Gerätefunktionen (auch Seite wechseln, Play/Stop, Panic) auf dem Gerät.
+  - Drehgeber stellen je Raste einen Schritt, schnell gedreht bis zu acht, gedrückt gedreht Zehntelschritte. Ein Druck ohne Drehen holt den gespeicherten Wert zurück. Potis übernehmen erst, wenn sie den aktuellen Wert erreicht haben; bis dahin zeigt ein Pfeil die Richtung.
+  - Die Verdrahtung ist nicht Teil des Backups.
+  - Drehgeber, Taster und Potis sind bisher nur auf dem JC1060P470C und nur mit simulierten Signalen getestet, noch nicht mit echten Bauteilen. Potis am ADS1115 und alle anderen Boards sind **nicht auf Hardware getestet**.
+- Up/Down Button, Switch und Output Switch haben in ihren Einstellungen jetzt auch „Clear“.
 - Das Gerät ist im Netz unter seinem Namen erreichbar, ab Werk `http://espressynth.local`. Der Name folgt „Device Name“ in den Settings (klein geschrieben, Umlaute ausgeschrieben, sonst Bindestriche) und gilt sofort. Ist er schon vergeben, hängt das zweite Gerät `-2` an. Die gültige Adresse steht unter Settings > „Device Name“ und im Info-Fenster des Displays.
 - Program Change wählt das Preset: Schalter und Kanal unter Settings > „MIDI & Clock“ im Browser und am Display, ab Werk aus.
   - Jedes Preset kann eine Nummer von 1 bis 128 haben. Vergeben wird sie im Browser unter „Program numbers“ (mit „Number all“) oder am Display über „•••“ > „Program number“. Die Preset-Liste am Display zeigt sie an.

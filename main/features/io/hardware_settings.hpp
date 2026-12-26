@@ -10,6 +10,7 @@
 #include "boards/pin_utils.hpp"
 #include "cJSON.h"
 #include "driver/gpio.h"
+#include "features/panel/panel_settings.hpp"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "nvs.h"
@@ -63,7 +64,8 @@ struct Settings {
     I2c1Settings i2c1;
     AudioChipSettings audio_chip;
     PdmMicSettings pdm_mic;
-    bool ads1115 = false;
+    bool ads1115 = false;      // DFRobot CV module
+    bool ads1115_pots = false; // plain ADS1115 module with pots (features/panel); same addresses, so never both
     bool gp8413 = false;
 };
 
@@ -177,8 +179,9 @@ inline const char *pin_owner(int pin) {
 /**
  * @brief Who besides the add-on hardware uses `pin`, nullptr if it is free.
  * @param led_pin The WS2812 data pin (led_strip_manager.hpp; passed in to avoid an include cycle).
+ * @param panel   false: not counting the panel elements.
  */
-inline const char *other_pin_owner(int pin, int led_pin) {
+inline const char *other_pin_owner(int pin, int led_pin, bool panel = true) {
     if (pin < 0) return nullptr;
     const auto gpio = static_cast<gpio_num_t>(pin);
     switch (Board::pin_owner(gpio)) {
@@ -201,6 +204,7 @@ inline const char *other_pin_owner(int pin, int led_pin) {
 #endif
     if (Feature::IO::findGpioEntry(static_cast<int8_t>(pin)) != nullptr) return "GPIO settings";
     if (pin == led_pin) return "LED string";
+    if (panel && Feature::Panel::uses_pin(pin)) return "the panel (Controls)";
     return nullptr;
 }
 
@@ -312,6 +316,7 @@ inline cJSON *to_json(const Settings &s) {
     cJSON_AddNumberToObject(o, "din", s.pdm_mic.din);
     cJSON_AddNumberToObject(o, "gain", s.pdm_mic.gain);
     cJSON_AddBoolToObject(root, "ads1115", s.ads1115);
+    cJSON_AddBoolToObject(root, "ads1115Pots", s.ads1115_pots);
     cJSON_AddBoolToObject(root, "gp8413", s.gp8413);
     return root;
 }
@@ -349,6 +354,7 @@ inline Settings from_json(const cJSON *root) {
     s.pdm_mic = {json_bool(o, "enabled"), json_int(o, "clk", -1), json_int(o, "din", -1),
                  gain < 1 ? 1 : gain > 64 ? 64 : gain};
     s.ads1115 = json_bool(root, "ads1115");
+    s.ads1115_pots = !s.ads1115 && json_bool(root, "ads1115Pots");
     s.gp8413 = json_bool(root, "gp8413");
     return detail::with_fixed_hardware(s);
 }

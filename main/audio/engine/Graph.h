@@ -69,6 +69,9 @@ struct WidgetSlot
     // per-event delivery walks only this range instead of all routes.
     uint16_t routeStart = 0;
     uint16_t routeCount = 0;
+    // Learned panel elements (PanelEvents.h), 1..16, 0 = none: one per control of a Knob or Button node, whatever its
+    // layer; Up/Down button: see panel::UpDownSlot; the switches use the first.
+    uint8_t panel[synth::kKnobControlMax] = {};
 };
 
 // Optional out-param for Graph::applyLiveParams: reports the Knob control
@@ -333,6 +336,8 @@ public:
         uint16_t widget;
         uint16_t side; // Knob/Button control, or a journal index (see paramjournal::Kind)
     };
+    static constexpr uint16_t kPanelSide = 0x8000; // side: this entry of WidgetSlot::panel changed
+    bool panelBindingsChanged = true;
     static constexpr uint8_t kMaxChangedControls = 64;
     ControlChange changedControls[kMaxChangedControls] = {};
     void recordChange(uint16_t widget, uint16_t side)
@@ -1426,22 +1431,7 @@ inline void Graph::handleMidiEvent(const UsbMidiEvent &event)
                 if (buttonMidiType == nodes::button::kButtonMidiCc) above = event.data2 >= 64;
                 else if (buttonMidiType == nodes::button::kButtonMidiNote) above = event.codeIndex == 0x9 && event.data2 > 0;
 
-                if (binding.switchMode || buttonMidiType == nodes::button::kButtonMidiProgram)
-                {
-                    if (above)
-                    {
-                        if (control.valueListCount >= 2)
-                            control.listIndex = static_cast<uint8_t>((control.listIndex + 1) % control.valueListCount);
-                        else
-                            control.wasAbove = !control.wasAbove;
-                    }
-                }
-                else
-                {
-                    if (control.valueListCount >= 2 && above && !control.wasAbove)
-                        control.listIndex = static_cast<uint8_t>((control.listIndex + 1) % control.valueListCount);
-                    control.wasAbove = above;
-                }
+                control.press(above, binding.switchMode || buttonMidiType == nodes::button::kButtonMidiProgram);
                 control.currentValue = control.currentOutput();
 
                 // Incoming hardware events already carry the controller's value.
@@ -1483,34 +1473,8 @@ inline void Graph::handleMidiEvent(const UsbMidiEvent &event)
             {
                 continue;
             }
-            if (matchedUp)
-            {
-                if (ud.valueListCount >= 2)
-                {
-                    if (ud.listIndex + 1 < ud.valueListCount)
-                        ++ud.listIndex;
-                }
-                else
-                {
-                    ud.currentValue += ud.step;
-                    if (ud.currentValue > ud.maxVal)
-                        ud.currentValue = ud.maxVal;
-                }
-            }
-            if (matchedDown)
-            {
-                if (ud.valueListCount >= 2)
-                {
-                    if (ud.listIndex > 0)
-                        --ud.listIndex;
-                }
-                else
-                {
-                    ud.currentValue -= ud.step;
-                    if (ud.currentValue < ud.minVal)
-                        ud.currentValue = ud.minVal;
-                }
-            }
+            if (matchedUp) ud.move(1);
+            if (matchedDown) ud.move(-1);
             pushControlRouteValue(*this, w, ControlRoute::Kind::UpDownButton, ud.currentOutput());
             recordControlDebug(w, 0, false, event.status & 0x0F, event.data1, event.data2);
         }
@@ -1861,6 +1825,16 @@ inline void Graph::applyLiveParams(const char *widgetId, cJSON *paramsObj,
         return;
     }
     WidgetSlot &slot = widgets[widgetIdx];
+    if (const cJSON *element = cJSON_GetObjectItemCaseSensitive(paramsObj, "panel"); cJSON_IsNumber(element))
+    {
+        const cJSON *control = cJSON_GetObjectItemCaseSensitive(paramsObj, "panelIndex");
+        const int index = cJSON_IsNumber(control) ? control->valueint - 1 : 0;
+        if (index < 0 || index >= static_cast<int>(synth::kKnobControlMax) || element->valueint < 0 || element->valueint > 16) return;
+        slot.panel[index] = static_cast<uint8_t>(element->valueint);
+        panelBindingsChanged = true;
+        recordChange(static_cast<uint16_t>(widgetIdx), static_cast<uint16_t>(kPanelSide | index));
+        return;
+    }
     uint8_t knobControlIndex = 0;
     uint8_t buttonControlIndex = 0;
     if (slot.type == NodeType::Knob)

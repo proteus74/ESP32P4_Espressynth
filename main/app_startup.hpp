@@ -302,6 +302,7 @@ inline void init() {
 #else
         const bool use_addons = true;
 #endif
+        Feature::Panel::load();
         Feature::Hardware::load(use_addons);
         const auto &hw = Feature::Hardware::active();
         if (hw.i2c1.enabled) {
@@ -390,6 +391,8 @@ inline void init() {
     const esp_err_t synth_err = Feature::Synth::init();
     if (synth_err != ESP_OK) {
         ESP_LOGW(TAG, "Synth engine unavailable: %s", esp_err_to_name(synth_err));
+    } else if (!Feature::Hardware::skipped()) { // a safe start leaves everything wired by the user alone
+        Feature::Panel::init();
     }
 #endif
 

@@ -52,7 +52,8 @@ class KnobActivityOverlay
         else
         {
             if (lv_bar_get_value(card.bar) != activity.raw) lv_bar_set_value(card.bar, activity.raw, LV_ANIM_OFF);
-            snprintf(value, sizeof(value), "%u", static_cast<unsigned>(activity.raw));
+            snprintf(value, sizeof(value), "%u%s", static_cast<unsigned>(activity.raw),
+                     activity.pickup > 0 ? LV_SYMBOL_UP : activity.pickup < 0 ? LV_SYMBOL_DOWN : "");
         }
         auto label = [](lv_obj_t *obj, const char *text)
         {

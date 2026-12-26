@@ -14,6 +14,7 @@ import { createMidiClock, createMidiOut } from "./midi-clock.js?v=20261226-basic
 import { initUpdate, isUpdating, refreshUpdateSettings } from "./update.js?v=20261226-update-1";
 import { createProgramNumbers } from "./program-numbers.js?v=20261226-basics-1";
 import { createCrashReport } from "./crash-report.js?v=20261226-basics-1";
+import { createPanelControls } from "./panel-controls.js?v=20261226-panel-1";
 import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-basics-1";
 import { defaultFm8Keys, handleFm8Midi, isFm8BindingKey, openFm8Dialog, renderFm8Summary } from "./fm8.js?v=20261015-fm8-21";
 
@@ -752,7 +753,8 @@ function updateSettingsHardwareVisibility() {
   ledSection.hidden = !ledStripInfo || ledStripInfo.enabled !== true;
   const addonSection = document.getElementById("settingsAddonSection");
   addonSection.hidden = !addonInfo;
-  document.getElementById("settingsHardwareGroup").hidden = gpioSection.hidden && ledSection.hidden && addonSection.hidden;
+  document.getElementById("settingsHardwareGroup").hidden = gpioSection.hidden && ledSection.hidden && addonSection.hidden &&
+    document.getElementById("settingsPanelSection").hidden;
 }
 
 async function openSettings() {
@@ -820,7 +822,7 @@ async function openSettings() {
   } catch (err) {
     appendLog(`Could not load LED string settings: ${err.message}`);
   }
-  await loadAddonSettings();
+  await Promise.all([loadAddonSettings(), panelControls.load()]);
   updateSettingsHardwareVisibility();
   // /api/ble only exists when the firmware was built with Bluetooth LE.
   try {
@@ -945,6 +947,7 @@ const ADDON_DEVICES = [
     pins: [["sda", "SDA"], ["scl", "SCL"]],
     choices: [["hz", "Speed", [[50000, "50 kHz"], [100000, "100 kHz"], [200000, "200 kHz"], [400000, "400 kHz"], [1000000, "1 MHz"]]]] },
   { key: "ads1115", label: "ADS1115 CV input", hint: "DFRobot DFR1184, 0-10 V. Found automatically at 0x48-0x4B on every active I²C bus." },
+  { key: "ads1115Pots", label: "ADS1115 for pots", hint: "Plain module with up to four pots, set up under Controls. Supply it and the pots with 3.3 V, never with 5 V. Not together with the CV input." },
   { key: "gp8413", label: "GP8413 CV output", hint: "DFRobot 2-channel DAC, 0-10 V. Found automatically at 0x58-0x5F on every active I²C bus." },
 ];
 const addonSettingsOverlay = document.getElementById("addonSettingsOverlay");
@@ -1180,6 +1183,9 @@ function renderAddonDevices(focusId) {
     check.addEventListener("change", () => {
       if (dev.pins) addonDraft[dev.key].enabled = check.checked;
       else addonDraft[dev.key] = check.checked;
+      // Both sit at the same addresses.
+      if (check.checked && dev.key === "ads1115") addonDraft.ads1115Pots = false;
+      if (check.checked && dev.key === "ads1115Pots") addonDraft.ads1115 = false;
       renderAddonDevices(check.id);
     });
     const name = document.createElement("span");
@@ -7710,6 +7716,7 @@ function removeWidget(id, force = false) {
   if (!force && el && LINK_WIDGET_TYPES.includes(el.dataset.widgetType)) return;
   selectedWidgetIds.delete(id);
   removeConnectionsForWidget(id);
+  panelBindings.delete(id);
   knobStates.delete(id);
   buttonStates.delete(id);
   upDownButtonStates.delete(id);
@@ -8825,12 +8832,13 @@ function updateKnobVisual(widgetId, index = 0) {
   if (label) label.textContent = name;
 }
 
-function setKnobRaw(widgetId, raw, index = 0) {
+// exact: a value from the device, whose encoders also set tenths of a step.
+function setKnobRaw(widgetId, raw, index = 0, exact = false) {
   const state = knobStates.get(widgetId);
   const layerIndex = state?.activeLayer ?? 0;
   const control = knobLayer(state, layerIndex)?.controls[index];
   if (!control) return;
-  control.raw = clamp(Math.round(raw), 0, 127);
+  control.raw = clamp(exact ? Math.round(raw * 100) / 100 : Math.round(raw), 0, 127);
   const mapped = roundFloat(mapKnobValue(control));
   audioEngine.setParam(widgetId, knobValueParamName(index, layerIndex), mapped);
   updateKnobVisual(widgetId, index);
@@ -8943,9 +8951,8 @@ let knobLayerContextTarget = null;
 function knobCcDisplayText(widgetId, index) {
   if (midiLearnTargetId?.widgetId === widgetId && midiLearnTargetId.index === index) return "Waiting…";
   const binding = knobLayer(knobStates.get(widgetId), 0)?.controls[index];
-  return binding?.cc === null || binding?.cc === undefined
-    ? "Learn"
-    : `${binding.cc}${binding.channel === null ? "" : ` (Ch ${binding.channel + 1})`}`;
+  return withPanel(widgetId, index, binding?.cc === null || binding?.cc === undefined
+    ? "" : `${binding.cc}${binding.channel === null ? "" : ` (Ch ${binding.channel + 1})`}`) || "Learn";
 }
 
 function updateKnobSettingsCcDisplay(widgetId, index) {
@@ -8995,6 +9002,7 @@ function clearKnobMidiLearn(widgetId, index) {
     layer.controls[index].cc = null;
     layer.controls[index].channel = null;
   });
+  setPanelBinding(widgetId, index, 0);
   updateKnobSettingsCcDisplay(widgetId, index);
   sendLiveParamUpdate(widgetId, { knobIndex: index + 1, cc: null, channel: null });
   savePresetNow();
@@ -9196,6 +9204,7 @@ function editKnobSettingsStructure(widgetId, index, action) {
       [layer.labels[index], layer.labels[index + 1]] = [layer.labels[index + 1], layer.labels[index]];
     });
   }
+  movePanelBinding(widgetId, index, action);
   renderKnobSettingsGrid(widgetId);
 }
 
@@ -9354,6 +9363,7 @@ document.getElementById("knobSettingsSave").addEventListener("click", () => {
         });
       });
     });
+    sendPanelBindings(pendingKnobId);
     renderKnobControls(pendingKnobId);
     renderKnobLayerSelector(pendingKnobId);
     const portsEl = document.getElementById(pendingKnobId)?.querySelector(".widget-ports");
@@ -9365,6 +9375,115 @@ document.getElementById("knobSettingsSave").addEventListener("click", () => {
 });
 
 
+
+// Panel elements (encoders, buttons, pots at the device) learned per control of a widget: numbers 1..16, 0 = none.
+// Knob, Button: one per control. CC Up/Down Button: turning, up, down. Switches: one. Stored as params.panel.
+const panelBindings = new Map();
+const panelRest = new Map(); // element -> position of the pot when Learn began
+const panelOf = (widgetId, index) => panelBindings.get(widgetId)?.[index] || 0;
+
+function withPanel(widgetId, index, text) {
+  const n = panelOf(widgetId, index);
+  if (!n) return text;
+  return text ? `P${n} + ${text}` : `Panel ${n}`;
+}
+
+function setPanelBinding(widgetId, index, n) {
+  if (panelOf(widgetId, index) === n) return;
+  const list = panelBindings.get(widgetId) || [];
+  while (list.length <= index) list.push(0);
+  list[index] = n;
+  panelBindings.set(widgetId, list);
+  sendLiveParamUpdate(widgetId, { panelIndex: index + 1, panel: n });
+  showPanelBinding(widgetId, index);
+}
+
+function showPanelBinding(widgetId, index) {
+  if (knobStates.has(widgetId)) updateKnobSettingsCcDisplay(widgetId, index);
+  else if (buttonStates.has(widgetId)) updateButtonSettingsCcDisplay(widgetId, index);
+  else if (upDownButtonStates.has(widgetId)) {
+    updateUpDownButtonVisual(widgetId);
+    if (pendingUpDownButtonId === widgetId) showUpDownButtonBindings(widgetId);
+  } else if (switchStates.has(widgetId)) {
+    updateSwitchVisual(widgetId);
+    if (pendingSwitchId === widgetId) switchCcDisplay.value = switchCcText(widgetId, switchStates.get(widgetId));
+  } else if (outputSwitchStates.has(widgetId)) {
+    updateOutputSwitchVisual(widgetId);
+    if (pendingOutputSwitchId === widgetId) outputSwitchCcDisplay.value = switchCcText(widgetId, outputSwitchStates.get(widgetId));
+  }
+}
+
+// Keeps the numbers with their controls when the Settings of a Knob or Button remove or move one.
+function movePanelBinding(widgetId, index, action) {
+  const list = panelBindings.get(widgetId);
+  if (!list || action === "add") return;
+  while (list.length < KNOB_MAX_COUNT) list.push(0);
+  if (action === "delete") {
+    list.splice(index, 1);
+    list.push(0);
+  }
+  const other = action === "up" ? index - 1 : action === "down" ? index + 1 : -1;
+  if (other >= 0 && other < list.length) [list[index], list[other]] = [list[other], list[index]];
+}
+
+function sendPanelBindings(widgetId) {
+  panelBindings.get(widgetId)?.forEach((n, index) => sendLiveParamUpdate(widgetId, { panelIndex: index + 1, panel: n }));
+}
+
+function clearPanelElement(n) {
+  withDeviceSyncMuted(() => panelBindings.forEach((list, widgetId) => list.forEach((bound, index) => {
+    if (bound !== n) return;
+    setPanelBinding(widgetId, index, 0);
+    markDirty();
+  })));
+}
+
+// "Learn" also takes the element that is moved at the device. A short press can arrive as its release only.
+function learnFromPanel({ n, turned, position }) {
+  const rest = panelRest.get(n);
+  if (position >= 0 && rest === undefined) panelRest.set(n, position);
+  const turns = turned !== 0 || (position >= 0 && rest !== undefined && Math.abs(position - rest) > 2);
+  const presses = turned === 0 && position < 0;
+  if (!turns && !presses) return;
+  panelRest.clear();
+  const bind = (widgetId, index) => {
+    setPanelBinding(widgetId, index, n);
+    showPanelBinding(widgetId, index);
+    savePresetNow();
+  };
+  if (midiLearnTargetId && turns) {
+    const target = midiLearnTargetId;
+    midiLearnTargetId = null;
+    bind(target.widgetId, target.index);
+  } else if (buttonMidiLearnTargetId && presses) {
+    const target = buttonMidiLearnTargetId;
+    buttonMidiLearnTargetId = null;
+    bind(target.widgetId, target.index);
+  } else if ((upDownMidiLearnTargetIdUp || upDownMidiLearnTargetIdDown) && (presses || turned !== 0)) {
+    const widgetId = upDownMidiLearnTargetIdUp || upDownMidiLearnTargetIdDown;
+    const side = upDownMidiLearnTargetIdUp ? 1 : 2;
+    upDownMidiLearnTargetIdUp = null;
+    upDownMidiLearnTargetIdDown = null;
+    upDownButtonLearnUpBtn.textContent = "Learn";
+    upDownButtonLearnDownBtn.textContent = "Learn";
+    bind(widgetId, presses ? side : 0);
+  } else if (switchMidiLearnTargetId && presses) {
+    const widgetId = switchMidiLearnTargetId;
+    switchMidiLearnTargetId = null;
+    switchLearnBtn.textContent = "Learn";
+    bind(widgetId, 0);
+  } else if (outputSwitchMidiLearnTargetId && presses) {
+    const widgetId = outputSwitchMidiLearnTargetId;
+    outputSwitchMidiLearnTargetId = null;
+    outputSwitchLearnBtn.textContent = "Learn";
+    bind(widgetId, 0);
+  } else if (globalMidiLearnTarget && presses === ["prev", "next"].includes(globalMidiLearnTarget)) {
+    const target = globalMidiLearnTarget;
+    globalMidiLearnTarget = null;
+    panelControls.bindGlobal(target, n);
+    updateMasterClockLearnUi();
+  }
+}
 
 const buttonStates = new Map();
 let buttonMidiLearnTargetId = null;
@@ -9668,9 +9787,9 @@ function updateButtonCardDisabledState(card) {
 function buttonCcDisplayText(widgetId, index) {
   if (buttonMidiLearnTargetId?.widgetId === widgetId && buttonMidiLearnTargetId.index === index) return "Waiting…";
   const binding = buttonLayer(buttonStates.get(widgetId), 0)?.controls[index];
-  if (binding?.cc === null || binding?.cc === undefined) return "Learn";
+  if (binding?.cc === null || binding?.cc === undefined) return withPanel(widgetId, index, "") || "Learn";
   const prefix = { note: "Note ", program: "PC " }[binding.midiType] || "";
-  return `${prefix}${binding.cc}${binding.channel === null ? "" : ` (Ch ${binding.channel + 1})`}`;
+  return withPanel(widgetId, index, `${prefix}${binding.cc}${binding.channel === null ? "" : ` (Ch ${binding.channel + 1})`}`);
 }
 
 function updateButtonSettingsCcDisplay(widgetId, index) {
@@ -9712,6 +9831,7 @@ function clearButtonMidiLearn(widgetId, index) {
     layer.controls[index].midiType = "cc";
     layer.controls[index].switchMode = false;
   });
+  setPanelBinding(widgetId, index, 0);
   updateButtonSettingsCcDisplay(widgetId, index);
   sendLiveParamUpdate(widgetId, { buttonIndex: index + 1, cc: null, channel: null, midiType: "cc", switchMode: false });
   savePresetNow();
@@ -9916,6 +10036,7 @@ function editButtonSettingsStructure(widgetId, index, action) {
       [layer.labels[index], layer.labels[index + 1]] = [layer.labels[index + 1], layer.labels[index]];
     });
   }
+  movePanelBinding(widgetId, index, action);
   renderButtonSettingsGrid(widgetId);
 }
 
@@ -10048,6 +10169,7 @@ document.getElementById("buttonSettingsSave").addEventListener("click", () => {
         });
       });
     });
+    sendPanelBindings(pendingButtonId);
     renderButtonControls(pendingButtonId);
     renderButtonLayerSelector(pendingButtonId);
     const portsEl = document.getElementById(pendingButtonId)?.querySelector(".widget-ports");
@@ -10114,15 +10236,25 @@ function updateUpDownButtonVisual(widgetId) {
 
   const ccLabel = el.querySelector('[data-role="up-down-button-cc-label"]');
   if (ccLabel) {
-    const upTxt =
-      state.ccUp === null ? "–" : `${state.midiTypeUp === "program" ? "PC " : ""}${state.ccUp}${state.channelUp === null ? "" : ` (Ch ${state.channelUp + 1})`}`;
-    const downTxt =
-      state.ccDown === null
-        ? "–"
-        : `${state.midiTypeDown === "program" ? "PC " : ""}${state.ccDown}${state.channelDown === null ? "" : ` (Ch ${state.channelDown + 1})`}`;
-    ccLabel.textContent = `▲ ${upTxt}  ▼ ${downTxt}`;
+    const turn = panelOf(widgetId, 0);
+    ccLabel.textContent = `▲ ${upDownCcText(widgetId, "Up") || "–"}  ▼ ${upDownCcText(widgetId, "Down") || "–"}${turn ? `  ↻ P${turn}` : ""}`;
   }
 
+}
+
+// What "Up" or "Down" is learned to. A panel element that turns moves in both directions.
+function upDownCcText(widgetId, side) {
+  const state = upDownButtonStates.get(widgetId);
+  const cc = state[`cc${side}`];
+  const channel = state[`channel${side}`];
+  return withPanel(widgetId, side === "Up" ? 1 : 2, cc === null ? ""
+    : `${state[`midiType${side}`] === "program" ? "PC " : ""}${cc}${channel === null ? "" : ` (Ch ${channel + 1})`}`);
+}
+
+function showUpDownButtonBindings(widgetId) {
+  const turn = panelOf(widgetId, 0) ? `Panel ${panelOf(widgetId, 0)} (turn)` : "";
+  upDownButtonCcUpDisplay.value = [turn, upDownCcText(widgetId, "Up")].filter(Boolean).join(" + ");
+  upDownButtonCcDownDisplay.value = [turn, upDownCcText(widgetId, "Down")].filter(Boolean).join(" + ");
 }
 
 function routeMidiToUpDownButtons(data) {
@@ -10135,7 +10267,7 @@ function routeMidiToUpDownButtons(data) {
       state.ccUp = input.number;
       state.channelUp = data.channel;
       state.midiTypeUp = input.midiType;
-      upDownButtonCcUpDisplay.value = `${input.midiType === "program" ? "PC " : ""}${input.number} (Ch ${data.channel + 1})`;
+      showUpDownButtonBindings(upDownMidiLearnTargetIdUp);
       upDownButtonLearnUpBtn.textContent = "Learn";
       updateUpDownButtonVisual(upDownMidiLearnTargetIdUp);
       sendLiveParamUpdate(upDownMidiLearnTargetIdUp, { ccUp: input.number, channelUp: data.channel, midiTypeUp: input.midiType });
@@ -10150,7 +10282,7 @@ function routeMidiToUpDownButtons(data) {
       state.ccDown = input.number;
       state.channelDown = data.channel;
       state.midiTypeDown = input.midiType;
-      upDownButtonCcDownDisplay.value = `${input.midiType === "program" ? "PC " : ""}${input.number} (Ch ${data.channel + 1})`;
+      showUpDownButtonBindings(upDownMidiLearnTargetIdDown);
       upDownButtonLearnDownBtn.textContent = "Learn";
       updateUpDownButtonVisual(upDownMidiLearnTargetIdDown);
       sendLiveParamUpdate(upDownMidiLearnTargetIdDown, { ccDown: input.number, channelDown: data.channel, midiTypeDown: input.midiType });
@@ -10206,10 +10338,7 @@ function openUpDownButtonSettings(widgetId) {
   const state = upDownButtonStates.get(widgetId);
   if (!state) return;
   pendingUpDownButtonId = widgetId;
-  upDownButtonCcUpDisplay.value =
-    state.ccUp === null ? "" : `${state.midiTypeUp === "program" ? "PC " : ""}${state.ccUp}${state.channelUp === null ? "" : ` (Ch ${state.channelUp + 1})`}`;
-  upDownButtonCcDownDisplay.value =
-    state.ccDown === null ? "" : `${state.midiTypeDown === "program" ? "PC " : ""}${state.ccDown}${state.channelDown === null ? "" : ` (Ch ${state.channelDown + 1})`}`;
+  showUpDownButtonBindings(widgetId);
   upDownButtonMinInput.value = state.min;
   upDownButtonMaxInput.value = state.max;
   upDownButtonStepInput.value = state.step;
@@ -10249,6 +10378,22 @@ upDownButtonLearnDownBtn.addEventListener("click", () => {
   upDownButtonLearnDownBtn.textContent = "Waiting for CC / Program Change…";
   upDownButtonLearnUpBtn.textContent = "Learn";
 });
+
+for (const side of ["Up", "Down"]) {
+  document.getElementById(`upDownButtonClear${side}Btn`).addEventListener("click", () => {
+    const widgetId = pendingUpDownButtonId;
+    const state = upDownButtonStates.get(widgetId);
+    if (!state) return;
+    state[`cc${side}`] = null;
+    state[`channel${side}`] = null;
+    setPanelBinding(widgetId, 0, 0);
+    setPanelBinding(widgetId, side === "Up" ? 1 : 2, 0);
+    sendLiveParamUpdate(widgetId, { [`cc${side}`]: null, [`channel${side}`]: null });
+    showUpDownButtonBindings(widgetId);
+    updateUpDownButtonVisual(widgetId);
+    savePresetNow();
+  });
+}
 
 document.getElementById("upDownButtonSettingsSave").addEventListener("click", () => {
   if (!pendingUpDownButtonId) return;
@@ -10318,9 +10463,25 @@ function updateSwitchVisual(widgetId) {
   });
   const ccLabel = el.querySelector('[data-role="switch-cc-label"]');
   if (ccLabel) {
-    ccLabel.textContent =
-      state.cc === null ? "CC: –" : `CC ${state.cc}${state.channel === null ? "" : ` (Ch ${state.channel + 1})`}`;
+    ccLabel.textContent = withPanel(widgetId, 0, state.cc === null ? ""
+      : `CC ${state.cc}${state.channel === null ? "" : ` (Ch ${state.channel + 1})`}`) || "CC: –";
   }
+}
+
+// Switch and Output Switch: what the switch is learned to, "" = nothing.
+function switchCcText(widgetId, state) {
+  return withPanel(widgetId, 0, state.cc === null ? "" : `${state.cc}${state.channel === null ? "" : ` (Ch ${state.channel + 1})`}`);
+}
+
+function clearSwitchMidiLearn(widgetId, state, display, updateVisual) {
+  if (!state) return;
+  state.cc = null;
+  state.channel = null;
+  setPanelBinding(widgetId, 0, 0);
+  sendLiveParamUpdate(widgetId, { cc: null, channel: null });
+  display.value = "";
+  updateVisual(widgetId);
+  savePresetNow();
 }
 
 function publishSwitchValue(widgetId) {
@@ -10347,7 +10508,7 @@ function routeMidiToSwitches(data) {
     if (state) {
       state.cc = data.control;
       state.channel = data.channel;
-      switchCcDisplay.value = `${data.control} (Ch ${data.channel + 1})`;
+      switchCcDisplay.value = switchCcText(switchMidiLearnTargetId, state);
       switchLearnBtn.textContent = "Learn";
       updateSwitchVisual(switchMidiLearnTargetId);
       sendLiveParamUpdate(switchMidiLearnTargetId, { cc: data.control, channel: data.channel });
@@ -10379,7 +10540,7 @@ function openSwitchSettings(widgetId) {
   const state = switchStates.get(widgetId);
   if (!state) return;
   pendingSwitchId = widgetId;
-  switchCcDisplay.value = state.cc === null ? "" : `${state.cc}${state.channel === null ? "" : ` (Ch ${state.channel + 1})`}`;
+  switchCcDisplay.value = switchCcText(widgetId, state);
   switchIn1DefaultInput.value = state.in1Default ?? 0;
   switchIn2DefaultInput.value = state.in2Default ?? 0;
   switchLearnBtn.textContent = "Learn";
@@ -10396,6 +10557,8 @@ function closeSwitchSettings() {
 
 
 document.getElementById("switchSettingsCancel").addEventListener("click", closeSwitchSettings);
+document.getElementById("switchClearBtn").addEventListener("click", () =>
+  clearSwitchMidiLearn(pendingSwitchId, switchStates.get(pendingSwitchId), switchCcDisplay, updateSwitchVisual));
 
 switchLearnBtn.addEventListener("click", () => {
   if (!pendingSwitchId) return;
@@ -10441,8 +10604,8 @@ function updateOutputSwitchVisual(widgetId) {
   });
   const ccLabel = el.querySelector('[data-role="output-switch-cc-label"]');
   if (ccLabel) {
-    ccLabel.textContent =
-      state.cc === null ? "CC: –" : `CC ${state.cc}${state.channel === null ? "" : ` (Ch ${state.channel + 1})`}`;
+    ccLabel.textContent = withPanel(widgetId, 0, state.cc === null ? ""
+      : `CC ${state.cc}${state.channel === null ? "" : ` (Ch ${state.channel + 1})`}`) || "CC: –";
   }
 }
 
@@ -10468,7 +10631,7 @@ function routeMidiToOutputSwitches(data) {
     if (state) {
       state.cc = data.control;
       state.channel = data.channel;
-      outputSwitchCcDisplay.value = `${data.control} (Ch ${data.channel + 1})`;
+      outputSwitchCcDisplay.value = switchCcText(outputSwitchMidiLearnTargetId, state);
       outputSwitchLearnBtn.textContent = "Learn";
       updateOutputSwitchVisual(outputSwitchMidiLearnTargetId);
       sendLiveParamUpdate(outputSwitchMidiLearnTargetId, { cc: data.control, channel: data.channel });
@@ -10495,7 +10658,7 @@ function openOutputSwitchSettings(widgetId) {
   const state = outputSwitchStates.get(widgetId);
   if (!state) return;
   pendingOutputSwitchId = widgetId;
-  outputSwitchCcDisplay.value = state.cc === null ? "" : `${state.cc}${state.channel === null ? "" : ` (Ch ${state.channel + 1})`}`;
+  outputSwitchCcDisplay.value = switchCcText(widgetId, state);
   outputSwitchLearnBtn.textContent = "Learn";
   outputSwitchMidiLearnTargetId = null;
   outputSwitchSettingsOverlay.classList.remove("hidden");
@@ -10510,6 +10673,8 @@ function closeOutputSwitchSettings() {
 
 
 document.getElementById("outputSwitchSettingsCancel").addEventListener("click", closeOutputSwitchSettings);
+document.getElementById("outputSwitchClearBtn").addEventListener("click", () =>
+  clearSwitchMidiLearn(pendingOutputSwitchId, outputSwitchStates.get(pendingOutputSwitchId), outputSwitchCcDisplay, updateOutputSwitchVisual));
 
 outputSwitchLearnBtn.addEventListener("click", () => {
   if (!pendingOutputSwitchId) return;
@@ -13758,6 +13923,8 @@ const midiClock = createMidiClock({
 const clockTempo = () => midiClock.tempo(masterClockBpm);
 const programNumbers = createProgramNumbers({ showToast, fetchPresetList });
 const crashReport = createCrashReport({ showToast, openSettings });
+const panelControls = createPanelControls({ showToast, onChange: () => updateGlobalMidiUi() });
+panelControls.load();
 crashReport.load();
 
 // Header BPM meter + its slider popover (same look/behaviour as the VOL meter).
@@ -14073,12 +14240,14 @@ function updateGlobalMidiUi() {
   const learned = [];
   for (const [key, target] of Object.entries(globalMidiTargets)) {
     const [cc, ch] = target.get();
-    if (target.display) target.display.value = cc === null ? "" : `CC ${cc} (Ch ${ch + 1})`;
+    const element = panelControls.globalElement(key);
+    const bound = [element && `Panel ${element}`, cc !== null && `CC ${cc} (Ch ${ch + 1})`].filter(Boolean).join(" + ");
+    if (target.display) target.display.value = bound;
     const learnBtn = globalMidiSettingsOverlay?.querySelector(`[data-global-learn="${key}"]`);
     if (learnBtn) learnBtn.textContent = globalMidiLearnTarget === key ? "Waiting…" : "Learn";
     const clearBtn = globalMidiSettingsOverlay?.querySelector(`[data-global-clear="${key}"]`);
-    if (clearBtn) clearBtn.disabled = cc === null;
-    if (cc !== null) learned.push(target.label);
+    if (clearBtn) clearBtn.disabled = !bound;
+    if (bound) learned.push(target.label);
   }
   if (globalMidiSummaryText) globalMidiSummaryText.textContent = learned.length ? `Learned: ${learned.join(", ")}` : "Nothing learned";
   updateMasterVolumeUi();
@@ -14131,6 +14300,7 @@ globalMidiSettingsOverlay?.querySelectorAll("[data-global-clear]").forEach((btn)
     const key = btn.dataset.globalClear;
     if (globalMidiLearnTarget === key) globalMidiLearnTarget = null;
     globalMidiTargets[key].send(null, null);
+    panelControls.bindGlobal(key, 0);
     updateMasterClockLearnUi();
   });
 });
@@ -25140,11 +25310,15 @@ const WIDGET_ENGINES = {
 
 function getWidgetParams(type, id) {
   const engine = WIDGET_ENGINES[type];
-  return engine ? engine.getParams(id) : {};
+  const params = engine ? engine.getParams(id) : {};
+  const panel = panelBindings.get(id);
+  return panel?.some(Boolean) ? { ...params, panel: [...panel] } : params;
 }
 
 function applyWidgetParams(type, id, params) {
   const engine = WIDGET_ENGINES[type];
+  if (Array.isArray(params?.panel)) panelBindings.set(id, params.panel.map((n) => (Number.isInteger(n) && n > 0 && n <= 16 ? n : 0)));
+  else panelBindings.delete(id);
   if (engine) engine.applyParams(id, params);
 }
 
@@ -25545,7 +25719,7 @@ function applyJournalEntry(widgetId, params) {
     if (state && layerIndex !== state.activeLayer) {
       const control = knobLayer(state, layerIndex)?.controls[controlIndex % KNOB_MAX_COUNT];
       if (control) {
-        control.raw = clamp(Math.round(params.raw), 0, 127);
+        control.raw = clamp(Math.round(params.raw * 100) / 100, 0, 127);
         markDirty();
       }
       return;
@@ -25629,11 +25803,13 @@ document.getElementById("panicBtn").addEventListener("click", () => {
 // already applied it, so only follow it here - nothing is sent back.
 function applyDeviceParamUpdate(widgetId, params) {
   withDeviceSyncMuted(() => {
-    if (typeof params.knobIndex === "number" && typeof params.raw === "number") {
+    if (typeof params.panel === "number") {
+      setPanelBinding(widgetId, (params.panelIndex ?? 1) - 1, params.panel); // learned or cleared on the display
+    } else if (typeof params.knobIndex === "number" && typeof params.raw === "number") {
       const state = knobStates.get(widgetId);
       const controlIndex = params.knobIndex - 1;
       if (!state || state.activeLayer !== Math.floor(controlIndex / KNOB_MAX_COUNT)) return;
-      setKnobRaw(widgetId, params.raw, controlIndex % KNOB_MAX_COUNT);
+      setKnobRaw(widgetId, params.raw, controlIndex % KNOB_MAX_COUNT, true);
     } else if (typeof params.buttonIndex === "number") {
       const state = buttonStates.get(widgetId);
       const controlIndex = params.buttonIndex - 1;
@@ -25648,6 +25824,10 @@ function applyDeviceParamUpdate(widgetId, params) {
       if (typeof params.listIndex === "number") state.listIndex = params.listIndex;
       if (typeof params.currentValue === "number") state.currentValue = params.currentValue;
       publishUpDownButtonValue(widgetId);
+    } else if (typeof params.selectIn2 === "boolean" && switchStates.has(widgetId)) {
+      setSwitchSelectIn2(widgetId, params.selectIn2);
+    } else if (typeof params.selectOut2 === "boolean" && outputSwitchStates.has(widgetId)) {
+      setOutputSwitchSelectOut2(widgetId, params.selectOut2);
     } else if (!applyDeviceEditorParam(widgetId, params)) {
       return;
     }
@@ -26521,6 +26701,14 @@ function connectWs() {
       applyMasterClockBroadcast(data);
     } else if (data.type === "controllers") {
       applyControllers(data);
+    } else if (data.type === "panel") {
+      panelControls.onMessage(data);
+      learnFromPanel(data);
+    } else if (data.type === "panelSettings") {
+      panelControls.load();
+    } else if (data.type === "panelClear") {
+      followDeviceMessage();
+      clearPanelElement(data.n);
     } else if (data.type === "programsChanged") {
       if (!settingsOverlay.classList.contains("hidden")) programNumbers.load();
     } else if (data.type === "midiSettings") {
@@ -26920,7 +27108,7 @@ var mcpHost = createMcpHost({
   widgetInfo: mcpWidgetInfo,
   getParams: (id) => getWidgetParams(document.getElementById(id)?.dataset.widgetType, id),
   applyParams: (id, params) => {
-    applyWidgetParams(document.getElementById(id).dataset.widgetType, id, params);
+    applyWidgetParams(document.getElementById(id).dataset.widgetType, id, { panel: panelBindings.get(id), ...params });
     refreshControlGraph();
   },
   commit: () => { drawConnections(); savePresetNow(); },

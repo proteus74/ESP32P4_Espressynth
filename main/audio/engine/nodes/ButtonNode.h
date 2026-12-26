@@ -74,6 +74,16 @@ struct ButtonControl
         }
         return wasAbove ? value127 : value0;
     }
+
+    // A learned button went down or up. `toggle`: every press switches over (or steps the list), a release does nothing.
+    void press(bool down, bool toggle)
+    {
+        if (toggle && !down) return;
+        if (valueListCount >= 2 && down && (toggle || !wasAbove))
+            listIndex = static_cast<uint8_t>((listIndex + 1) % valueListCount);
+        if (!toggle) wasAbove = down;
+        else if (valueListCount < 2) wasAbove = !wasAbove;
+    }
 };
 
 struct ButtonState
@@ -131,6 +141,20 @@ struct UpDownButtonState
             return valueList[idx];
         }
         return currentValue;
+    }
+
+    // List entries or steps, up to the limits.
+    void move(int steps)
+    {
+        if (valueListCount >= 2)
+        {
+            const int index = listIndex + steps;
+            listIndex = static_cast<uint8_t>(index < 0 ? 0 : index >= valueListCount ? valueListCount - 1 : index);
+            return;
+        }
+        currentValue += static_cast<float>(steps) * step;
+        if (steps > 0 && currentValue > maxVal) currentValue = maxVal;
+        if (steps < 0 && currentValue < minVal) currentValue = minVal;
     }
 };
 

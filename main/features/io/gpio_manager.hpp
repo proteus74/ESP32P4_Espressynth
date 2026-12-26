@@ -12,9 +12,9 @@
 namespace Feature::IO {
 
 // Whether `pin` is taken and must not be picked in the GPIO or LED string settings: the board's own
-// pins plus those of the add-on hardware, both running now and saved for the next boot.
+// pins plus those of the panel elements and of the add-on hardware, both running now and saved for the next boot.
 inline bool is_pin_reserved_for_gpio_settings(gpio_num_t pin) {
-    return Board::is_pin_reserved(pin) || Feature::Hardware::pin_owner(pin) != nullptr;
+    return Board::is_pin_reserved(pin) || Feature::Hardware::pin_owner(pin) != nullptr || Feature::Panel::uses_pin(pin);
 }
 
 // Applies gpio_config() for every entry in gpioSettings() - call once at boot (after
@@ -25,7 +25,7 @@ inline void apply_gpio_settings() {
         const GpioEntry &e = gs.entries[i];
         if (e.pin < 0 || !GPIO_IS_VALID_GPIO(static_cast<gpio_num_t>(e.pin))) continue;
         // Never reconfigure a pin that running add-on hardware (I2S, I2C1, ...) drives.
-        if (Feature::Hardware::pin_owner(e.pin) != nullptr) continue;
+        if (Feature::Hardware::pin_owner(e.pin) != nullptr || Feature::Panel::uses_pin(e.pin)) continue;
         gpio_config_t cfg = {};
         cfg.pin_bit_mask = 1ULL << e.pin;
         cfg.mode = e.direction == GpioDirection::Output ? GPIO_MODE_OUTPUT : GPIO_MODE_INPUT;

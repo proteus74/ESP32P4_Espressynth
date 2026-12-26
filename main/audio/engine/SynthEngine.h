@@ -30,6 +30,7 @@
 #include "EnvelopeActivity.h"
 #include "MasterClock.h"
 #include "MemoryDiagnostics.h"
+#include "PanelEvents.h"
 #include "ParamJournal.hpp"
 #include "PresetWriteCache.hpp"
 #include "PresetChangedMsg.h"
@@ -286,6 +287,57 @@ public:
         const uint32_t packed = midiVoiceUsagePacked_.load(std::memory_order_acquire);
         return {static_cast<uint16_t>(packed & 0xFFFFu), static_cast<uint16_t>(packed >> 16)};
     }
+    // Panel elements (Panel.h). Any task except where noted.
+    struct PanelChange // a control moved from the panel, for open browsers
+    {
+        char widget[24];
+        NodeType type;
+        uint8_t index;
+        float a, b; // Knob: raw. Button: list entry, on. Up/Down: list entry, value. Switches: second one selected
+    };
+    bool postPanelEvent(const panel::Event &event)
+    {
+        return panel_.events != nullptr && xQueueSend(panel_.events, &event, 0) == pdTRUE;
+    }
+    bool takePanelChange(PanelChange &change)
+    {
+        return panel_.changes != nullptr && xQueueReceive(panel_.changes, &change, 0) == pdTRUE;
+    }
+    // The page on the display changed. False: the engine has not started yet, try again.
+    bool setPanelPage(const panel::Page &page)
+    {
+        if (panel_.shared == nullptr) return false;
+        portENTER_CRITICAL(&panel_.lock);
+        panel_.shared->newPage = page;
+        portEXIT_CRITICAL(&panel_.lock);
+        panel_.pageChanged.store(true, std::memory_order_release);
+        return true;
+    }
+    // Elements that may move the open page's controls, and encoders whose push resets a control; one bit each.
+    void setPanelElements(uint16_t turnFree, uint16_t pressFree, uint16_t resets)
+    {
+        panel_.turnFree.store(turnFree, std::memory_order_relaxed);
+        panel_.pressFree.store(pressFree, std::memory_order_relaxed);
+        panel_.resets.store(resets, std::memory_order_relaxed);
+        panel_.elementsChanged.store(true, std::memory_order_release);
+    }
+    // Elements the loaded preset uses.
+    uint16_t panelTurnBound() const { return panel_.turnBound.load(std::memory_order_relaxed); }
+    uint16_t panelPressBound() const { return panel_.pressBound.load(std::memory_order_relaxed); }
+    // What the page's controls are assigned to; false when nothing changed since `sequence`.
+    bool readPanelAssignment(panel::Assignment &out, uint32_t &sequence)
+    {
+        const uint32_t now = panel_.sequence.load(std::memory_order_acquire);
+        if (now == sequence || panel_.shared == nullptr) return false;
+        portENTER_CRITICAL(&panel_.lock);
+        out = panel_.shared->assignment;
+        portEXIT_CRITICAL(&panel_.lock);
+        sequence = now;
+        return true;
+    }
+    // The preset was saved by hand: a push on an encoder goes back to the present values from now on.
+    void rememberSavedControls() { panel_.saved.store(true, std::memory_order_release); }
+
     uint32_t presetChangeSequence() const { return presetChangeSequence_.load(std::memory_order_acquire); }
     // Bumped once per real preset reload (a new/re-saved file, see loaderTaskLoop's `gotMsg`)
     // or Panic - deliberately NOT on a cpuReloadRequested_ overload-watchdog reload, since that
@@ -930,6 +982,22 @@ private:
     QueueHandle_t liveParamQueue_ = nullptr;
     QueueHandle_t liveWavetableQueue_ = nullptr; // any task -> render task, LiveWavetableMsg (see postLiveWavetable)
     QueueHandle_t midiEventQueue_ = nullptr;
+    struct PanelShared // in PSRAM
+    {
+        panel::Page page, newPage;
+        panel::Assignment assignment, nextAssignment;
+    };
+    struct PanelState
+    {
+        QueueHandle_t events = nullptr, changes = nullptr;
+        PanelShared *shared = nullptr;
+        portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
+        const Graph *graph = nullptr; // the one turnBound etc. belong to
+        std::atomic<bool> pageChanged{false}, elementsChanged{false}, saved{false};
+        std::atomic<uint16_t> turnFree{0}, pressFree{0}, resets{0}, turnBound{0}, pressBound{0};
+        std::atomic<uint32_t> sequence{0};
+    } panel_;
+    void handlePanel();
     struct ClockMessage { int64_t us; uint8_t status; };
     QueueHandle_t clockQueue_ = nullptr;
 
@@ -1309,6 +1377,11 @@ void applyLiveParamMessage(SynthEngine &engine, Graph &graph, cJSON *root)
     {
         engine.requestPanic();
     }
+    else if (cJSON_IsString(type) && strcmp(type->valuestring, "panelClear") == 0)
+    {
+        const cJSON *element = cJSON_GetObjectItemCaseSensitive(root, "n");
+        if (cJSON_IsNumber(element)) panel::unbind(graph, element->valueint);
+    }
     else if (cJSON_IsString(type) && strcmp(type->valuestring, "paramUpdate") == 0 &&
              cJSON_IsString(widgetId) && cJSON_IsObject(params))
     {
@@ -1347,7 +1420,13 @@ inline void publishControlChange(Graph &graph)
     msg.tag = graph.journalTag;
     msg.index = change.side;
     memcpy(msg.widgetId, slot.id, sizeof(msg.widgetId));
-    if (slot.type == NodeType::Knob && inst.knob->controls.contains(change.side))
+    if (change.side & Graph::kPanelSide)
+    {
+        msg.kind = paramjournal::Kind::Panel;
+        msg.index = change.side & ~Graph::kPanelSide;
+        msg.a = slot.panel[msg.index];
+    }
+    else if (slot.type == NodeType::Knob && inst.knob->controls.contains(change.side))
     {
         msg.kind = paramjournal::Kind::Knob;
         msg.a = inst.knob->controls[change.side].raw;
@@ -1418,6 +1497,11 @@ inline void applyParamJournal(Graph &graph, const char *presetPath)
             cJSON_AddNumberToObject(params, "listIndex", static_cast<double>(e.a));
             cJSON_AddNumberToObject(params, "currentValue", static_cast<double>(e.b));
         }
+        else if (e.kind == paramjournal::Kind::Panel)
+        {
+            cJSON_AddNumberToObject(params, "panelIndex", e.index + 1);
+            cJSON_AddNumberToObject(params, "panel", static_cast<double>(e.a));
+        }
         else if (e.kind >= paramjournal::Kind::Cell)
         {
             char name[16];
@@ -1437,6 +1521,7 @@ inline void applyParamJournal(Graph &graph, const char *presetPath)
     // Restoring saved values is not a control gesture: nothing to log, nothing to journal again.
     graph.changedControlCount = 0;
     graph.controlDebugEventCount = 0;
+    panel::rememberSaved(graph);
 }
 
 void destroyPresetDoc(PresetDoc *doc)
@@ -1571,6 +1656,10 @@ inline void SynthEngine::begin(esp_codec_dev_handle_t codecHandle, i2s_chan_hand
     snprintf(loaderKnownPresetPath_, sizeof(loaderKnownPresetPath_), "%s", initialPresetPath);
 
     midiEventQueue_ = xQueueCreate(kSynthEngineMidiQueueDepth, sizeof(UsbMidiEvent));
+    panel_.events = xQueueCreate(32, sizeof(panel::Event));
+    panel_.changes = xQueueCreateWithCaps(64, sizeof(PanelChange), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (void *memory = heap_caps_calloc(1, sizeof(PanelShared), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))
+        panel_.shared = new (memory) PanelShared();
     clockQueue_ = xQueueCreate(32, sizeof(ClockMessage));
     midiCcDebugQueue_ = xQueueCreateWithCaps(16, sizeof(MidiCcDebugSnapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #if defined(CONFIG_APP_ENABLE_LVGL)
@@ -1595,6 +1684,83 @@ inline void SynthEngine::begin(esp_codec_dev_handle_t codecHandle, i2s_chan_hand
     // header.
     xTaskCreatePinnedToCore(&SynthEngine::loaderTaskEntry, "preset_loader", kSynthEngineLoaderTaskStackSize, this,
                              3, &loaderTaskHandle_, 0);
+}
+
+// Render task, once per block.
+inline void SynthEngine::handlePanel()
+{
+    if (panel_.shared == nullptr || panel_.events == nullptr) return;
+    Graph &graph = *liveGraph_;
+    if (panel_.saved.exchange(false, std::memory_order_acquire)) panel::rememberSaved(graph);
+    // No short-circuit: every flag has to be taken back.
+    const bool page = panel_.pageChanged.exchange(false, std::memory_order_acquire);
+    const bool elements = panel_.elementsChanged.exchange(false, std::memory_order_acquire);
+    if (page || elements || panel_.graph != &graph || graph.panelBindingsChanged)
+    {
+        panel_.graph = &graph;
+        graph.panelBindingsChanged = false;
+        if (page)
+        {
+            portENTER_CRITICAL(&panel_.lock);
+            panel_.shared->page = panel_.shared->newPage;
+            portEXIT_CRITICAL(&panel_.lock);
+        }
+        uint16_t turn, press;
+        panel::boundElements(graph, turn, press);
+        panel_.turnBound.store(turn, std::memory_order_relaxed);
+        panel_.pressBound.store(press, std::memory_order_relaxed);
+        panel::assignPage(graph, panel_.shared->page, panel_.turnFree.load(std::memory_order_relaxed),
+                          panel_.pressFree.load(std::memory_order_relaxed), panel_.shared->nextAssignment);
+        portENTER_CRITICAL(&panel_.lock);
+        panel_.shared->assignment = panel_.shared->nextAssignment;
+        portEXIT_CRITICAL(&panel_.lock);
+        panel_.sequence.fetch_add(1, std::memory_order_release);
+    }
+
+    panel::Event event;
+    for (int i = 0; i < 8 && xQueueReceive(panel_.events, &event, 0) == pdTRUE; ++i)
+    {
+        const bool resets = panel_.resets.load(std::memory_order_relaxed) >> event.element & 1;
+        panel::applyEvent(graph, event, resets, panel_.shared->assignment,
+                          [&](uint16_t w, uint8_t index, int direction) {
+            const WidgetSlot &slot = graph.widgets[w];
+            const NodeInstance &inst = graph.instances[slot.instanceBase];
+            if (direction != 0) // the pot has to come nearer first: show where the value is
+            {
+                if (!hasKnobActivitySink()) return;
+                const KnobControl &control = inst.knob->controls[index];
+                KnobActivity activity{};
+                activity.updatedUs = esp_timer_get_time();
+                activity.presetSequence = presetChangeSequence();
+                activity.controlIndex = index;
+                activity.raw = static_cast<uint8_t>(control.raw + 0.5f);
+                activity.sourceValue = control.currentValue;
+                activity.pickup = static_cast<int8_t>(direction);
+                snprintf(activity.sourceId, sizeof(activity.sourceId), "%s", slot.id);
+                snprintf(activity.name, sizeof(activity.name), "%s", control.label[0] ? control.label : slot.label);
+                snprintf(activity.device, sizeof(activity.device), "Panel %d", event.element + 1);
+                pushKnobActivity(activity);
+                return;
+            }
+            PanelChange change{};
+            memcpy(change.widget, slot.id, sizeof(change.widget));
+            change.type = slot.type;
+            change.index = index;
+            if (slot.type == NodeType::Knob) change.a = inst.knob->controls[index].raw;
+            else if (slot.type == NodeType::Button)
+            {
+                change.a = inst.button->controls[index].listIndex;
+                change.b = inst.button->controls[index].wasAbove ? 1.0f : 0.0f;
+            }
+            else if (slot.type == NodeType::UpDownButton)
+            {
+                change.a = inst.upDownButton->listIndex;
+                change.b = inst.upDownButton->currentValue;
+            }
+            else change.a = (slot.type == NodeType::Switch ? inst.switchState.selectIn2 : inst.outputSwitch.selectOut2) ? 1.0f : 0.0f;
+            xQueueSend(panel_.changes, &change, 0);
+        });
+    }
 }
 
 inline bool SynthEngine::onMidiEvent(const UsbMidiEvent &event)
@@ -1926,6 +2092,7 @@ inline void SynthEngine::taskLoop()
             {
                 publishMidiVoiceUsage();
             }
+            handlePanel();
             midiUs = esp_timer_get_time() - midiStartUs;
         }
 

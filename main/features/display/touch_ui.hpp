@@ -5,6 +5,7 @@
 #include "features/synth/KnobActivity.h"
 #include "features/synth/WidgetView.h"
 #include "NotePlayer.h"
+#include "Panel.h"
 
 #define UI_PRESET_CAPACITY 256
 
@@ -257,12 +258,29 @@ typedef struct UiGlobalMidi {
     int16_t cc[UI_MIDI_TARGETS]; // -1 = not learned
     int16_t channel[UI_MIDI_TARGETS]; // 0-15
     int learning; // target waiting for a controller, -1 = none
+    uint8_t panel[UI_MIDI_TARGETS]; // number of the panel element with this function, 0 = none
     float volume; // master volume, 0..1
 } UiGlobalMidi;
 bool ui_global_midi_state(UiGlobalMidi *out); // false = firmware built without the synth
 void ui_global_midi_learn(int target);        // -1 = stop waiting
 void ui_global_midi_clear(int target);
 void ui_master_volume_set(float volume, bool final); // final = finger lifted: save it
+
+// Panel elements (features/panel): encoders, buttons and pots wired to the board.
+typedef struct UiPanelElement {
+    bool exists, turns, presses, pot;
+    bool turn_learned, press_learned; // in the loaded preset
+    char name[24];
+    const char *turn_function;  // device-wide function, nullptr = none
+    const char *press_function;
+    bool automatic; // moves the open page's controls when nothing else is set
+} UiPanelElement;
+bool ui_panel_elements(UiPanelElement *out); // panel::kElements entries; false = there is none
+bool ui_panel_page(const panel::Page *page); // the controls now on the display; false = not taken over yet
+bool ui_panel_assignment(panel::Assignment *out, uint32_t *sequence); // false = nothing new since `sequence`
+void ui_panel_learn(const char *widget_id, uint8_t index, int element); // index into WidgetSlot::panel
+void ui_panel_clear(int element); // 1..16: in the loaded preset
+void ui_step_page(int direction); // any task: next (1) or previous (-1) page of the display
 
 #ifdef __cplusplus
 }

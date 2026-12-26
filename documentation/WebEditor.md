@@ -201,6 +201,30 @@ A Pattern Sequencer or Step Arpeggiator without a BPM cable follows this clock. 
 
 The **Midi-Out** node sends notes and controllers from the patch to other instruments.
 
+### Controls: encoders, buttons and pots
+
+Up to 16 rotary encoders, push buttons and pots can be wired straight to the device. **Connect pots to 3.3 V only, never to 5 V: 5 V on a pin destroys the chip.**
+
+| Part | Wiring |
+| --- | --- |
+| Rotary encoder, bare (EC11) | A and B to two free pins, the middle pin C to GND. Push button: one side to a free pin, the other to GND |
+| Rotary encoder module (KY-040) | CLK and DT to two free pins, SW to a third, + to 3.3 V, GND to GND |
+| Push button | One side to a free pin, the other to GND |
+| Pot (about 10 kΩ) | The outer pins to 3.3 V and GND, the wiper to an analog pin |
+| Pots on a plain ADS1115 | Module at 3.3 V on an I²C bus, the wipers to A0 to A3. Switch on **ADS1115 for pots** under **Audio & I²C** and restart; not together with the DFRobot CV input |
+
+Set them up under **Settings > Hardware > Controls**: add an element, then select its pins. Pins that are in use are locked. Pins marked *boot pin* are read at power-up: they work, but a button held there while the device starts can keep it from booting. Changes work at once, and the list shows every movement, so the wiring can be checked right there. If an encoder runs the wrong way, tick **Invert direction**; if it needs two detents for one step, change **Pulses per detent**. **Calibrate** teaches the device both ends of a pot.
+
+What an element does:
+
+- **Open page** (default): the elements move the knobs and buttons of the page on the display, one after the other in reading order. A small tag such as *P1* marks these controls. The switch at the top of the dialog turns this off.
+- **Learned**: click **Learn** in the settings of a Knob, Button, Up/Down Button, Switch or Output Switch and move the element. This is stored in the preset and goes before everything else. A control can have a MIDI controller and an element at the same time. **Clear** removes both. On the display the same is under **Settings > Panel**.
+- **A device function**: preset, page, Master Tempo, Master Volume, Play/Stop or Panic. Chosen in the dialog and valid for all presets.
+
+One detent of an encoder is one step of 127, up to eight when turned quickly, and a tenth while it is pushed in. In value lists it is one entry. A push without turning brings back the saved value. A pot takes over once it reaches the present value; an arrow shows the way until then.
+
+The wiring is kept on the device and is not part of a backup.
+
 ## File Explorer
 
 ![File Explorer](images/help/file-explorer.png)

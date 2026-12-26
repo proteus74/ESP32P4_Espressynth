@@ -52,7 +52,7 @@ struct Ui {
     lv_obj_t *crash; // button on the settings page
     lv_obj_t *bpm, *volume_label, *volume, *midi, *ip, *voices, *underruns, *psram, *sysram;
     lv_obj_t *core_label[2], *core_bar[2];
-    lv_obj_t *autosave, *wifi, *wifi_status, *midi_page, *clock_page, *ssid, *password, *keyboard;
+    lv_obj_t *autosave, *wifi, *wifi_status, *midi_page, *clock_page, *panel_page, *panel_topic, *ssid, *password, *keyboard;
 } ui{};
 
 int32_t content_width() { return ui.width - kSidebarWidth - 1; } // window minus its right frame line
@@ -285,6 +285,21 @@ void show_page()
         s_page_loading = lv_label_create(lv_win_get_content(ui.window));
     lv_label_set_text(s_page_loading, request_data(DataKind::Page) ? "Loading page..." : "Could not load the page");
     lv_obj_set_flag(s_page_loading, LV_OBJ_FLAG_HIDDEN, s_presets_open || s_play_open);
+}
+
+std::atomic<int> s_page_step{0}; // from a panel element, see ui_step_page()
+
+void step_page_tick()
+{
+    const int step = s_page_step.exchange(0);
+    if (step == 0 || s_tab_list == nullptr || s_tab_list->count == 0 || lv_screen_active() != ui.main) return;
+    const int count = s_tab_list->count;
+    const int index = std::max(cached_page_index(s_page_id), 0);
+    snprintf(s_page_id, sizeof(s_page_id), "%s", s_tab_list->ids[((index + step) % count + count) % count]);
+    s_play_open = false;
+    if (s_pages_box != nullptr) ui_popup_close(s_pages_box);
+    action_back_to_main(nullptr);
+    show_page();
 }
 
 // Navigation button of a page layout. Its target page may have been deleted since.
@@ -1311,9 +1326,12 @@ void midi_tick()
     if (ui.midi_page == nullptr || lv_screen_active() != ui.midi_page || !ui_global_midi_state(&state)) return;
     for (int i = 0; i < UI_MIDI_TARGETS; ++i) {
         const MidiRow &row = s_midi_rows[i];
-        const bool learned = state.cc[i] >= 0, learning = state.learning == i;
+        const bool cc = state.cc[i] >= 0, learned = cc || state.panel[i] != 0, learning = state.learning == i;
         if (learning) set_label_text(row.binding, "Move the controller now");
-        else if (learned) set_label_fmt(row.binding, "CC %d (Ch %d)", state.cc[i], state.channel[i] + 1);
+        else if (cc && state.panel[i] != 0)
+            set_label_fmt(row.binding, "CC %d (Ch %d), Panel %u", state.cc[i], state.channel[i] + 1, state.panel[i]);
+        else if (cc) set_label_fmt(row.binding, "CC %d (Ch %d)", state.cc[i], state.channel[i] + 1);
+        else if (learned) set_label_fmt(row.binding, "Panel %u", state.panel[i]);
         else set_label_text(row.binding, "Not learned");
         if (lv_obj_has_state(row.learn, LV_STATE_CHECKED) != learning) {
             lv_obj_set_state(row.learn, LV_STATE_CHECKED, learning);
@@ -1326,6 +1344,86 @@ void midi_tick()
     if (!lv_obj_has_state(s_midi_volume, LV_STATE_PRESSED) && lv_slider_get_value(s_midi_volume) != percent)
         lv_slider_set_value(s_midi_volume, percent, LV_ANIM_OFF);
     set_label_fmt(s_midi_volume_value, "%d%%", static_cast<int>(percent));
+}
+
+// ---- Panel page: encoders, buttons and pots wired to the board ----
+
+struct PanelRow {
+    lv_obj_t *row, *name, *use, *assign, *clear;
+} s_panel_rows[panel::kElements] = {};
+UiPanelElement s_panel_elements[panel::kElements];
+int s_assigning = 0; // element waiting for a tap on a control, 0 = none
+lv_obj_t *s_assign_cover = nullptr, *s_assign_hint = nullptr;
+
+void panel_tick()
+{
+    const bool any = ui_panel_elements(s_panel_elements);
+    if (lv_obj_has_flag(ui.panel_topic, LV_OBJ_FLAG_HIDDEN) == any) lv_obj_set_flag(ui.panel_topic, LV_OBJ_FLAG_HIDDEN, !any);
+    if (ui.panel_page == nullptr || lv_screen_active() != ui.panel_page) return;
+    for (int i = 0; i < panel::kElements; ++i) {
+        const PanelRow &row = s_panel_rows[i];
+        const UiPanelElement &e = s_panel_elements[i];
+        if (lv_obj_has_flag(row.row, LV_OBJ_FLAG_HIDDEN) == e.exists) lv_obj_set_flag(row.row, LV_OBJ_FLAG_HIDDEN, !e.exists);
+        if (!e.exists) continue;
+        set_label_fmt(row.name, "P%d  %s", i + 1, e.name[0] ? e.name : e.pot ? "Pot" : e.turns ? "Encoder" : "Button");
+        const char *open_page = e.automatic ? "Open page" : "No function";
+        const char *turn = e.turn_learned ? "Learned" : e.turn_function != nullptr ? e.turn_function : open_page;
+        const char *press = e.press_learned             ? "Learned"
+                            : e.press_function != nullptr ? e.press_function
+                            : e.turns                     ? "Reset"
+                                                          : open_page;
+        if (e.turns && e.presses) set_label_fmt(row.use, "%s | Push: %s", turn, press);
+        else set_label_text(row.use, e.turns ? turn : press);
+        const bool learned = e.turn_learned || e.press_learned;
+        if (lv_obj_has_state(row.clear, LV_STATE_DISABLED) == learned) lv_obj_set_state(row.clear, LV_STATE_DISABLED, !learned);
+    }
+}
+
+void stop_assigning()
+{
+    if (s_assign_cover != nullptr) lv_obj_delete_async(s_assign_cover);
+    if (s_assign_hint != nullptr) lv_obj_delete_async(s_assign_hint);
+    s_assign_cover = s_assign_hint = nullptr;
+    s_assigning = 0;
+}
+
+// The next tap on a control of the open page gives it to the element. The sidebar stays usable, to change the page.
+void start_assigning(int element)
+{
+    if (s_assigning != 0) stop_assigning();
+    s_assigning = element;
+    action_back_to_main(nullptr);
+    if (s_play_open) action_toggle_play(nullptr);
+    ui_screen_load(ui.main);
+    lv_area_t area;
+    lv_obj_update_layout(ui.main);
+    lv_obj_get_coords(lv_win_get_content(ui.window), &area);
+    s_assign_cover = lv_obj_create(ui.main);
+    lv_obj_remove_style_all(s_assign_cover);
+    lv_obj_set_pos(s_assign_cover, area.x1, area.y1);
+    lv_obj_set_size(s_assign_cover, lv_area_get_width(&area), lv_area_get_height(&area));
+    lv_obj_add_flag(s_assign_cover, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_assign_cover, [](lv_event_t *) {
+        lv_point_t point;
+        lv_indev_get_point(lv_indev_active(), &point);
+        const UiPanelElement &e = s_panel_elements[s_assigning - 1];
+        const char *problem = s_page_view.learnPanel(point, s_assigning, e.turns, e.presses, e.pot);
+        if (problem == nullptr) stop_assigning();
+        else lv_label_set_text(lv_obj_get_child(s_assign_hint, 0), problem);
+    }, LV_EVENT_SHORT_CLICKED, nullptr);
+    char text[64];
+    snprintf(text, sizeof(text), "Tap the control for P%d. Tap here to cancel.", element);
+    s_assign_hint = ui_button(ui.main, text, &lv_font_montserrat_16);
+    lv_obj_set_size(s_assign_hint, LV_SIZE_CONTENT, 44);
+    lv_obj_set_style_pad_hor(s_assign_hint, 16, 0);
+    lv_obj_align(s_assign_hint, LV_ALIGN_BOTTOM_MID, 0, -kStatusHeight - 8);
+    lv_obj_add_event_cb(s_assign_hint, [](lv_event_t *) { stop_assigning(); }, LV_EVENT_CLICKED, nullptr);
+}
+
+void action_open_panel(lv_event_t *)
+{
+    ui_screen_load(ui.panel_page);
+    panel_tick();
 }
 
 // ---- MIDI & Clock page ----
@@ -1488,6 +1586,8 @@ void timer_callback(lv_timer_t *)
     wifi_tick();
     midi_tick();
     clock_tick();
+    panel_tick();
+    step_page_tick();
     NoteSurfaceView::tick();
     ui_popup_tick();
 }
@@ -1910,6 +2010,43 @@ void build_midi_screen()
     s_midi_volume_value = ui_line(volume, &lv_font_montserrat_18, 60);
 }
 
+void build_panel_screen()
+{
+    lv_obj_t *body = settings_screen(ui.panel_page, "Panel", [](lv_event_t *) { ui_screen_load(ui.settings); },
+                                     ui.height - kTitleBarHeight);
+    lv_obj_t *hint = ui_line(body, &lv_font_montserrat_16, LV_PCT(100));
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_height(hint, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_color(hint, UI_C_DIM, 0);
+    lv_label_set_text(hint, "Assign: then tap a control, saved with the preset. Pins and functions: in the browser, "
+                            "Settings > Hardware > Controls.");
+    for (int i = 0; i < panel::kElements; ++i) {
+        PanelRow &controls = s_panel_rows[i];
+        lv_obj_t *row = ui_flex(body, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_set_size(row, LV_PCT(100), 56);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+        controls.row = row;
+        controls.name = ui_line(row, &lv_font_montserrat_18, 220);
+        lv_label_set_long_mode(controls.name, LV_LABEL_LONG_MODE_DOTS);
+        controls.use = ui_line(row, &lv_font_montserrat_18, 0);
+        lv_label_set_long_mode(controls.use, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_flex_grow(controls.use, 1);
+        const auto button = [row, i](const char *text, lv_event_cb_t action) {
+            lv_obj_t *obj = ui_button(row, text, &lv_font_montserrat_18);
+            lv_obj_set_size(obj, 110, 48);
+            lv_obj_add_event_cb(obj, action, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<uintptr_t>(i + 1)));
+            return obj;
+        };
+        controls.assign = button("Assign", [](lv_event_t *e) {
+            start_assigning(static_cast<int>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e))));
+        });
+        controls.clear = button("Clear", [](lv_event_t *e) {
+            ui_panel_clear(static_cast<int>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e))));
+        });
+    }
+}
+
 void build_clock_screen()
 {
     lv_obj_t *body = settings_screen(ui.clock_page, "MIDI & Clock", [](lv_event_t *) { ui_screen_load(ui.settings); },
@@ -2006,11 +2143,16 @@ void build_settings_screen()
         build_clock_screen();
         topic(LV_SYMBOL_LOOP "  MIDI & Clock", action_open_clock);
     }
+    build_panel_screen();
+    ui.panel_topic = topic(LV_SYMBOL_SETTINGS "  Panel", action_open_panel);
+    lv_obj_add_flag(ui.panel_topic, LV_OBJ_FLAG_HIDDEN);
     ui.crash = topic(LV_SYMBOL_WARNING "  Last crash", action_open_crash);
     lv_obj_add_flag(ui.crash, LV_OBJ_FLAG_HIDDEN);
 }
 
 } // namespace
+
+extern "C" void ui_step_page(int direction) { s_page_step.fetch_add(direction); }
 
 extern "C" bool ui_display_info(UiDisplayInfo *info)
 {

@@ -51,6 +51,7 @@ enum class Kind : uint8_t
     Step = 4,   // Step Arpeggiator, index = pattern * 16 + step
     Adsr = 5,   // index into kAdsrParams
     Dx = 6,     // index 0..3 = level 1..4, 4..7 = time 1..4
+    Panel = 7,  // element learned for control `index`, 0 = none (WidgetSlot::panel)
 };
 
 constexpr const char *kAdsrParams[] = {"attack", "decay", "sustain", "release"};
@@ -133,6 +134,11 @@ inline int formatEntry(const Entry &e, char *out, size_t outSize)
     {
         return snprintf(out, outSize, "{\"widgetId\":\"%s\",\"params\":{\"listIndex\":%u,\"currentValue\":%g}}", e.widgetId,
                         static_cast<unsigned>(e.a), static_cast<double>(e.b));
+    }
+    if (e.kind == Kind::Panel)
+    {
+        return snprintf(out, outSize, "{\"widgetId\":\"%s\",\"params\":{\"panelIndex\":%u,\"panel\":%u}}", e.widgetId,
+                        static_cast<unsigned>(e.index) + 1, static_cast<unsigned>(e.a));
     }
     if (e.kind >= Kind::Cell)
     {
@@ -252,7 +258,14 @@ inline void loadLocked()
         cJSON *knobIndex = cJSON_GetObjectItemCaseSensitive(params, "knobIndex");
         cJSON *buttonIndex = cJSON_GetObjectItemCaseSensitive(params, "buttonIndex");
         if (!cJSON_IsString(widgetId)) continue;
-        if (cJSON_IsNumber(knobIndex) && knobIndex->valueint >= 1 && knobIndex->valueint <= 256)
+        if (cJSON *element = cJSON_GetObjectItemCaseSensitive(params, "panel"); cJSON_IsNumber(element))
+        {
+            const cJSON *control = cJSON_GetObjectItemCaseSensitive(params, "panelIndex");
+            if (cJSON_IsNumber(control) && control->valueint >= 1 && control->valueint <= 16)
+                upsertLocked(widgetId->valuestring, Kind::Panel, static_cast<uint16_t>(control->valueint - 1),
+                             static_cast<float>(element->valueint), 0.0f);
+        }
+        else if (cJSON_IsNumber(knobIndex) && knobIndex->valueint >= 1 && knobIndex->valueint <= 256)
         {
             cJSON *raw = cJSON_GetObjectItemCaseSensitive(params, "raw");
             if (cJSON_IsNumber(raw))

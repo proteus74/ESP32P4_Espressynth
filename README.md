@@ -41,6 +41,7 @@ Add-on hardware is not tied to a board or a build: every image contains all driv
 - PDM microphone
 - DFRobot ADS1115 (CV in, 0-10 V) and GP8413 (CV out, 2 channels, 15 bit)
 - WS2812 LEDs and GPIO in/out nodes
+- Up to 16 rotary encoders, buttons and pots as hands-on controls, wired to free pins or to a plain ADS1115 (see [Controls](documentation/WebEditor.md#controls-encoders-buttons-and-pots)). **Pots go to 3.3 V, never to 5 V.**
 
 The SD card slot is part of the board and stays a menuconfig option.
 

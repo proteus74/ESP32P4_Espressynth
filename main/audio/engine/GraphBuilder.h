@@ -998,6 +998,7 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
         WidgetSlot &w = g->widgets[i];
         snprintf(w.id, sizeof(w.id), "%s", doc.widgets[i].id);
         snprintf(w.label, sizeof(w.label), "%s", doc.widgets[i].label[0] != '\0' ? doc.widgets[i].label : doc.widgets[i].id);
+        memcpy(w.panel, doc.widgets[i].params.panel, sizeof(w.panel));
         w.type = doc.widgets[i].type;
         w.voiced = voiced[i];
         w.renderWhenIdle = renderWhenIdle[i];

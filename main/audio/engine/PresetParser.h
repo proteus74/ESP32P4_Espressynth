@@ -25,6 +25,7 @@ struct DrumSequencerPatternParams
 // widget in the preset JSON.
 struct WidgetParams
 {
+    uint8_t panel[synth::kKnobControlMax] = {}; // see WidgetSlot::panel
     // oscillator - tuneVolts is the Tune slider's value (0-10V pitch-CV
     // domain, 5V = no transpose - see CvConventions.h/OscillatorState)
     WaveType waveType = WaveType::Sine;

@@ -112,6 +112,7 @@ inline void save_pending_state() {
     if (s_deviceSettingsDirty.exchange(false)) synth::saveDeviceSettingsToFs();
     if (s_masterClockDirty.exchange(false)) synth::saveMasterClockToFs();
     if (s_gpioSettingsDirty.exchange(false)) Feature::IO::saveGpioSettingsToFs();
+    Feature::Panel::save_if_changed();
     Feature::Midi::save_if_changed();
     programs::saveIfChanged();
     Feature::Crash::save_if_changed();
@@ -497,6 +498,7 @@ void preset_nav_task(void *) {
             if (s_deviceSettingsDirty.exchange(false)) synth::saveDeviceSettingsToFs();
             if (s_masterClockDirty.exchange(false)) synth::saveMasterClockToFs();
             if (s_gpioSettingsDirty.exchange(false)) Feature::IO::saveGpioSettingsToFs();
+            Feature::Panel::save_if_changed();
             Feature::Midi::save_if_changed();
             programs::saveIfChanged();
             Feature::Crash::save_if_changed();
