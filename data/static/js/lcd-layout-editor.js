@@ -4,6 +4,9 @@
 // drawn by main/features/display/PageControlsView.h, the first item at the back. Self-contained: main.js passes the page's
 // controls in and saves what onSave receives.
 
+import { QUANTIZER_CUSTOM, QUANTIZER_SCALES } from "./modulator-cores.js?v=20261226-nodes-1";
+import { noteLabel } from "./keyboard-bar.js?v=20261226-keys-1";
+
 const MIN_W = 40;
 const MIN_H = 24;
 const MIN_VISIBLE = 16; // elements may hang over the page edge, but this much stays on the page
@@ -12,6 +15,8 @@ const EDGE_SNAP = 6; // screen px
 const DOUBLE_CLICK_MS = 400;
 const MAX_ITEMS = 96;
 const MAX_VIEWS = 16; // sequencers and envelopes per page (UI_PAGE_VIEW_CAPACITY)
+const MAX_NOTES = 4; // keyboards and pads per page (UI_LAYOUT_NOTES_CAPACITY)
+const MAX_PAD_NAME = 11;
 const MIN_TOUCH = 24; // px of a cell or step slider that a finger still hits
 const MAX_TEXT_BYTES = 47;
 const MAX_UNDO = 50;
@@ -38,6 +43,28 @@ const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, 
 const controlKey = (item) => `${item.t}:${item.id}:${item.i}`;
 const isView = (item) => ["grid", "steps", "env"].includes(item.t);
 const isControl = (item) => ["knob", "button", "updown", "vu"].includes(item.t) || isView(item);
+
+const isNotes = (item) => item.t === "keys" || item.t === "pads";
+
+// ---- Keyboard and pads, as read by read_layout_notes() in main.cpp ----
+const DRUM_NAMES = ["Kick", "Rimshot", "Snare", "Clap", "Snare 2", "Tom 1", "Closed Hat", "Tom 2",
+  "Pedal Hat", "Tom 3", "Open Hat", "Tom 4", "Tom 5", "Crash", "Tom 6", "Ride"]; // = drumName(), from note 36 on
+const drumName = (note) => DRUM_NAMES[note - 36] || "";
+const padCount = (item) => (item.rows ?? 4) * (item.cols ?? 4);
+// [{note (null = above the MIDI range), name}], from the bottom left, row by row.
+function padsOf(item) {
+  const first = item.first ?? 36;
+  if (item.mode === "scale") {
+    const mask = QUANTIZER_SCALES[item.scale ?? 1][1];
+    const notes = [];
+    for (let note = first; notes.length < padCount(item); ++note) if ((mask >> ((note - first) % 12)) & 1) notes.push(note);
+    return notes.map((note) => ({ note: note < 128 ? note : null, name: "" }));
+  }
+  return Array.from({ length: padCount(item) }, (_, n) => {
+    const note = item.notes?.[n] ?? Math.min(first + n, 127);
+    return { note, name: item.names?.[n] ?? drumName(note) };
+  });
+}
 
 // Same style as node-icons.js.
 const ICONS = Object.fromEntries(Object.entries({
@@ -72,6 +99,8 @@ const ICONS = Object.fromEntries(Object.entries({
   env: '<path d="M8,88 L32,14 L50,48 L72,48 L92,88"/>',
   label: '<path d="M16,28 L16,14 L84,14 L84,28 M50,14 L50,86 M36,86 L64,86"/>',
   box: '<rect x="10" y="20" width="80" height="60" rx="8"/>',
+  keys: '<rect x="10" y="16" width="80" height="68" rx="6"/><path d="M36,56 L36,84 M64,56 L64,84"/><path d="M28,16 H44 V56 H28 Z M56,16 H72 V56 H56 Z" fill="currentColor" stroke="none"/>',
+  pads: '<rect x="10" y="10" width="34" height="34" rx="6"/><rect x="56" y="10" width="34" height="34" rx="6"/><rect x="10" y="56" width="34" height="34" rx="6" fill="currentColor"/><rect x="56" y="56" width="34" height="34" rx="6"/>',
   nav: '<path d="M12,50 L84,50 M56,22 L84,50 L56,78"/>',
 }).map(([name, body]) => [name,
   `<svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`]));
@@ -112,6 +141,9 @@ function barColor(hex) {
   const mixed = groove.map((g, n) => Math.round((parseInt(hex.slice(1 + n * 2, 3 + n * 2), 16) * 150 + g * 105) / 255));
   return `rgb(${mixed.join(",")})`;
 }
+
+// Same as lv_color_mix(color, black, 110).
+const padColor = (hex) => `rgb(${[1, 3, 5].map((n) => Math.round((parseInt(hex.slice(n, n + 2), 16) * 110) / 255)).join(",")})`;
 
 // Moves and shrinks an item so that it lies inside the area, or so that at least a part of it does.
 function fitItem(item, area, inside = false) {
@@ -161,6 +193,7 @@ export function openLcdLayoutEditor({ title, pageId, display, controls, pages, l
     ? layout.items.filter((item) => !isControl(item) || controlByKey.has(controlKey(item))).map((item) => fitItem({ ...item }, area, Boolean(drawnFor)))
     : automaticItems(controls, area);
   let selection = new Set();
+  let editedPad = 0; // in the properties of a pads element
   let grid = 8;
   let zoom = null; // null: fit the page area into the window
   let scale = 1;
@@ -450,6 +483,7 @@ export function openLcdLayoutEditor({ title, pageId, display, controls, pages, l
     if (items.length >= MAX_ITEMS) return;
     const item = create();
     if (isView(item) && items.filter(isView).length >= MAX_VIEWS) return;
+    if (isNotes(item) && items.filter(isNotes).length >= MAX_NOTES) return;
     const spot = point ? { x: snap(point.x - item.w / 2), y: snap(point.y - item.h / 2) } : freeSpot(item.w, item.h);
     Object.assign(item, spot);
     fitItem(item, area);
@@ -524,10 +558,15 @@ export function openLcdLayoutEditor({ title, pageId, display, controls, pages, l
         return { t: "nav", text: limitText(target.title), target: target.id, w: CARD_W, h: 48, font: 16 };
       }),
       paletteEntry("Box", "box", () => ({ t: "box", w: 240, h: 160 })),
+      paletteEntry("Keyboard", "keys", () => ({ t: "keys", w: 560, h: 200, font: 16, first: 48, oct: 2, ch: 1 })),
+      paletteEntry("Pads", "pads", () => ({ t: "pads", w: 400, h: 280, font: 16, rows: 4, cols: 4, mode: "drums", first: 36, ch: 1 })),
     );
     if (items.length >= MAX_ITEMS) palette.appendChild(el("p", "lcd-layout-note", `Limit of ${MAX_ITEMS} elements reached.`));
     if (items.filter(isView).length >= MAX_VIEWS) {
       palette.appendChild(el("p", "lcd-layout-note", `Limit of ${MAX_VIEWS} sequencers and envelopes reached.`));
+    }
+    if (items.filter(isNotes).length >= MAX_NOTES) {
+      palette.appendChild(el("p", "lcd-layout-note", `Limit of ${MAX_NOTES} keyboards and pads reached.`));
     }
     palette.scrollTop = scroll;
   }
@@ -548,7 +587,7 @@ export function openLcdLayoutEditor({ title, pageId, display, controls, pages, l
     });
     const rows = [];
     const add = (item, depth) => {
-      const name = isControl(item) ? controlByKey.get(controlKey(item)).name : item.t === "box" ? "Box" : item.text || "(no text)";
+      const name = isControl(item) ? controlByKey.get(controlKey(item)).name : { box: "Box", keys: "Keyboard", pads: "Pads" }[item.t] || item.text || "(no text)";
       const node = el("button", "lcd-layout-entry");
       node.type = "button";
       node.title = `Layer ${items.indexOf(item) + 1} - click selects, Shift-click adds${item.t === "box" ? ", double click selects its contents too" : ""}`;
@@ -813,6 +852,37 @@ export function openLcdLayoutEditor({ title, pageId, display, controls, pages, l
     }
   }
 
+  // NoteSurfaceView::drawKeys(), NoteSurface::key()
+  function renderKeys(node, item) {
+    const octaves = item.oct ?? 2, whites = octaves * 7, first = Math.floor((item.first ?? 48) / 12) * 12;
+    const at = (part) => Math.trunc((item.w * part) / whites);
+    node.style.background = THEME.groove;
+    for (let n = 0; n < whites; ++n) {
+      box(node, at(n), 0, at(n + 1) - 1 - at(n), item.h, "#e2e4e8");
+      const note = first + (n / 7) * 12;
+      if (n % 7 !== 0 || note > 127) continue;
+      const line = textLine(noteLabel(note), item.font, at(n), item.h - 6 - lineHeight(item.font), at(n + 1) - 1 - at(n), "center", "#3a4049");
+      node.appendChild(line);
+    }
+    const half = Math.trunc((item.w * 3) / (whites * 10));
+    for (let n = 1; n < whites; ++n) if (![0, 3].includes(n % 7)) box(node, at(n) - half, 0, 2 * half, Math.trunc((item.h * 62) / 100) + 1, "#15181c");
+  }
+
+  // NoteSurfaceView::drawPads()
+  function renderPads(node, item, textColor) {
+    const rows = item.rows ?? 4, cols = item.cols ?? 4;
+    padsOf(item).forEach(({ note, name }, n) => {
+      const col = n % cols, row = rows - 1 - Math.floor(n / cols);
+      const x = Math.trunc((item.w * col) / cols) + 3, y = Math.trunc((item.h * row) / rows) + 3;
+      const w = Math.trunc((item.w * (col + 1)) / cols) - 3 - x, h = Math.trunc((item.h * (row + 1)) / rows) - 3 - y;
+      const pad = box(node, x, y, w, h, item.color ? padColor(item.color) : THEME.button, 6);
+      pad.style.boxShadow = "inset 0 0 0 1px #434a55";
+      const text = name || (note === null ? "-" : noteLabel(note));
+      const size = [item.font, ...fonts.filter((f) => f < item.font).sort((a, b) => b - a)].find((f, i, all) => i === all.length - 1 || fitsColumn(text, f, w - 4));
+      node.appendChild(textLine(text, size, x, y + Math.trunc((h - lineHeight(size)) / 2), w, "center", textColor));
+    });
+  }
+
   function renderItem(item) {
     const node = el("div", `lcd-layout-item lcd-layout-${isControl(item) ? "card" : item.t}`);
     Object.assign(node.style, { left: `${item.x}px`, top: `${item.y}px`, width: `${item.w}px`, height: `${item.h}px` });
@@ -826,6 +896,10 @@ export function openLcdLayoutEditor({ title, pageId, display, controls, pages, l
         border: `${item.border ?? 1}px solid ${item.borderColor || THEME.line}`,
         borderRadius: `${item.radius ?? 4}px`,
       });
+    } else if (item.t === "keys") {
+      renderKeys(node, item);
+    } else if (item.t === "pads") {
+      renderPads(node, item, color);
     } else {
       const y = Math.trunc((item.h - lineHeight(item.font)) / 2);
       if (item.t === "nav") {
@@ -1095,6 +1169,80 @@ export function openLcdLayoutEditor({ title, pageId, display, controls, pages, l
     property(label, row);
   }
 
+  const noteOptions = (from, to, step = 1) => Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, n) => [from + n * step, `${noteLabel(from + n * step)} (${from + n * step})`]);
+
+  // Keyboards and pads: what they play. Properties of the kind apply to all chosen ones of it.
+  function renderNoteProperties(chosen) {
+    const notes = chosen.filter(isNotes);
+    const change = (targets, key, convert = Number) => (value) => {
+      targets.forEach((item) => { item[key] = convert(value); });
+      render();
+    };
+    const keyboards = notes.filter((item) => item.t === "keys");
+    if (keyboards.length) {
+      selectProperty("Lowest key", noteOptions(0, 108, 12), Math.floor((keyboards[0].first ?? 48) / 12) * 12, change(keyboards, "first"));
+      selectProperty("Octaves", [1, 2, 3, 4, 5].map((n) => [n, n]), keyboards[0].oct ?? 2, change(keyboards, "oct"));
+    }
+    const pads = notes.filter((item) => item.t === "pads");
+    if (pads.length) {
+      const item = pads[0], scale = item.mode === "scale";
+      numberProperty("Rows", item.rows ?? 4, 1, 8, change(pads, "rows"));
+      numberProperty("Columns", item.cols ?? 4, 1, 8, change(pads, "cols"));
+      selectProperty("Play", [["drums", "Drums"], ["scale", "Scale"]], item.mode || "drums", (value) => {
+        pads.forEach((pad) => {
+          if (pad.mode !== value) pad.first = value === "scale" ? 48 : 36;
+          pad.mode = value;
+        });
+        render();
+      });
+      if (scale) {
+        selectProperty("Lowest note", noteOptions(0, 115), item.first ?? 48, change(pads, "first"));
+        selectProperty("Scale", QUANTIZER_SCALES.slice(0, QUANTIZER_CUSTOM).map(([name], n) => [n, name]), item.scale ?? 1, change(pads, "scale"));
+      } else if (chosen.length === 1) {
+        const all = padsOf(item);
+        editedPad = Math.min(editedPad, all.length - 1);
+        const edit = (values) => { // new arrays: the undo history and the stored layout keep theirs
+          const next = padsOf(item);
+          Object.assign(next[editedPad], values);
+          item.notes = next.map((pad) => pad.note);
+          item.names = next.map((pad) => pad.name);
+        };
+        const label = ({ note, name }, n) => `${n + 1}: ${name || noteLabel(note)}`;
+        selectProperty("Pad", all.map((pad, n) => [n, label(pad, n)]), editedPad, (value) => {
+          editedPad = Number(value);
+          render();
+        }).title = "1 is at the bottom left";
+        const pad = all[editedPad];
+        selectProperty("Pad note", noteOptions(0, 127), pad.note, (value) => {
+          const note = Number(value), now = padsOf(item)[editedPad];
+          edit({ note, name: now.name === drumName(now.note) ? drumName(note) : now.name }); // an own name stays
+          render();
+        });
+        const input = el("input");
+        input.type = "text";
+        input.maxLength = MAX_PAD_NAME;
+        input.placeholder = noteLabel(pad.note);
+        input.value = pad.name;
+        input.addEventListener("input", () => {
+          input.value = input.value.replace(/[^\x20-\x7e]/g, "").slice(0, MAX_PAD_NAME); // the display font has nothing else
+          edit({ name: input.value });
+          renderStage();
+        });
+        property("Pad name", input);
+      }
+    }
+    if (notes.length) {
+      numberProperty("MIDI channel", notes[0].ch ?? 1, 1, 16, change(notes, "ch"));
+      selectProperty("Velocity", [["position", "By position"], ["fixed", "Fixed (100)"]], notes[0].vel || "position", (value) => {
+        notes.forEach((item) => {
+          if (value === "fixed") item.vel = value;
+          else delete item.vel;
+        });
+        render();
+      });
+    }
+  }
+
   function renderProperties() {
     const chosen = selected();
     arrangeButtons.forEach(({ node, min }) => { node.disabled = chosen.length < min; });
@@ -1153,6 +1301,7 @@ export function openLcdLayoutEditor({ title, pageId, display, controls, pages, l
         input.classList.toggle("target-missing", missing);
       }
     }
+    renderNoteProperties(chosen);
     const fontOptions = fonts.map((size) => [size, `${size} px`]);
     // Sets item[key] on all targets; the default value is not stored.
     const setOption = (key, fallback, targets) => (value) => {
@@ -1207,8 +1356,9 @@ export function openLcdLayoutEditor({ title, pageId, display, controls, pages, l
       numberProperty("Radius", boxes[0].radius ?? 4, 0, 32, setOption("radius", 4, boxes));
     }
     const filled = texts.filter((item) => item.t !== "label" && item.t !== "vu");
-    if (filled.length) colorProperty("Color", "color", isView(filled[0]) ? THEME.view : filled[0].t === "knob" ? THEME.accent : THEME.button, filled);
-    if (texts.length) colorProperty("Text color", "textColor", THEME.text, texts);
+    if (filled.length) colorProperty("Color", "color", isView(filled[0]) ? THEME.view : filled[0].t === "knob" || isNotes(filled[0]) ? THEME.accent : THEME.button, filled);
+    const colored = texts.filter((item) => item.t !== "keys");
+    if (colored.length) colorProperty("Text color", "textColor", THEME.text, colored);
     const removeButton = button("Remove", removeSelected, "Remove (Del)");
     removeButton.insertAdjacentHTML("afterbegin", ICONS.remove);
     properties.appendChild(removeButton);

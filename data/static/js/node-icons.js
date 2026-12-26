@@ -187,6 +187,7 @@ export const UI_ICONS = {
   "select-all": { color: "#3b82f6", svg: svg(`<rect x="10" y="10" width="80" height="80" rx="4" stroke-dasharray="14 12"/><rect x="32" y="32" width="36" height="36" rx="4" fill="currentColor" stroke="none"/>`) },
   copy: { color: "#06b6d4", svg: svg(`<rect x="34" y="30" width="54" height="60" rx="6"/>` + path("M66,16 L66,10 L12,10 L12,70 L20,70")) },
   annotation: NODE_ICONS.annotation,
+  piano: { color: "#e2e8f0", svg: svg(`<rect x="10" y="16" width="80" height="68" rx="6"/>` + path("M36,56 L36,84 M64,56 L64,84") + `<path d="M28,16 H44 V56 H28 Z M56,16 H72 V56 H56 Z" fill="currentColor" stroke="none"/>`) },
   log: { color: "#84cc16", svg: svg(`<rect x="8" y="14" width="84" height="72" rx="8"/>` + path("M24,36 L40,50 L24,64 M50,66 L72,66", 'stroke-width="7"')) },
   cables: { color: "#ec4899", svg: svg(path("M16,24 Q22,96 84,70") + dot(16, 24, 9) + dot(84, 70, 9)) },
   snap: { color: "#ef4444", svg: svg(path("M20,12 L20,50 A30,30 0 0 0 80,50 L80,12 M8,30 L32,30 M68,30 L92,30")) },

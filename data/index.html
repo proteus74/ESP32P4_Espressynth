@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ESPRESSYNTH</title>
 <link rel="icon" type="image/png" href="/static/img/FavLogo.png?v=20260910-64px">
-<link rel="stylesheet" href="/static/css/style.css?v=20261226-nodes-1">
+<link rel="stylesheet" href="/static/css/style.css?v=20261226-keys-1">
 </head>
 <body>
 
@@ -51,6 +51,10 @@
     <span>View</span>
     <div class="dropdown">
       <button id="menuShowLog"><span data-ui-icon="log"></span>Show Log Window</button>
+      <label class="dropdown-check">
+        <input type="checkbox" id="menuShowKeyboard">
+        <span class="menu-text"><span data-ui-icon="piano"></span>Show Keyboard</span>
+      </label>
       <label class="dropdown-select" for="menuCableStyle">
         <span class="menu-text"><span data-ui-icon="cables"></span>Cables</span>
         <select id="menuCableStyle">
@@ -99,6 +103,8 @@
             title="Autosave: when on, every change (parameters, MIDI CC, touch screen, widget positions) is saved into the current preset automatically. A new preset is left alone until it has been saved once.">Autosave: Off</button>
     <button id="lcdLayoutBtn" type="button" class="param-autosave-btn layout-btn" aria-label="Edit UI Layout"
             title="Edit UI Layout: arrange the current page on the touch display"><span data-ui-icon="layout"></span></button>
+    <button id="keyboardBtn" type="button" class="param-autosave-btn layout-btn" aria-label="Keyboard" aria-pressed="false"
+            title="Keyboard: play the synth with the mouse or the computer's keyboard"><span data-ui-icon="piano"></span></button>
   </div>
 
   <span class="app-title">ESPRESSYNTH</span>
@@ -220,6 +226,8 @@
     <div id="lassoBox-fx" class="lasso-box hidden"></div>
   </main>
 </div>
+
+<div id="keyboardBar" class="keyboard-bar hidden"></div>
 
 <div id="zoomIndicator" class="zoom-indicator">100%</div>
 
@@ -1503,6 +1511,6 @@
   <div class="log-window-body" id="logWindowBody"></div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261226-presets-1"></script>
+<script type="module" src="/static/js/main.js?v=20261226-keys-1"></script>
 </body>
 </html>

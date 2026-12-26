@@ -303,6 +303,47 @@ inline void broadcast_midi_event(uint8_t status, uint8_t data1, uint8_t data2) {
     xQueueSend(midi_fifo(), &frame, 0); // only drops if 64 events are already waiting
 }
 
+// The notes and pitch bends a browser holds on its connection. They end when that closes, however it does: the
+// page was left, the computer sleeps, the network is gone.
+struct HeldNotes {
+    uint32_t bits[16][4] = {};
+    uint16_t bent = 0; // channels
+
+    static void track(httpd_req_t *req, uint8_t status, uint8_t note, uint8_t velocity) {
+        const bool bend = (status & 0xF0) == 0xE0;
+        const bool on = bend ? velocity != 64 || note != 0 : (status & 0xF0) == 0x90 && velocity > 0;
+        if (req->sess_ctx == nullptr) {
+            void *memory = on ? heap_caps_malloc(sizeof(HeldNotes), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr;
+            if (memory == nullptr) return;
+            req->sess_ctx = new (memory) HeldNotes();
+            req->free_ctx = &release;
+        }
+        auto &held = *static_cast<HeldNotes *>(req->sess_ctx);
+        if (bend) {
+            const auto channel = static_cast<uint16_t>(1u << (status & 0x0F));
+            held.bent = static_cast<uint16_t>(on ? held.bent | channel : held.bent & ~channel);
+            return;
+        }
+        uint32_t &word = held.bits[status & 0x0F][note / 32];
+        const uint32_t bit = 1u << (note % 32);
+        word = on ? word | bit : word & ~bit;
+    }
+    static void release(void *context) {
+        auto *held = static_cast<HeldNotes *>(context);
+        const auto send = [](uint8_t status, uint8_t data1, uint8_t data2) {
+            dispatch_midi(status, data1, data2);
+            broadcast_midi_event(status, data1, data2);
+        };
+        for (unsigned channel = 0; channel < 16; ++channel) {
+            if ((held->bent >> channel) & 1u) send(static_cast<uint8_t>(0xE0 | channel), 0, 64);
+            for (unsigned note = 0; note < 128; ++note)
+                if ((held->bits[channel][note / 32] >> (note % 32)) & 1u)
+                    send(static_cast<uint8_t>(0x80 | channel), static_cast<uint8_t>(note), 0);
+        }
+        heap_caps_free(held);
+    }
+};
+
 /**
  * Broadcasts the playing Sampler voices' positions ("samplerPos", fractions 0..1 of the sample)
  * for the web editor's cursor - only while at least one voice plays. The browser hides the
@@ -2774,12 +2815,15 @@ esp_err_t websocket_handler(httpd_req_t *req) {
                     note->valueint >= 0 && note->valueint < 128 && velocity->valueint >= 0 &&
                     velocity->valueint < 128) {
                     // "cc": note = controller number, velocity = value (same path as a hardware CC).
+                    // "pitch_bend": note = low, velocity = high 7 bits.
                     const bool on = strcmp(midi_type->valuestring, "note_on") == 0;
-                    const bool cc = strcmp(midi_type->valuestring, "cc") == 0;
-                    const uint8_t status = static_cast<uint8_t>((cc ? 0xB0 : on ? 0x90 : 0x80) | channel->valueint);
+                    const bool bend = strcmp(midi_type->valuestring, "pitch_bend") == 0;
+                    const bool cc = bend || strcmp(midi_type->valuestring, "cc") == 0;
+                    const uint8_t status = static_cast<uint8_t>((bend ? 0xE0 : cc ? 0xB0 : on ? 0x90 : 0x80) | channel->valueint);
                     const uint8_t data1 = static_cast<uint8_t>(note->valueint);
                     const uint8_t data2 = static_cast<uint8_t>(velocity->valueint);
                     dispatch_midi(status, data1, data2);
+                    if (bend || !cc) HeldNotes::track(req, status, data1, data2);
 
                     if (cc) {
                         // Reaches every browser through the same coalescing broadcast as a

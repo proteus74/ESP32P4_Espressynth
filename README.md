@@ -1,6 +1,6 @@
 # Espressynth
 
-A modular synthesizer that runs on the ESP32-P4. You build a patch in a browser: place nodes, draw cables between them, and the ESP32-P4 renders the resulting audio graph in real time. Sound comes out of the board's codec, over USB audio, or through a CV/gate interface. A touch display on the board gives you hands-on control.
+A modular synthesizer that runs on the ESP32-P4. You build a patch in a browser: place nodes, draw cables between them, and the ESP32-P4 renders the resulting audio graph in real time. Sound comes out of the board's codec, over USB audio, or through a CV/gate interface. A touch display on the board gives you hands-on control, including a keyboard and pads to play notes without any MIDI device.
 
 Built with ESP-IDF 6.1 · [Apache License 2.0](LICENSE)
 

@@ -57,6 +57,17 @@ The **Edit** menu has the same actions with their shortcuts. *To Master* and *Au
 
 All control signals use a 0–10 V range, like a hardware modular. Pitch follows 1 V per octave.
 
+## Playing in the browser
+
+The piano icon in the menu bar or **View > Show Keyboard** opens a keyboard with three octaves at the bottom of the window. The notes go to the device like those of a connected MIDI keyboard.
+
+- Play with the mouse: click further down on a key for a louder note, drag across the keys for a glissando.
+- Play with the computer keyboard while the bar is open: the row **A** to **K** plays the white keys, **W** to **U** the black ones. The two keys at the far left of the bottom row change the octave (Y and X on a German keyboard, Z and X on an English one). The keys show the letters of your keyboard. In text fields and dialogs the letters type as usual, and all Ctrl shortcuts keep working.
+- **Hold** keeps notes until you press their key again. The bar also has the MIDI channel, the velocity of the computer keys, and strips for pitch bend and modulation.
+- Notes end when the window loses the focus. If the connection breaks, the device ends them itself; without a network that takes about 11 seconds.
+
+The device always plays. The browser plays along only if its sound is switched on.
+
 ## Adding nodes
 
 ![Add Node picker](images/help/add-node-picker.png)
@@ -92,6 +103,7 @@ The display always shows the first page of a preset after loading it; saving the
 Boards with a touch display show the Knob, Button and Up/Down controls of each preset page. Without a layout they are arranged automatically in rows. To arrange a page yourself, open its tab and choose **Edit > Edit UI Layout** or click the display icon next to **Autosave** in the menu bar (also on the FX tab).
 
 - The palette on the left lists the controls, sequencers, envelopes and VU meters of this page, plus **Label**, **Navigation Button** (jumps to another page of the preset) and **Box** (a colored area or frame to group controls; it never reacts to touch). Click an entry or drag it onto the page.
+- **Keyboard** and **Pads** play notes from the page, up to four of them per page. A keyboard has a first note, 1 to 3 octaves, a MIDI channel and a velocity by position or fixed. Pads have rows, columns and either drum notes, with note and name for each pad, or a scale.
 - The page area has the exact pixel size of the connected display. Without a display you choose one of the known sizes.
 - Drag to move, drag the corner handle to resize. Shift-click or a frame drawn on the empty area selects several elements, a double click on a box selects it with everything that lies on it. Arrow keys move by 1 px (with Shift by one grid step), Del removes. Grid, snapping, aligning and distributing are in the toolbar.
 - Elements may hang over the edge of the page. The editor shows that part darkened, the display cuts it off. At least 16 px stay on the page.
@@ -119,6 +131,10 @@ Boards with a touch display show the Knob, Button and Up/Down controls of each p
 
 With a layout the display shows only what you placed: a control added to the page later appears in the palette first. A layout built for a larger display than the connected one is ignored there, and the page falls back to the automatic rows. The display font has no umlauts or special characters.
 
+### Play page
+
+The piano button in the sidebar of the display opens a page with **Keys** or **Pads** that works with every preset. Tap it again to return. Up to five fingers play at once, and the lower you touch a key or pad, the louder the note. **Hold** keeps notes until you tap them again, load another preset or press Panic. The gear sets octaves, scale, MIDI channel and velocity. **Edit** changes the note and the name of a drum pad. These settings stay on the device and are not part of the preset.
+
 Tap **ESPRESSYNTH** at the top right of the display for the firmware version, the Git commit and the detected I2C devices.
 
 ## File menu
@@ -145,6 +161,7 @@ Both start presets are plain preset files in `data/static/presets/` (`empty.json
 The View menu changes only how the editor looks in this browser:
 
 - Log window
+- Show Keyboard: a keyboard at the bottom, see [Playing in the browser](#playing-in-the-browser)
 - Cable style: normal, sag, orthogonal or direct
 - Snap to grid
 - Background dots

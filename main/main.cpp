@@ -361,6 +361,39 @@ uint32_t layout_color(const cJSON *item, const char *key) {
     return text != nullptr && strlen(text) == 7 && sscanf(text, "#%6x", &rgb) == 1 ? rgb : UI_LAYOUT_COLOR_DEFAULT;
 }
 
+// "keys" or "pads" of a layout.
+void read_layout_notes(const cJSON *entry, bool pads, UiLayoutNotes &out) {
+    out = {};
+    NoteSurface &surface = out.surface;
+    surface.kind = pads ? NoteSurface::Pads : NoteSurface::Keys;
+    surface.channel = static_cast<uint8_t>(layout_number(entry, "ch", 1, 1, 16) - 1);
+    const char *velocity = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(entry, "vel"));
+    surface.velocityByPosition = velocity == nullptr || strcmp(velocity, "fixed") != 0;
+    surface.first = static_cast<uint8_t>(layout_number(entry, "first", pads ? 36 : 48, 0, 127));
+    if (!pads) {
+        surface.first -= surface.first % 12; // starts with a C
+        surface.octaves = static_cast<uint8_t>(layout_number(entry, "oct", 2, 1, 5));
+        return;
+    }
+    surface.rows = static_cast<uint8_t>(layout_number(entry, "rows", 4, 1, 8));
+    surface.columns = static_cast<uint8_t>(layout_number(entry, "cols", 4, 1, 8));
+    const char *mode = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(entry, "mode"));
+    if (mode != nullptr && strcmp(mode, "scale") == 0) {
+        constexpr int kLast = nodes::quantizer::kScaleCount - 2; // without "Custom"
+        surface.fillScale(surface.first, nodes::quantizer::kScaleMasks[layout_number(entry, "scale", 1, 0, kLast)]);
+        return;
+    }
+    const cJSON *notes = cJSON_GetObjectItemCaseSensitive(entry, "notes");
+    const cJSON *names = cJSON_GetObjectItemCaseSensitive(entry, "names");
+    for (int i = 0; i < surface.rows * surface.columns; ++i) {
+        const cJSON *note = cJSON_GetArrayItem(notes, i);
+        surface.notes[i] = static_cast<uint8_t>(cJSON_IsNumber(note) ? std::clamp(note->valueint, 0, 127)
+                                                                     : std::min(surface.first + i, 127));
+        const char *name = cJSON_GetStringValue(cJSON_GetArrayItem(names, i));
+        snprintf(out.names[i], sizeof(out.names[i]), "%s", name != nullptr ? name : drumName(surface.notes[i]));
+    }
+}
+
 void add_layout_item(const cJSON *entry, UiPageControls *out, const std::vector<UiPageControl> &views) {
     const auto text_of = [entry](const char *key) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(entry, key));
@@ -413,6 +446,11 @@ void add_layout_item(const cJSON *entry, UiPageControls *out, const std::vector<
         item.background = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(entry, "fill"));
         item.border = static_cast<uint8_t>(layout_number(entry, "border", 1, 0, 8));
         item.radius = static_cast<uint8_t>(layout_number(entry, "radius", 4, 0, 32));
+    } else if (strcmp(type, "keys") == 0 || strcmp(type, "pads") == 0) {
+        if (out->notes_count >= UI_LAYOUT_NOTES_CAPACITY) return;
+        item.kind = UI_LAYOUT_NOTES;
+        item.control = out->notes_count;
+        read_layout_notes(entry, strcmp(type, "pads") == 0, out->notes[out->notes_count++]);
     } else {
         return;
     }
@@ -1087,6 +1125,42 @@ extern "C" void ui_synth_panic(void) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     Feature::Synth::engine().requestPanic();
 #endif
+}
+
+extern "C" void ui_send_midi(uint8_t status, uint8_t data1, uint8_t data2) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    Feature::Synth::dispatch_midi(status, data1, data2);
+#if defined(CONFIG_APP_ENABLE_WEBSERVER)
+    Feature::Synth::broadcast_midi_event(status, data1, data2);
+#endif
+#endif
+}
+
+extern "C" uint16_t ui_scale_mask(uint8_t scale) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    if (scale < std::size(nodes::quantizer::kScaleMasks)) return nodes::quantizer::kScaleMasks[scale];
+#endif
+    return 0xFFF;
+}
+
+namespace {
+constexpr const char *kPlaySettingsFile = "/littlefs/PlayPage.bin";
+}
+
+extern "C" bool ui_play_settings_load(void *data, size_t size) {
+    FILE *file = fopen(kPlaySettingsFile, "rb");
+    if (file == nullptr) return false;
+    const bool ok = fread(data, 1, size, file) == size;
+    fclose(file);
+    return ok;
+}
+
+extern "C" void ui_play_settings_store(char *data, size_t size) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    // Written once the output is silent: flash writes stop the audio.
+    if (presetcache::stage(kPlaySettingsFile, data, size)) return;
+#endif
+    heap_caps_free(data);
 }
 
 extern "C" void ui_synth_step_preset(int direction) {

@@ -15,6 +15,7 @@
 #include "MemoryDiagnostics.h"
 #include "KnobActivityOverlay.h"
 #include "PageControlsView.h"
+#include "PlayPage.h"
 #include "features/io/i2c_device_registry.h"
 
 #include <algorithm>
@@ -44,8 +45,9 @@ struct Ui {
     lv_obj_t *preset, *page;    // header display: preset number and name | name of the page shown
     lv_obj_t *window, *presets; // content window and the preset table inside it
     lv_obj_t *search, *search_keys; // filter of the preset table and its keyboard
-    lv_obj_t *name_page, *name_title, *name_field, *name_message, *name_keys; // enter a preset name
+    lv_obj_t *name_page, *name_heading, *name_title, *name_field, *name_message, *name_keys; // enter a preset name
     lv_obj_t *save;             // saves the Knob/Button changes
+    lv_obj_t *play;             // sidebar button of the play page
     lv_obj_t *bpm, *volume, *midi, *ip, *voices, *underruns, *psram, *sysram;
     lv_obj_t *core_label[2], *core_bar[2];
     lv_obj_t *autosave, *wifi, *wifi_status, *midi_page, *ssid, *password, *keyboard;
@@ -84,6 +86,10 @@ UiPresetRequest s_file_request{};           // belongs to the storage worker whi
 bool s_file_busy = false;
 bool s_naming_rename = false;               // the name page renames s_naming_preset, or saves as
 char s_naming_preset[64] = {};
+int s_naming_pad = -1;                      // the name page names this pad instead
+PlayPage s_play_page;
+bool s_presets_open = false, s_play_open = false; // in place of the page; the presets cover the play page
+std::atomic<PlayPage::Settings *> s_play_to_store{nullptr}; // for the storage worker, which frees it
 
 int cached_page_index(const char *pageId)
 {
@@ -112,8 +118,8 @@ void clear_page_cache()
     s_tabs_fetching = false;
 }
 
-enum class DataKind : uint8_t { Page, Tabs, Presets, File };
-constexpr unsigned kDataKinds = 4;
+enum class DataKind : uint8_t { Page, Tabs, Presets, File, PlaySettings };
+constexpr unsigned kDataKinds = 5;
 struct DataRequest {
     DataKind kind;
     uint32_t generation;
@@ -176,6 +182,11 @@ void data_worker(void *)
             xQueueSend(s_data_results, &done, portMAX_DELAY);
             continue;
         }
+        if (request.kind == DataKind::PlaySettings) {
+            if (auto *settings = s_play_to_store.exchange(nullptr))
+                ui_play_settings_store(reinterpret_cast<char *>(settings), sizeof(*settings));
+            continue;
+        }
         const size_t size = request.kind == DataKind::Page ? sizeof(UiPageControls)
                           : request.kind == DataKind::Tabs ? sizeof(UiTabList) : sizeof(UiPresetList);
         void *data = heap_caps_calloc(1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -185,7 +196,7 @@ void data_worker(void *)
             case DataKind::Page: loaded = ui_list_page_controls(request.pageId, static_cast<UiPageControls *>(data)); break;
             case DataKind::Tabs: loaded = ui_list_tabs(static_cast<UiTabList *>(data)); break;
             case DataKind::Presets: loaded = ui_list_presets(static_cast<UiPresetList *>(data)); break;
-            case DataKind::File: break;
+            default: break;
             }
         }
         if (!loaded) {
@@ -199,7 +210,13 @@ void data_worker(void *)
     }
 }
 
-void action_panic(lv_event_t *) { ui_synth_panic(); }
+void release_notes() { NoteInput::get().locked([](NotePlayer &player) { player.releaseAll(); }); }
+
+void action_panic(lv_event_t *)
+{
+    release_notes();
+    ui_synth_panic();
+}
 void action_next_preset(lv_event_t *) { ui_synth_step_preset(1); }
 void action_previous_preset(lv_event_t *) { ui_synth_step_preset(-1); }
 
@@ -216,14 +233,33 @@ void hide_search_keys()
     lv_obj_remove_state(ui.search, LV_STATE_FOCUSED);
 }
 
+// The page, or what is open in its place.
+void show_window_content()
+{
+    const UiStripRedraw strips(ui.window);
+    const bool page = !s_presets_open && !s_play_open;
+    lv_obj_set_flag(lv_win_get_header(ui.window), LV_OBJ_FLAG_HIDDEN, !s_presets_open);
+    lv_obj_set_flag(ui.presets, LV_OBJ_FLAG_HIDDEN, !s_presets_open);
+    s_play_page.setHidden(s_presets_open || !s_play_open);
+    s_page_view.setHidden(!page);
+    if (s_page_loading != nullptr) lv_obj_set_flag(s_page_loading, LV_OBJ_FLAG_HIDDEN, !page);
+    lv_obj_set_state(ui.play, LV_STATE_CHECKED, s_play_open && !s_presets_open);
+}
+
+// Closes the preset list.
 void action_back_to_main(lv_event_t *)
 {
     hide_search_keys();
-    const UiStripRedraw strips(ui.window);
-    lv_obj_add_flag(lv_win_get_header(ui.window), LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui.presets, LV_OBJ_FLAG_HIDDEN);
-    s_page_view.setHidden(false);
-    if (s_page_loading != nullptr) lv_obj_remove_flag(s_page_loading, LV_OBJ_FLAG_HIDDEN);
+    s_presets_open = false;
+    show_window_content();
+}
+
+void action_toggle_play(lv_event_t *)
+{
+    hide_search_keys();
+    s_play_open = s_presets_open || !s_play_open;
+    s_presets_open = false;
+    show_window_content();
 }
 
 // (Re)builds the controls of s_page_id in the content window from the active preset.
@@ -236,7 +272,7 @@ void show_page()
         if (s_page_loading != nullptr) lv_obj_delete(s_page_loading);
         s_page_loading = nullptr;
         s_page_view.show(lv_win_get_content(ui.window), *s_cached_pages[index], s_page_id);
-        s_page_view.setHidden(!lv_obj_has_flag(ui.presets, LV_OBJ_FLAG_HIDDEN));
+        s_page_view.setHidden(s_presets_open || s_play_open);
         return;
     }
     // Old controls must not send parameters to a newly selected preset while loading.
@@ -244,8 +280,7 @@ void show_page()
     if (s_page_loading == nullptr)
         s_page_loading = lv_label_create(lv_win_get_content(ui.window));
     lv_label_set_text(s_page_loading, request_data(DataKind::Page) ? "Loading page..." : "Could not load the page");
-    if (!lv_obj_has_flag(ui.presets, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(s_page_loading, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_remove_flag(s_page_loading, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_flag(s_page_loading, LV_OBJ_FLAG_HIDDEN, s_presets_open || s_play_open);
 }
 
 // Navigation button of a page layout. Its target page may have been deleted since.
@@ -261,6 +296,7 @@ void action_select_page(lv_event_t *e)
     const auto index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(e));
     if (s_tab_list == nullptr || index >= s_tab_list->count) return;
     snprintf(s_page_id, sizeof(s_page_id), "%s", s_tab_list->ids[index]);
+    s_play_open = false;
     action_back_to_main(nullptr); // the preset list would cover the page
     show_page();
     // Async: this handler runs on a button inside the box being closed.
@@ -504,6 +540,8 @@ void ask_preset(const char *text, const char *caption, lv_event_cb_t action)
 void open_name_page(bool rename, const char *preset)
 {
     s_naming_rename = rename;
+    s_naming_pad = -1;
+    lv_label_set_text(ui.name_heading, "Preset name");
     snprintf(s_naming_preset, sizeof(s_naming_preset), "%s", preset);
     char name[64];
     if (rename) snprintf(name, sizeof(name), "%s", preset);
@@ -520,8 +558,25 @@ void open_name_page(bool rename, const char *preset)
     ui_screen_load(ui.name_page);
 }
 
+void open_pad_name(int pad, const char *name)
+{
+    s_naming_pad = pad;
+    lv_label_set_text(ui.name_heading, "Pad name");
+    lv_label_set_text_fmt(ui.name_title, "Name of pad %d (empty = its note):", pad + 1);
+    lv_label_set_text(ui.name_message, "");
+    lv_textarea_set_max_length(ui.name_field, sizeof(PadName) - 1);
+    lv_textarea_set_text(ui.name_field, name);
+    lv_keyboard_set_mode(ui.name_keys, LV_KEYBOARD_MODE_TEXT_LOWER);
+    ui_screen_load(ui.name_page);
+}
+
 void action_apply_name(lv_event_t *)
 {
+    if (s_naming_pad >= 0) {
+        s_play_page.setPadName(s_naming_pad, lv_textarea_get_text(ui.name_field));
+        ui_screen_load(ui.main);
+        return;
+    }
     if (s_file_busy) return;
     char name[sizeof(s_file_request.new_name)];
     const char *text = lv_textarea_get_text(ui.name_field);
@@ -658,7 +713,7 @@ void apply_data_results()
                     s_page_loading = nullptr;
                     const UiStripRedraw strips(ui.window);
                     s_page_view.show(lv_win_get_content(ui.window), *controls, s_page_id);
-                    s_page_view.setHidden(!lv_obj_has_flag(ui.presets, LV_OBJ_FLAG_HIDDEN));
+                    s_page_view.setHidden(s_presets_open || s_play_open);
                 } else if (pageIndex >= 0) {
                     s_page_view.prepare(lv_win_get_content(ui.window), *controls, request.pageId);
                 }
@@ -695,7 +750,7 @@ void apply_data_results()
                 lv_table_set_cell_value(ui.presets, 0, 0, "Could not load the presets");
             }
             break;
-        case DataKind::File: break;
+        default: break;
         }
         heap_caps_free(result.data);
     }
@@ -783,6 +838,7 @@ void update_runtime_labels()
             s_page_id[0] = '\0';
         }
         s_shown_layout_sequence = layout_sequence;
+        release_notes();
         s_knob_overlay.clear();
         clear_page_cache();
         s_knob_preset_sequence = synth.preset_change_sequence;
@@ -1243,6 +1299,7 @@ void timer_callback(lv_timer_t *)
     settings_tick();
     wifi_tick();
     midi_tick();
+    NoteSurfaceView::tick();
     ui_popup_tick();
 }
 
@@ -1279,6 +1336,21 @@ void draw_scream(lv_obj_t *button)
         lv_obj_set_style_bg_color(part, lv_color_hex(oval.color), 0);
         lv_obj_set_style_bg_opa(part, LV_OPA_COVER, 0);
     }
+}
+
+// The icon of the play page: a piece of a keyboard.
+void draw_piano(lv_obj_t *button)
+{
+    const auto part = [button](int32_t x, int32_t y, int32_t w, int32_t h, lv_color_t color) {
+        lv_obj_t *obj = ui_box(button);
+        lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE); // the tap belongs to the button
+        lv_obj_set_size(obj, w, h);
+        lv_obj_align(obj, LV_ALIGN_CENTER, x, y);
+        lv_obj_set_style_bg_color(obj, color, 0);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    };
+    for (const int x : {-13, 0, 13}) part(x, 0, 12, 34, UI_C_TEXT);
+    for (const int x : {-6, 7}) part(x, -7, 8, 20, lv_color_hex(0x15181c));
 }
 
 // Sidebar button: an icon, half the sidebar wide.
@@ -1377,7 +1449,7 @@ void build_main_screen()
     lv_obj_set_ext_click_area(brand, 8);
     lv_obj_add_event_cb(brand, action_open_info, LV_EVENT_CLICKED, nullptr);
 
-    // Sidebar at the right edge: previous/next preset, pages/save, settings; Panic at the bottom.
+    // Sidebar at the right edge: previous/next preset, pages/save, play page/settings; Panic at the bottom.
     lv_obj_t *sidebar = ui_flex(ui.main, LV_FLEX_FLOW_ROW_WRAP, 4, LV_FLEX_ALIGN_START);
     lv_obj_set_pos(sidebar, ui.width - kSidebarWidth, kHeaderHeight);
     lv_obj_set_size(sidebar, kSidebarWidth, middle_height);
@@ -1386,7 +1458,9 @@ void build_main_screen()
     side_button(sidebar, LV_SYMBOL_NEXT, action_next_preset);
     side_button(sidebar, LV_SYMBOL_LIST, action_open_pages);
     ui.save = side_button(sidebar, LV_SYMBOL_SAVE, action_save_parameters);
-    lv_obj_set_width(side_button(sidebar, LV_SYMBOL_SETTINGS, action_open_settings), LV_PCT(100));
+    ui.play = side_button(sidebar, "", action_toggle_play);
+    draw_piano(ui.play);
+    side_button(sidebar, LV_SYMBOL_SETTINGS, action_open_settings);
     lv_obj_t *panic = side_button(sidebar, "", action_panic);
     lv_obj_set_width(panic, LV_PCT(100));
     lv_obj_add_flag(panic, LV_OBJ_FLAG_IGNORE_LAYOUT);
@@ -1441,6 +1515,19 @@ void build_main_screen()
         lv_indev_t *finger = lv_indev_active();
         if (finger != nullptr && lv_indev_get_scroll_obj(finger) == ui.presets) hide_search_keys();
     }, LV_EVENT_SCROLL_BEGIN, nullptr);
+    PlayPage::Settings settings;
+    PlayPage::Settings stored;
+    if (ui_play_settings_load(&stored, sizeof(stored))) settings = stored;
+    s_play_page.onRename = open_pad_name;
+    s_play_page.onStore = [](const PlayPage::Settings &changed) {
+        auto *copy = static_cast<PlayPage::Settings *>(heap_caps_malloc(sizeof(changed), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (copy == nullptr) return;
+        *copy = changed;
+        heap_caps_free(s_play_to_store.exchange(copy));
+        request_data(DataKind::PlaySettings);
+    };
+    s_play_page.build(content, content_width(), middle_height, settings);
+
     // Below the table, which gets shorter: every match stays in reach, and so does Panic.
     ui.search_keys = lv_keyboard_create(ui.window);
     lv_obj_set_align(ui.search_keys, LV_ALIGN_DEFAULT);
@@ -1528,6 +1615,7 @@ void build_name_screen()
     const int32_t keyboard_height = ui.height * 46 / 100;
     lv_obj_t *body = settings_screen(ui.name_page, "Preset name", [](lv_event_t *) { ui_screen_load(ui.main); },
                                      ui.height - kTitleBarHeight - keyboard_height);
+    ui.name_heading = lv_obj_get_child(lv_obj_get_child(ui.name_page, 0), 1);
     ui.name_title = ui_line(body, &lv_font_montserrat_18, LV_PCT(100));
     lv_label_set_long_mode(ui.name_title, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_t *row = ui_flex(body, LV_FLEX_FLOW_ROW, 8);
@@ -1703,6 +1791,13 @@ void init()
     s_timer = lv_timer_create(timer_callback, 33, nullptr);
 }
 
+int touch_points(const TouchPoint *points, int count)
+{
+    return NoteInput::get().locked([&](NotePlayer &player) { return player.touch(points, count); });
+}
+
+bool notes_playable() { return NoteInput::get().playable.load(std::memory_order_relaxed); }
+
 void show_preset_list()
 {
     const UiStripRedraw strips(ui.window);
@@ -1715,10 +1810,8 @@ void show_preset_list()
         lv_table_set_column_width(table, 0, content_width());
         lv_table_set_cell_value(table, 0, 0, requested ? "Loading presets..." : "Could not load the presets");
     }
-    lv_obj_clear_flag(lv_win_get_header(ui.window), LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(table, LV_OBJ_FLAG_HIDDEN);
-    s_page_view.setHidden(true);
-    if (s_page_loading != nullptr) lv_obj_add_flag(s_page_loading, LV_OBJ_FLAG_HIDDEN);
+    s_presets_open = true;
+    show_window_content();
     lv_obj_remove_state(ui.search, LV_STATE_FOCUSED); // LVGL focuses the first field on its own
     s_reveal_preset[0] = '\0';
     s_reveal_loaded = true;

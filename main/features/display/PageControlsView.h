@@ -11,6 +11,7 @@
 #include "touch_ui.hpp"
 #include "touch_ui_widgets.hpp"
 #include "WidgetViewCard.h"
+#include "NoteSurfaceView.h"
 #include "features/synth/KnobActivity.h"
 
 // The controls of one preset page as touch-editable cards inside the main window.
@@ -341,6 +342,14 @@ class PageControlsView
                 lv_obj_set_style_bg_opa(box, item.background ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
                 lv_obj_set_style_border_color(box, text_color ? lv_color_hex(item.text_color) : UI_C_LINE, 0);
                 lv_obj_set_style_border_width(box, item.border, 0);
+            }
+            else if (item.kind == UI_LAYOUT_NOTES)
+            {
+                lv_obj_t *notes = ui_box(panel_);
+                lv_obj_set_pos(notes, item.x, item.y);
+                lv_obj_set_size(notes, item.w, item.h);
+                const UiLayoutNotes &source = controls.notes[item.control];
+                NoteSurfaceView::create(notes, source.surface, {item.color, item.text_color, font}, source.names);
             }
             else if (item.kind == UI_LAYOUT_LABEL)
             {

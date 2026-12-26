@@ -223,6 +223,12 @@ inline esp_err_t begin() {
     config.stack_size = 8192; // measured uploads/reloads leave >4 KiB free; default (4096) is too tight for the file-explorer handlers'
                                 // path-building locals plus the upload handler's streaming buffer
     config.open_fn = &socket_open_callback;
+    // A browser that vanishes without closing its connection is noticed after about 11 s; the
+    // notes it still held end then (HeldNotes in synth_web_api.hpp).
+    config.keep_alive_enable = true;
+    config.keep_alive_idle = 5;
+    config.keep_alive_interval = 2;
+    config.keep_alive_count = 3;
 
     const esp_err_t start_err = httpd_start(&server, &config);
     if (start_err != ESP_OK) {

@@ -5,12 +5,13 @@ import { AudioEngine } from "./audio-engine.js?v=20261226-nodes-1";
 import { getPresetName, getMaxBank } from "./sf2-engine.js";
 import { createDefaultBank, decodeBank, encodeBank, sampleBank } from "./wavetable-core.js?v=20260926-knob-2";
 import { openWavetableEditor, drawWavetablePreview } from "./wavetable-editor.js?v=20260926-knob-2";
-import { openLcdLayoutEditor } from "./lcd-layout-editor.js?v=20261225-lcd-10";
+import { openLcdLayoutEditor } from "./lcd-layout-editor.js?v=20261226-keys-1";
+import { createKeyboardBar } from "./keyboard-bar.js?v=20261226-keys-1";
 import { openSamplerEditor } from "./sampler-editor.js?v=20261021-sampler-3";
 import { createMcpHost } from "./mcp-tools.js?v=20261117-mcp-3";
 import { createModulatorNodes } from "./modulator-nodes.js?v=20261226-nodes-1";
 import { initUpdate, isUpdating, refreshUpdateSettings } from "./update.js?v=20261226-update-1";
-import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-nodes-1";
+import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-keys-1";
 import { defaultFm8Keys, handleFm8Midi, isFm8BindingKey, openFm8Dialog, renderFm8Summary } from "./fm8.js?v=20261015-fm8-21";
 
 // Header, status-bar and menu icons: index.html marks them with data-ui-icon, swapped for the SVG tiles here.
@@ -3718,12 +3719,16 @@ function restoreLcdLayouts(layouts, pageIdMap) {
       w: Number(entry.w) || 0,
       h: Number(entry.h) || 0,
       items: entry.items
-        .filter((item) => ["knob", "button", "updown", "vu", "grid", "steps", "env", "label", "nav", "box"].includes(item?.t))
+        .filter((item) => ["knob", "button", "updown", "vu", "grid", "steps", "env", "label", "nav", "box", "keys", "pads"].includes(item?.t))
         .map((item) => {
           if (item.t === "box") return { ...item };
           const restored = { ...item, font: Number(item.font) || 16 };
           if (["knob", "button", "updown", "steps"].includes(item.t)) restored.valueFont = Number(item.valueFont) || 24;
-          else if (["label", "nav"].includes(item.t)) restored.text = String(item.text ?? "");
+          else if (item.t === "pads") { // counts and choices the editor draws with
+            const whole = (value, min, max, fallback) => (Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback);
+            Object.assign(restored, { rows: whole(item.rows, 1, 8, 4), cols: whole(item.cols, 1, 8, 4) });
+            if (item.mode === "scale") restored.scale = whole(item.scale, 0, 12, 1);
+          } else if (["label", "nav"].includes(item.t)) restored.text = String(item.text ?? "");
           if (item.t === "nav") restored.target = pageId(item.target) || String(item.target ?? "");
           return restored;
         }),
@@ -25123,7 +25128,7 @@ function serializePreset() {
       ...pages[name].lcdLayout,
       // Controls of widgets deleted since the layout was drawn are dropped.
       items: pages[name].lcdLayout.items.filter((item) =>
-        ["label", "nav", "box"].includes(item.t) || pages[name].canvasContentEl.contains(document.getElementById(item.id))),
+        ["label", "nav", "box", "keys", "pads"].includes(item.t) || pages[name].canvasContentEl.contains(document.getElementById(item.id))),
     })),
   };
 }
@@ -25511,7 +25516,18 @@ function wsSend(obj) {
   }
 }
 
+const keyboardMenuItem = document.getElementById("menuShowKeyboard");
+keyboardMenuItem.closest(".dropdown-check").addEventListener("click", (e) => e.stopPropagation());
+const keyboardBar = createKeyboardBar({
+  bar: document.getElementById("keyboardBar"),
+  button: document.getElementById("keyboardBtn"),
+  menuItem: keyboardMenuItem,
+  send: (message) => wsSend({ type: "midiTest", ...message }),
+  blocked: () => Boolean(document.querySelector(".modal-overlay:not(.hidden), .lcd-layout-overlay")),
+});
+
 document.getElementById("panicBtn").addEventListener("click", () => {
+  keyboardBar.releaseAll();
   wsSend({ type: "panic" });
   showToast("Panic: MIDI reset and preset reload requested");
 });
@@ -26399,6 +26415,7 @@ function connectWs() {
       return;
     }
     if (data.type === "presetChanged") {
+      keyboardBar.releaseAll();
       const incomingName = data.name || "";
       if (pendingPresetName !== null && incomingName !== pendingPresetName) return;
       pendingPresetName = null;

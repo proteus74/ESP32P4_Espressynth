@@ -4,6 +4,16 @@ Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokument
 
 ## [Unreleased]
 
+- Spielen am Touch-Display: Der neue Klavier-Knopf in der Seitenleiste öffnet eine Spielseite, die bei jedem Preset gleich funktioniert. Noch einmal tippen führt zurück.
+  - „Keys“: 1–3 Oktaven, Oktavwahl, Streifen für Pitch Bend und Modulation. Mit dem Finger über die Tasten wischen spielt ein Glissando.
+  - „Pads“: 4×4 als Drums (ab MIDI-Note 36) oder in einer Tonleiter. „Edit“ ändert Note und Name jedes Drum-Pads.
+  - Bis zu fünf Finger gleichzeitig. „Hold“ hält Töne, bis man sie noch einmal antippt, das Preset wechselt oder Panic drückt.
+  - Anschlagstärke nach Position (unten laut) oder fest 100, MIDI-Kanal wählbar. Die Einstellungen liegen auf dem Gerät, nicht im Preset.
+- Layout-Editor: neue Elemente „Keyboard“ und „Pads“, bis zu vier je Seite, mit eigenem Kanal, eigenen Noten und Farben.
+- Klaviatur im Web-Editor: Leiste am unteren Rand über das Klavier-Icon oder View > „Show Keyboard“. Spielbar mit Maus oder PC-Tastatur (A–K weiß, W–U schwarz, Y/X Oktave), mit Hold, Pitch Bend und Modulation.
+- Bricht die Verbindung zu einem Browser ab, beendet das Gerät dessen gehaltene Töne und setzt sein Pitch Bend zurück. Fällt das Netz weg, dauert das rund 11 Sekunden.
+- Touch-Abfrage: auf der Spielseite alle 10 ms (gemessen; bisher im Mittel 20, höchstens 45 ms), auch während das Display zeichnet. Beim Spielen mit laufendem Sequencer lief der Audioausgang im Test nie leer.
+- Spielseite, Pads und Touch-Abfrage sind nur auf dem JC1060P470C getestet, und dort mit simulierten Fingern. Auf den anderen Boards mit Touch-Display **nicht auf Hardware getestet**.
 - Presets am Touch-Display verwalten:
   - „Save as“ in der Preset-Liste speichert den Klang mit allen verstellten Reglern unter neuem Namen und lädt ihn. Das bisherige Preset behält seinen gespeicherten Stand. Nodes und Kabel, die nur im offenen Browser geändert und noch nicht gespeichert sind, fehlen in der Kopie.
   - „•••“ an jeder Zeile: Load, Rename, Duplicate und Delete (mit Rückfrage). Wird das geladene Preset gelöscht, lädt das nächste in der Liste.

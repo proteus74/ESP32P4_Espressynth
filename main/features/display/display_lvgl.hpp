@@ -459,31 +459,83 @@ void image_cache_buf_free(void* draw_buf) {
     heap_caps_free(draw_buf);
 }
 
+// The panel is read by its own task, not by LVGL: a note must not wait for a redraw. That task
+// turns fingers into notes (Feature::TouchUI::touch_points()) and leaves the one finger that
+// operates everything else here for LVGL.
+portMUX_TYPE s_touch_lock = portMUX_INITIALIZER_UNLOCKED;
+struct TouchPointer {
+    int16_t x, y;
+    bool down;
+    bool unseen; // LVGL has not read this touch yet: a short tap must not get lost
+};
+TouchPointer s_touch_pointer = {};
+
+// Fingers of the console command "lvgl", in place of the panel's while they last.
+struct TestFingers {
+    Feature::TouchUI::TouchPoint points[Feature::TouchUI::kMaxTouchPoints];
+    int count;
+    int64_t until_us;
+};
+TestFingers s_test_fingers = {};
+
 void touch_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
     (void)indev;
-    data->state = LV_INDEV_STATE_RELEASED;
-    if (s_touch_handle == nullptr) {
-        return;
-    }
-    s_touch_down.store(false, std::memory_order_relaxed);
+    portENTER_CRITICAL(&s_touch_lock);
+    data->point.x = s_touch_pointer.x;
+    data->point.y = s_touch_pointer.y;
+    data->state = s_touch_pointer.down || s_touch_pointer.unseen ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    s_touch_pointer.unseen = false;
+    portEXIT_CRITICAL(&s_touch_lock);
+}
 
-    uint16_t x = 0;
-    uint16_t y = 0;
-    uint8_t point_count = 0;
-    if (esp_lcd_touch_read_data(s_touch_handle) == ESP_OK &&
-        esp_lcd_touch_get_coordinates(s_touch_handle, &x, &y, nullptr,
-                                      &point_count, 1) && point_count > 0) {
-        data->point.x = x;
-        data->point.y = y;
-        data->state = LV_INDEV_STATE_PRESSED;
-        s_touch_down.store(true, std::memory_order_relaxed);
-        static int last_logged_x = -1;
-        static int last_logged_y = -1;
-        if (last_logged_x != x || last_logged_y != y) {
-            // ESP_LOGI("FeatureLVGL", "Touch position: x=%u y=%u", x, y);
-            last_logged_x = x;
-            last_logged_y = y;
+// The fingers on the panel. The controller may have nothing new, or a transfer may fail: then
+// the previous ones stay, but not for longer than kStaleUs.
+int read_touch_panel(Feature::TouchUI::TouchPoint* points) {
+    using namespace Feature::TouchUI;
+    constexpr int64_t kStaleUs = 100000;
+    static TouchPoint last[kMaxTouchPoints];
+    static int last_count = 0;
+    static int64_t read_us = 0;
+    const int64_t now_us = esp_timer_get_time();
+    if (esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
+        uint16_t x[kMaxTouchPoints], y[kMaxTouchPoints];
+        uint8_t count = 0;
+        if (!esp_lcd_touch_get_coordinates(s_touch_handle, x, y, nullptr, &count, kMaxTouchPoints)) count = 0;
+        for (int i = 0; i < count; ++i) last[i] = {static_cast<int16_t>(x[i]), static_cast<int16_t>(y[i])};
+        last_count = count;
+        read_us = now_us;
+    } else if (now_us - read_us > kStaleUs) {
+        last_count = 0;
+    }
+    std::copy_n(last, last_count, points);
+    return last_count;
+}
+
+void touch_task(void*) {
+    using namespace Feature::TouchUI;
+    TickType_t woken = xTaskGetTickCount();
+    for (;;) {
+        TouchPoint points[kMaxTouchPoints];
+        int count = read_touch_panel(points);
+        s_touch_down.store(count > 0, std::memory_order_relaxed);
+        portENTER_CRITICAL(&s_touch_lock);
+        if (esp_timer_get_time() < s_test_fingers.until_us) {
+            count = s_test_fingers.count;
+            std::copy_n(s_test_fingers.points, count, points);
         }
+        portEXIT_CRITICAL(&s_touch_lock);
+
+        const int pointer = touch_points(points, count);
+        portENTER_CRITICAL(&s_touch_lock);
+        if (pointer >= 0) {
+            s_touch_pointer.unseen |= !s_touch_pointer.down;
+            s_touch_pointer.x = points[pointer].x;
+            s_touch_pointer.y = points[pointer].y;
+        }
+        s_touch_pointer.down = pointer >= 0;
+        portEXIT_CRITICAL(&s_touch_lock);
+        // Faster only where notes are played: every scan is a transfer on the shared I2C bus.
+        xTaskDelayUntil(&woken, pdMS_TO_TICKS(notes_playable() ? 10 : 16));
     }
 }
 
@@ -1008,9 +1060,18 @@ void show_splash_screen(lv_display_t* display) {
 
 } // namespace
 
-/** @brief True while a finger rests on the touch screen (state of the last LVGL poll). */
+/** @brief True while a finger rests on the touch screen (last scan of the panel). */
 inline bool touch_pressed() {
     return s_touch_down.load(std::memory_order_relaxed);
+}
+
+/** @brief Fingers on the display as if they were real, for `ms` or until the next call. */
+inline void test_touch(const Feature::TouchUI::TouchPoint* points, int count, int ms) {
+    portENTER_CRITICAL(&s_touch_lock);
+    s_test_fingers.count = std::min(count, Feature::TouchUI::kMaxTouchPoints);
+    std::copy_n(points, s_test_fingers.count, s_test_fingers.points);
+    s_test_fingers.until_us = esp_timer_get_time() + ms * 1000LL;
+    portEXIT_CRITICAL(&s_touch_lock);
 }
 
 /**
@@ -1485,7 +1546,7 @@ inline esp_err_t init() {
     lv_indev_set_read_cb(touch_indev, touch_read_cb);
     lv_indev_set_display(touch_indev, display);
     lv_timer_set_period(lv_indev_get_read_timer(touch_indev), 16);
-    ESP_LOGI(TAG, "Touch ready on I2C0 (RST GPIO%d, INT GPIO%d, 16 ms polling)",
+    ESP_LOGI(TAG, "Touch ready on I2C0 (RST GPIO%d, INT GPIO%d)",
              CurrentBoard::PIN_TOUCH_RST, CurrentBoard::PIN_TOUCH_INT);
 
 #endif // CONFIG_APP_ENABLE_MIPI_DSI || CONFIG_APP_DISPLAY_OUTPUT_RGB
@@ -1542,6 +1603,9 @@ inline esp_err_t init() {
 #endif
 
     Feature::TouchUI::init();
+    // Above LVGL's task (4), which it must interrupt, and next to the other input tasks.
+    if (xTaskCreatePinnedToCore(touch_task, "touch", 4096, nullptr, 6, nullptr, App::MAIN_CORE) != pdPASS)
+        ESP_LOGE(TAG, "Touch task creation failed");
 #if APP_BOOT_SPLASH
     show_splash_screen(display); // no-op (logged) when splash.jpg is missing or undecodable
 #endif

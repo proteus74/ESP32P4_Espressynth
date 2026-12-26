@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "features/synth/KnobActivity.h"
 #include "features/synth/WidgetView.h"
+#include "NotePlayer.h"
 
 #define UI_PRESET_CAPACITY 256
 
@@ -76,7 +77,7 @@ typedef struct UiPageControl {
 #define UI_LAYOUT_ITEM_CAPACITY 96
 #define UI_LAYOUT_COLOR_DEFAULT UINT32_MAX
 
-typedef enum UiLayoutKind { UI_LAYOUT_CONTROL, UI_LAYOUT_LABEL, UI_LAYOUT_NAV, UI_LAYOUT_BOX } UiLayoutKind;
+typedef enum UiLayoutKind { UI_LAYOUT_CONTROL, UI_LAYOUT_LABEL, UI_LAYOUT_NAV, UI_LAYOUT_BOX, UI_LAYOUT_NOTES } UiLayoutKind;
 
 typedef enum UiNamePosition { UI_NAME_BOTTOM, UI_NAME_TOP, UI_NAME_NONE } UiNamePosition;
 
@@ -84,7 +85,7 @@ typedef enum UiNamePosition { UI_NAME_BOTTOM, UI_NAME_TOP, UI_NAME_NONE } UiName
 // of the page area.
 typedef struct UiLayoutItem {
     uint8_t kind;        // UiLayoutKind
-    uint8_t control;     // Control: index into UiPageControls::controls
+    uint8_t control;     // Control: index into UiPageControls::controls; Notes: into notes
     uint8_t font;        // Montserrat size of the name / text
     uint8_t value_font;  // Control: size of the values
     uint8_t align;       // Label: 0 left, 1 centre, 2 right
@@ -102,12 +103,22 @@ typedef struct UiLayoutItem {
     char target[32];     // Nav: page id
 } UiLayoutItem;
 
+#define UI_LAYOUT_NOTES_CAPACITY 4
+
+// A keyboard or pads.
+typedef struct UiLayoutNotes {
+    NoteSurface surface;
+    PadName names[NoteSurface::kMaxPads]; // empty: the note
+} UiLayoutNotes;
+
 typedef struct UiPageControls {
     uint16_t count;
     UiPageControl controls[UI_PAGE_CONTROL_CAPACITY + UI_PAGE_VIEW_CAPACITY]; // sequencers and envelopes come last
     bool has_layout; // false: cards in rows, true: only `items`
     uint16_t item_count;
     UiLayoutItem items[UI_LAYOUT_ITEM_CAPACITY];
+    uint8_t notes_count;
+    UiLayoutNotes notes[UI_LAYOUT_NOTES_CAPACITY];
 } UiPageControls;
 
 #define UI_FONT_CAPACITY 12
@@ -158,6 +169,11 @@ void ui_preset_action(UiPresetRequest *request);
 void ui_preset_free_name(const char *name, char *out, size_t out_size); // next free name for a copy
 uint32_t ui_preset_names_sequence(void); // counts up when presets are added, renamed or deleted
 void ui_synth_panic(void);
+void ui_send_midi(uint8_t status, uint8_t data1, uint8_t data2); // as from a connected keyboard; never blocks
+// Settings of the play page, for the whole device. Storing takes over `data` (heap_caps allocation).
+bool ui_play_settings_load(void *data, size_t size);
+void ui_play_settings_store(char *data, size_t size);
+uint16_t ui_scale_mask(uint8_t scale); // bit n = n semitones above the root, as in the Quantizer
 int ui_update_progress(void); // firmware update from the browser: -1 = none, 0..100 %, above = restarting
 void ui_synth_step_preset(int direction);
 
@@ -226,4 +242,11 @@ namespace Feature::TouchUI {
 void init();
 void start();
 void show_preset_list();
+
+// The touch task hands over all fingers here. They play what is on the display; returned is the
+// index of the one that operates the other controls, -1 = none.
+using TouchPoint = NotePlayer::Point;
+constexpr int kMaxTouchPoints = NotePlayer::kMaxFingers;
+int touch_points(const TouchPoint *points, int count);
+bool notes_playable(); // a keyboard or pads are on the display
 }

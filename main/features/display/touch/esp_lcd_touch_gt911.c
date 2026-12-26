@@ -152,9 +152,9 @@ static esp_err_t esp_lcd_touch_gt911_read_data(esp_lcd_touch_handle_t tp)
 
     ESP_RETURN_ON_ERROR(touch_gt911_i2c_read(tp, ESP_LCD_TOUCH_GT911_STATUS_REG, &status, 1), TAG, "I2C read error!");
 
-    /* Bit 7 = "coordinates ready"; nothing to do until the controller sets it */
+    /* Bit 7 = "coordinates ready"; until the controller sets it the last points still count */
     if ((status & 0x80) == 0) {
-        return ESP_OK;
+        return ESP_ERR_NOT_FINISHED;
     }
 
     uint8_t touch_cnt = status & 0x0F;
