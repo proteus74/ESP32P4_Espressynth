@@ -1,0 +1,26 @@
+<h2>What it's for</h2>
+<p>A new random voltage on every step, together with a random gate. As a loop it becomes a melody
+that repeats and, if you like, slowly changes. Send Out through a Quantizer to keep it in key.</p>
+<h2>Inputs</h2>
+<ul>
+<li><span class="port-label">Trigger</span> — starts the next step. Without a cable the node runs at its own Rate.</li>
+<li><span class="port-label">Reset</span> — back to the first step.</li>
+<li><span class="port-label">Rate</span> — steps per second, 0.01 to 50 Hz.</li>
+<li><span class="port-label">Smooth</span> — 0 % = hard steps, 100 % = gliding for the whole step.</li>
+<li><span class="port-label">Change</span> — how likely a step of the loop gets a new value when it comes up. 0 % keeps the loop, 100 % never repeats.</li>
+<li><span class="port-label">Probability</span> — how many steps open the gate.</li>
+</ul>
+<h2>Controls</h2>
+<ul>
+<li><span class="port-label">Loop</span> — 2 to 16 steps, or off. The bars show the loop: blue steps open the gate, grey ones do not.</li>
+<li><span class="port-label">Seed</span> — the number a loop is made from. The same seed always gives the same loop, so a melody you like comes back with the preset. The dice picks a new one. Steps replaced by Change are not saved.</li>
+<li><span class="port-label">Min / Max</span> — the voltage range.</li>
+<li><span class="port-label">Gate Length</span> — how long the gate stays open, as a share of the step. With a trigger cable the distance between the last two triggers counts as one step.</li>
+<li><span class="port-label">Global</span> — on: one movement for all voices. Off: every voice has its own.</li>
+</ul>
+<h2>Outputs</h2>
+<ul>
+<li><span class="port-label">Out</span> — the random voltage.</li>
+<li><span class="port-label">Gate</span> — 10 V while the gate is open.</li>
+</ul>
+<p>The picture is calculated in the browser. It shows the kind of movement, not the exact value on the device.</p>

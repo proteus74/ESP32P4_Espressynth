@@ -106,10 +106,10 @@ The [web editor guide](documentation/WebEditor.md) covers menus, canvas controls
 | --- | --- |
 | MIDI | Midi-In, Midi-Filter |
 | Generators | Oscillator (with supersaw, FM and feedback), FM8 (DX7 voices, SysEx import, Dexed-style editor), Wave Player, Sampler (with editor), Hammond, SoundFont Player |
-| Modulators | ADSR, DX Envelope, LFO, Wavetable (with editor), DeTune, Clock, Step Arpeggiator, Drum Sequencer, Monoflop, Sample & Hold, Burst Generator |
+| Modulators | ADSR, DX Envelope, LFO, Random, Chaos, Wavetable (with editor), DeTune, Clock, Step Arpeggiator, Drum Sequencer, Monoflop, Sample & Hold, Slew, Burst Generator |
 | Filters | Filter, Curtis Filter, Comb Filter, ESP-EQ, Graphic EQ |
 | Control | Knob, Button, Up/Down Button, Switch, Multiplexer, Output Switch, Output Multiplexer, Const, Master Volume |
-| Math and logic | Adder, Multiplier, Divide, Frequency Divider, Counter, Abs, Value Mapper, Logic AND/OR/XOR/NOT |
+| Math and logic | Adder, Multiplier, Divide, Frequency Divider, Counter, Abs, Value Mapper, Quantizer, Logic AND/OR/XOR/NOT |
 | Effects | Reverb Light, Chorus, Delay, Bitcrusher, Wave Folder, Overdrive, Envelope Follower, Pan |
 | Mixing and output | Gain, Mixer, Linked Input/Output (1, 4 or 8 channels) |
 | External audio | Audio-Out, USB-Out, ES8311-Out, Speaker-Out (CrowPanel), External I2S-Out, External I2S-In, Mic-In |

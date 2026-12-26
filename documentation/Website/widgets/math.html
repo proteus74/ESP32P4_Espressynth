@@ -34,6 +34,7 @@
   <a href="#multiplier">✖️ Multiplier</a>
   <a href="#abs">|x| Abs</a>
   <a href="#value-mapper">🗺️ Value Mapper</a>
+  <a href="#quantizer">♪ Quantizer</a>
   <a href="#logic-and">& AND</a>
   <a href="#logic-or">≥1 OR</a>
   <a href="#logic-xor">=1 XOR</a>
@@ -118,6 +119,36 @@ exponential response, or clamp/shape any signal to exactly the range a target pa
 <p><span class="port-label">In</span> — the signal to remap.</p>
 <h2>Output</h2>
 <p><span class="port-label">Out</span> — the remapped signal (configure the input/output ranges and curve from the widget itself).</p>
+  </div>
+</article>
+<article class="widget-entry" id="quantizer">
+  <h3 class="widget-entry-title">♪ Quantizer <span class="type">(quantizer)</span></h3>
+  <div class="help-body">
+<h2>What it's for</h2>
+<p>Pulls any CV onto the nearest note of a scale, so random voltages, LFOs or knobs always play in
+key. Patch Out to an oscillator's Pitch.</p>
+<h2>Scale</h2>
+<p>Pick a root and a scale, or click the keys to switch single notes on and off: that turns the
+scale into "Custom". The orange mark is the root, the blue key is the note playing right now (with
+several voices, the one that moved last).</p>
+<h2>Inputs</h2>
+<ul>
+<li><span class="port-label">In</span> — the CV to quantize, 1 V per octave, 5 V = C4.</li>
+<li><span class="port-label">Trigger</span> — without a cable the output follows In all the time. With one, In is only read when the trigger rises above 5 V.</li>
+<li><span class="port-label">Root</span> — 0-10 V picks C to B and overrides the setting.</li>
+<li><span class="port-label">Scale</span> — 0-10 V picks the scale in list order and overrides the setting.</li>
+<li><span class="port-label">Transpose</span> — 5 V = no change, 0 V = 24 semitones down, 10 V = 24 up. Overrides Semitones.</li>
+</ul>
+<h2>Controls</h2>
+<ul>
+<li><span class="port-label">Range</span> — how many octaves a full 0-10 V input covers, centred on C4. 10 keeps a pitch cable unchanged; 2 is a good start for an LFO.</li>
+<li><span class="port-label">Semitones</span> — moves the result after quantizing. The scale moves along.</li>
+</ul>
+<h2>Outputs</h2>
+<ul>
+<li><span class="port-label">Out</span> — the pitch CV.</li>
+<li><span class="port-label">Trigger</span> — a 10 ms pulse on every new note, for example for an envelope.</li>
+</ul>
   </div>
 </article>
 <article class="widget-entry" id="logic-and">

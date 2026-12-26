@@ -156,6 +156,15 @@ struct WidgetParams
     // >=5V = trigger delay.
     float burstGeneratorMode = 0.0f, burstGeneratorCount = 5.0f;
     float burstGeneratorTime = 5.0f, burstGeneratorDecay = 5.0f;
+    // quantizer/random/chaos/slew - see the parsePreset() of each node header for the units.
+    float quantizerRoot = 0.0f, quantizerScale = 1.0f, quantizerMask = 2741.0f, quantizerSemitones = 0.0f;
+    float quantizerRange = 10.0f;
+    float randomRate = 6.0f, randomSmooth = 0.0f, randomChange = 0.0f, randomProbability = 10.0f;
+    float randomMin = 0.0f, randomMax = 10.0f, randomGateLength = 50.0f, randomLength = 0.0f, randomSeed = 1.0f;
+    float chaosModel = 0.0f, chaosRate = 5.0f, chaosAmount = 2.0f, chaosGain = 10.0f;
+    float slewRise = 2.0f, slewFall = 2.0f, slewExponential = 0.0f, slewLink = 1.0f;
+    // random/chaos "Global": one instance for all voices instead of one per voice (GraphBuilder::classifyVoiced).
+    bool sharedByVoices = false;
     // pan - single CV, centre (5V) = hard center.
     float panCv = 5.0f;
     // mixer/multiplier/adder/logic-and/logic-or

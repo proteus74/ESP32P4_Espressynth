@@ -441,6 +441,32 @@ inline int audioInIndex(NodeType type, const char *portName)
         if (is(portName, "count")) return 0;
         if (is(portName, "reset")) return 1;
         return -1;
+    case NodeType::Quantizer:
+        if (is(portName, "in")) return 0;
+        if (is(portName, "trigger")) return 1;
+        if (is(portName, "root")) return 2;
+        if (is(portName, "scale")) return 3;
+        if (is(portName, "transpose")) return 4;
+        return -1;
+    case NodeType::Random:
+        if (is(portName, "trigger")) return 0;
+        if (is(portName, "reset")) return 1;
+        if (is(portName, "rate")) return 2;
+        if (is(portName, "smooth")) return 3;
+        if (is(portName, "change")) return 4;
+        if (is(portName, "probability")) return 5;
+        return -1;
+    case NodeType::Chaos:
+        if (is(portName, "reset")) return 0;
+        if (is(portName, "rate")) return 1;
+        if (is(portName, "chaos")) return 2;
+        if (is(portName, "gain")) return 3;
+        return -1;
+    case NodeType::Slew:
+        if (is(portName, "in")) return 0;
+        if (is(portName, "rise")) return 1;
+        if (is(portName, "fall")) return 2;
+        return -1;
     case NodeType::Monoflop:
         if (is(portName, "in")) return 0;
         if (is(portName, "threshold")) return 1;
@@ -792,6 +818,22 @@ inline int audioOutIndex(NodeType type, const char *portName)
         return is(portName, "out") ? 0 : -1;
     case NodeType::Monoflop:
         return is(portName, "out") ? 0 : -1;
+    case NodeType::Quantizer:
+        if (is(portName, "out")) return 0;
+        if (is(portName, "trigger")) return 1;
+        return -1;
+    case NodeType::Random:
+        if (is(portName, "out")) return 0;
+        if (is(portName, "gate")) return 1;
+        return -1;
+    case NodeType::Chaos:
+        if (is(portName, "x")) return 0;
+        if (is(portName, "y")) return 1;
+        if (is(portName, "z")) return 2;
+        return -1;
+    case NodeType::Slew:
+        if (is(portName, "out")) return 0;
+        return -1;
     case NodeType::Chorus:
         if (is(portName, "left"))
             return 0;
@@ -960,6 +1002,14 @@ inline int audioInPortCount(NodeType type)
         return 2; // "count" + "reset", both audio-rate
     case NodeType::Monoflop:
         return 2; // "in" + "threshold", both audio-rate
+    case NodeType::Quantizer:
+        return 5; // "in" + "trigger" (audio-rate) + "root" + "scale" + "transpose"
+    case NodeType::Random:
+        return 6; // "trigger" + "reset" (audio-rate) + "rate" + "smooth" + "change" + "probability"
+    case NodeType::Chaos:
+        return 4; // "reset" + "rate" + "chaos" + "gain", all block-rate
+    case NodeType::Slew:
+        return 3; // "in" (audio-rate) + "rise" + "fall"
     case NodeType::Chorus:
         return 5; // "in" + "bypass" + "rate" + "depth" + "offset"
     case NodeType::Delay:
@@ -1158,6 +1208,13 @@ inline bool isControlOnlyInput(NodeType type, int portIdx)
         return portIdx == 1; // "select" - same reasoning as Multiplexer's own "select" (see nodes/OutputMultiplexerNode.h)
     case NodeType::Knob:
         return true; // "layer" is a discrete selector
+    case NodeType::Quantizer:
+    case NodeType::Random:
+        return portIdx >= 2;
+    case NodeType::Chaos:
+        return true;
+    case NodeType::Slew:
+        return portIdx >= 1;
     case NodeType::DrumSequencer:
         return portIdx == 2 || portIdx == 4; // "pattern" (discrete pick) + "switchAtEnd" (on/off, same reasoning as LFO's oneShot/global)
     case NodeType::StepArpeggiator:

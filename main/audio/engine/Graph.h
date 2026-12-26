@@ -2830,6 +2830,10 @@ inline void Graph::destroy()
         case NodeType::StepArpeggiator:
             nodes::steparp::destroy(inst);
             break;
+        case NodeType::Random:
+            heap_caps_free(inst.random);
+            inst.random = nullptr;
+            break;
         case NodeType::DrumSequencer:
             nodes::drumsequencer::destroy(inst);
             break;
@@ -2855,6 +2859,7 @@ inline void Graph::destroy()
         case NodeType::AudioInputLink:
         case NodeType::LinkedInput:
         case NodeType::LinkedOutput:
+        case NodeType::Chaos:
             if (inst.link != nullptr)
             {
                 for (float *&bus : inst.link->busOut)

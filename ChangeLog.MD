@@ -4,6 +4,13 @@ Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokument
 
 ## [Unreleased]
 
+- Vier neue Nodes:
+  - Quantizer (Math): zieht eine CV auf die Töne einer Tonleiter. 13 Skalen oder eigene Auswahl über zwölf Tasten, Grundton, Transponieren und Skala auch per CV, Triggerausgang bei jedem neuen Ton.
+  - Random (Modulator): Zufallsspannung und Zufallsgate, frei laufend oder getriggert, als Loop mit 2–16 Schritten, der sich langsam verändern kann. Der Seed liegt im Preset.
+  - Chaos (Modulator): Lorenz- oder Rössler-System mit drei Ausgängen.
+  - Slew (Modulator): begrenzt, wie schnell sich eine CV ändert, linear oder exponentiell.
+  - Random und Chaos laufen je Stimme eigenständig oder mit „Global“ für alle gemeinsam.
+- Neues Preset „Random Garden“: spielt mit den neuen Nodes von allein.
 - Update über den Browser: Settings > Update installiert eine `.update`-Datei oder sucht auf Klick bei jolabi.de. Firmware und Web-Dateien kommen in den unbenutzten von zwei Plätzen, danach startet das Gerät neu. Startet die neue Version nicht richtig, kehrt es von selbst zur alten zurück; „Back to …“ geht von Hand. Das Touch-Display zeigt den Fortschritt.
   - Neue Flash-Aufteilung (`partitions.csv`): einmal per Kabel nötig. `tools/migrate_partitions.py` stellt ein Gerät um, behält Presets, Samples und Einstellungen und sichert vorher den ganzen Flash. Der Datenbereich schrumpft von 7,4 auf 3,9 MB.
   - Web-Dateien liegen gepackt im Flash und werden gepackt gesendet; der Editor lädt schneller.

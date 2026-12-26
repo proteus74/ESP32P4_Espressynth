@@ -1,15 +1,16 @@
 import { COMB_FILTER_PORTS, COMB_FILTER_DEFAULTS, combFilterCv } from "./comb-filter-core.js?v=20260927-drum-pulse-1";
 import { OVERDRIVE_PORTS, OVERDRIVE_DEFAULTS, OVERDRIVE_MODE_NAMES, overdriveCv, overdriveModeIndex, overdriveDriveFactor, overdriveToneHz } from "./overdrive-core.js?v=20261003-od-3";
 import { createMidiFilterState, acceptsMidiFilter, midiFilterCriterion } from "./midi-filter-core.js?v=20260927-drum-pulse-1";
-import { AudioEngine } from "./audio-engine.js?v=20261225-link2-1";
+import { AudioEngine } from "./audio-engine.js?v=20261226-nodes-1";
 import { getPresetName, getMaxBank } from "./sf2-engine.js";
 import { createDefaultBank, decodeBank, encodeBank, sampleBank } from "./wavetable-core.js?v=20260926-knob-2";
 import { openWavetableEditor, drawWavetablePreview } from "./wavetable-editor.js?v=20260926-knob-2";
 import { openLcdLayoutEditor } from "./lcd-layout-editor.js?v=20261225-lcd-10";
 import { openSamplerEditor } from "./sampler-editor.js?v=20261021-sampler-3";
 import { createMcpHost } from "./mcp-tools.js?v=20261117-mcp-3";
+import { createModulatorNodes } from "./modulator-nodes.js?v=20261226-nodes-1";
 import { initUpdate, isUpdating, refreshUpdateSettings } from "./update.js?v=20261226-update-1";
-import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-edit-1";
+import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-nodes-1";
 import { defaultFm8Keys, handleFm8Midi, isFm8BindingKey, openFm8Dialog, renderFm8Summary } from "./fm8.js?v=20261015-fm8-21";
 
 // Header, status-bar and menu icons: index.html marks them with data-ui-icon, swapped for the SVG tiles here.
@@ -21,6 +22,14 @@ const GRID = 20;
 const LINK_BUS_COUNT = 8;
 const SOUNDFONT_DEFAULT_MAX_BANK = 128;
 const audioEngine = new AudioEngine();
+const modulatorNodes = createModulatorNodes({
+  engine: audioEngine,
+  sendLive: (id, params) => sendLiveParamUpdateThrottled(id, params),
+  save: () => savePresetNow(),
+  pushHistory: () => pushHistorySnapshot(),
+  isConnected: (id, port) => connections.some((c) => c.to.widgetId === id && c.to.portId === port),
+  refreshVoices: () => refreshVoiceGroups(),
+});
 window.audioEngine = audioEngine; // debug: inspect from DevTools console (module scope isn't global)
 
 // Browser-only setting (localStorage, never sent to the device): whether the
@@ -2516,6 +2525,56 @@ const WIDGET_TYPES = {
       { id: "out2", label: "Out2" },
     ],
   },
+  quantizer: {
+    label: "Quantizer",
+    pickerLabel: "Quantizer - Scales",
+    icon: "∿",
+    inputs: [
+      { id: "in", label: "In" },
+      { id: "trigger", label: "Trigger" },
+      { id: "root", label: "Root" },
+      { id: "scale", label: "Scale" },
+      { id: "transpose", label: "Transpose" },
+    ],
+    outputs: [{ id: "out", label: "Out" }, { id: "trigger", label: "Trigger" }],
+  },
+  random: {
+    label: "Random",
+    pickerLabel: "Random - Steps and Gates",
+    icon: "∿",
+    inputs: [
+      { id: "trigger", label: "Trigger" },
+      { id: "reset", label: "Reset" },
+      { id: "rate", label: "Rate" },
+      { id: "smooth", label: "Smooth" },
+      { id: "change", label: "Change" },
+      { id: "probability", label: "Probability" },
+    ],
+    outputs: [{ id: "out", label: "Out" }, { id: "gate", label: "Gate" }],
+  },
+  chaos: {
+    label: "Chaos",
+    pickerLabel: "Chaos - Lorenz / Rössler",
+    icon: "∿",
+    inputs: [
+      { id: "reset", label: "Reset" },
+      { id: "rate", label: "Rate" },
+      { id: "chaos", label: "Chaos" },
+      { id: "gain", label: "Gain" },
+    ],
+    outputs: [{ id: "x", label: "X" }, { id: "y", label: "Y" }, { id: "z", label: "Z" }],
+  },
+  slew: {
+    label: "Slew",
+    pickerLabel: "Slew Limiter",
+    icon: "∿",
+    inputs: [
+      { id: "in", label: "In" },
+      { id: "rise", label: "Rise" },
+      { id: "fall", label: "Fall" },
+    ],
+    outputs: [{ id: "out", label: "Out" }],
+  },
   "sample-hold": {
     label: "S&H",
     pickerLabel: "S&H - Sample and Hold",
@@ -2724,10 +2783,10 @@ const WIDGET_TYPES = {
 const WIDGET_CATEGORIES = [
   { label: "Midi", types: ["midi-in", "midi-filter"] },
   { label: "Generator", types: ["fm-oscillator", "fm8", "wave-player", "sampler", "hammond", "soundfont-player"] },
-  { label: "Modulator", types: ["adsr", "dx-envelope", "lfo", "wavetable", "detune", "clock", "step-arpeggiator", "drum-sequencer", "monoflop", "sample-hold", "burst-generator"] },
+  { label: "Modulator", types: ["adsr", "dx-envelope", "lfo", "random", "chaos", "wavetable", "detune", "clock", "step-arpeggiator", "drum-sequencer", "monoflop", "sample-hold", "slew", "burst-generator"] },
   { label: "Filter", types: ["filter", "curtis-filter", "comb-filter", "esp-eq", "graphic-eq"] },
   { label: "Control", types: ["knob", "button", "up-down-button", "switch", "multiplexer", "output-switch", "output-multiplexer", "const", "master-volume"] },
-  { label: "Math", types: ["adder", "divide", "frequency-divider", "counter", "multiplier", "abs", "value-mapper", "logic-and", "logic-or", "logic-xor", "logic-not"] },
+  { label: "Math", types: ["adder", "divide", "frequency-divider", "counter", "multiplier", "abs", "value-mapper", "quantizer", "logic-and", "logic-or", "logic-xor", "logic-not"] },
   { label: "Effects", types: ["reverb-light", "chorus", "delay", "bitcrusher", "wave-folder", "overdrive", "envelope-follower", "pan"] },
   { label: "Mixing/Output", types: ["gain", "mixer", "linked-input", "linked-output", "linked-input-2", "linked-output-2", "linked-input-4", "linked-output-4", "linked-input-8", "linked-output-8"] },
   { label: "External Audio", types: ["audio-out", "usb-out", "es8311-out", "wm8960-out", "ns4168-out", "mic-in", "wm8960-in"] },
@@ -2851,6 +2910,10 @@ const AUDIO_PORTS = {
   "burst-generator": { in: ["in", "mode", "count", "time", "decay"], out: ["out"] },
   pan: { in: ["in", "pan"], out: ["out1", "out2"] },
   "sample-hold": { in: ["in", "trigger", "threshold"], out: ["out"] },
+  quantizer: { in: ["in", "trigger", "root", "scale", "transpose"], out: ["out", "trigger"] },
+  random: { in: ["trigger", "reset", "rate", "smooth", "change", "probability"], out: ["out", "gate"] },
+  chaos: { in: ["reset", "rate", "chaos", "gain"], out: ["x", "y", "z"] },
+  slew: { in: ["in", "rise", "fall"], out: ["out"] },
   counter: { in: ["count", "reset"], out: ["out"] },
   monoflop: { in: ["in", "threshold"], out: ["out"] },
   
@@ -3162,7 +3225,7 @@ const FX_PAGE_TYPES = [
 
 
 
-const DUAL_PAGE_TYPES = ["midi-filter", "annotation", "knob", "button", "up-down-button", "switch", "multiplexer", "output-switch", "output-multiplexer", "debug", "voltmeter", "lfo", "wavetable", "vu-meter", "vu-meter-horizontal", "oscilloscope", "spectrum", "gain", "filter", "curtis-filter", "comb-filter", "mixer", "esp-eq", "graphic-eq", ...LINKED_INPUT_TYPES, ...LINKED_OUTPUT_TYPES, "counter", "monoflop", "sample-hold", "burst-generator", "cv-in", "cv-out", "digital-in", "digital-out", "rgb-led", "mic-in", "wm8960-in", "chorus", "delay", "reverb-light"];
+const DUAL_PAGE_TYPES = ["midi-filter", "annotation", "knob", "button", "up-down-button", "switch", "multiplexer", "output-switch", "output-multiplexer", "debug", "voltmeter", "lfo", "wavetable", "vu-meter", "vu-meter-horizontal", "oscilloscope", "spectrum", "gain", "filter", "curtis-filter", "comb-filter", "mixer", "esp-eq", "graphic-eq", ...LINKED_INPUT_TYPES, ...LINKED_OUTPUT_TYPES, "counter", "monoflop", "sample-hold", "quantizer", "random", "chaos", "slew", "burst-generator", "cv-in", "cv-out", "digital-in", "digital-out", "rgb-led", "mic-in", "wm8960-in", "chorus", "delay", "reverb-light"];
 
 
 
@@ -5381,6 +5444,8 @@ function createWidget(type, label, x, y, forcedId) {
     audioEngine.createNode(id, type, { ...state });
   }
 
+  if (modulatorNodes.isModulator(type)) modulatorNodes.create(id, type, el);
+
   if (type === "sample-hold") {
     const state = { threshold: CV_MAX_VOLTS / 2 };
     sampleHoldStates.set(id, state);
@@ -6637,6 +6702,7 @@ function createWidget(type, label, x, y, forcedId) {
         valueSpan.textContent = formatNumber(state.crush);
         row.appendChild(valueSpan);
       }
+      if (modulatorNodes.isModulator(type)) modulatorNodes.addPortControl(id, type, port, row);
       if (["sample-hold", "monoflop"].includes(type) && port.id === "threshold") {
         const state = sampleHoldStates.get(id) || monoflopStates.get(id);
         const slider = document.createElement("input");
@@ -7584,6 +7650,7 @@ function createWidget(type, label, x, y, forcedId) {
   if (type === "step-arpeggiator") updateStepArpVisual(id);
   if (type === "drum-sequencer") updateDrumSequencerVisual(id);
   if (["sample-hold", "monoflop"].includes(type)) updateSampleHoldVisual(id);
+  if (modulatorNodes.isModulator(type)) modulatorNodes.update(id);
   if (type === "wave-folder") updateWaveFolderVisual(id);
   if (type === "overdrive") updateOverdriveVisual(id);
   if (type === "envelope-follower") updateEnvelopeFollowerVisual(id);
@@ -7664,6 +7731,7 @@ function removeWidget(id, force = false) {
   envelopeFollowerStates.delete(id);
   panStates.delete(id);
   sampleHoldStates.delete(id);
+  modulatorNodes.remove(id);
   monoflopStates.delete(id);
   effectCvStates.delete(id);
   stepArpStopInternalClock(id);
@@ -12158,6 +12226,7 @@ function refreshAllDualModeWidgets() {
 
 
 function refreshControlGraph() {
+  modulatorNodes.syncPorts();
   refreshAllDualModeWidgets();
 
   const sources = [];
@@ -12301,7 +12370,7 @@ function traverseVoiceSet(midiInId) {
     // fm8 keeps its voices inside one engine node (audio-engine.js "fm8"), so nothing behind
     // it is voiced either - same as the SoundFont player.
     const isBoundary = LINK_WIDGET_TYPES.includes(type) || (outputs.length === 0 && type !== "midi-split") ||
-      type === "soundfont-player" || type === "fm8";
+      type === "soundfont-player" || type === "fm8" || modulatorNodes.isShared(widgetId);
     if (isBoundary) continue;
 
     visited.add(widgetId);
@@ -12341,6 +12410,20 @@ function refreshVoiceGroups() {
       .forEach((c) => audioEngine.setParam(c.to.widgetId, "voices", state.voices));
   });
 
+  // Random and Chaos run on their own: they get one instance per voice as soon as they lead into a
+  // per-voice path (GraphBuilder.h classifyVoiced).
+  for (let changed = true; changed;) {
+    changed = false;
+    modulatorNodes.perVoiceIds().forEach((id) => {
+      if (desiredVoiceCounts.has(id)) return;
+      const reached = traverseVoiceSet(id);
+      const voices = Math.max(0, ...[...reached].map((other) => desiredVoiceCounts.get(other) || 0));
+      if (voices < 2) return;
+      [id, ...reached].forEach((other) => desiredVoiceCounts.set(other, Math.max(desiredVoiceCounts.get(other) || 1, voices)));
+      changed = true;
+    });
+  }
+
   midiFilterStates.forEach((state, id) => {
     state.voices = desiredVoiceCounts.get(id) || 1;
     resizeVoiceSlots(id, state.voices);
@@ -12378,6 +12461,7 @@ function refreshVoiceGroups() {
       .filter((c) => c.from.widgetId === widgetId || c.to.widgetId === widgetId)
       .forEach(connectIfAudio);
   });
+  modulatorNodes.syncPorts();
 }
 
 const multiplierSettingsOverlay = document.getElementById("multiplierSettingsOverlay");
@@ -14563,6 +14647,7 @@ function tickAudioMonitors(frameTs) {
     return;
   }
   tickAudioMonitors.lastFrameTs = frameTs || performance.now();
+  modulatorNodes.tick();
   const now = performance.now();
   document.querySelectorAll('.widget-instance[data-widget-type="vu-meter"], .widget-instance[data-widget-type="vu-meter-horizontal"]').forEach((el) => {
     const state = audioMonitorStates.get(el.id);
@@ -14698,7 +14783,7 @@ setInterval(tickDebugVoltmeterAudioSources, 50);
 const AUDIO_SIGNAL_WIDGET_TYPES = new Set([
   "oscillator", "fm-oscillator", "hammond", "wave-player", "sampler", "soundfont-player", "gain", "filter", "comb-filter",
   "esp-eq", "graphic-eq",
-  "mixer", "bitcrusher", "wave-folder", "overdrive", "pan", "counter", "monoflop", "sample-hold", "burst-generator", "chorus", "delay", "reverb-light", "audio-output-link", "audio-input-link", "switch", "multiplexer", "output-switch", "output-multiplexer",
+  "mixer", "bitcrusher", "wave-folder", "overdrive", "pan", "counter", "monoflop", "sample-hold", "quantizer", "random", "chaos", "slew", "burst-generator", "chorus", "delay", "reverb-light", "audio-output-link", "audio-input-link", "switch", "multiplexer", "output-switch", "output-multiplexer",
   ...LINKED_INPUT_TYPES, ...LINKED_OUTPUT_TYPES,
 ]);
 
@@ -21727,6 +21812,7 @@ function deliverToWidget(widgetId, portId, value, voiceIndex) {
   const el = document.getElementById(widgetId);
   if (!el) return;
 
+  modulatorNodes.deliver(widgetId, portId, value, voiceIndex);
   if (el.dataset.widgetType === "counter" && ["count", "reset"].includes(portId)) {
     audioEngine.setParam(widgetId, portId, Number(value) || 0, voiceIndex);
   }
@@ -24918,6 +25004,10 @@ const WIDGET_ENGINES = {
       updateBurstGeneratorVisual(id);
     },
   },
+  ...Object.fromEntries(["quantizer", "random", "chaos", "slew"].map((type) => [type, {
+    getParams: (id) => modulatorNodes.getParams(id),
+    applyParams: (id, params) => modulatorNodes.applyParams(id, params),
+  }])),
   "sample-hold": {
     getParams: (id) => {
       const state = sampleHoldStates.get(id);

@@ -5,6 +5,7 @@ import { WavetableLfoCore, createDefaultBank, sampleBank } from "./wavetable-cor
 import { COMB_FILTER_PORTS, COMB_FILTER_DEFAULTS, combFilterCv, createCombFilterDsp } from "./comb-filter-core.js?v=20260926-comb-1";
 import { OVERDRIVE_PORTS, OVERDRIVE_DEFAULTS, overdriveCv, createOverdriveDsp } from "./overdrive-core.js?v=20261003-od-3";
 import { createReverbCore } from "./reverb-core.js?v=20260926-knob-2";
+import { MODULATOR_NODES } from "./modulator-cores.js?v=20261226-nodes-1";
 import { createFm8Engine } from "./fm8-core.js?v=20261021-level-1";
 
 // FM8 control ports in nodes/Fm8Node.h port order (ChannelMerger inputs of its processor).
@@ -2089,7 +2090,7 @@ export class AudioEngine {
   
   
   
-  _buildNode(ctx, type, params) {
+  _buildNode(ctx, type, params, voice = 0) {
     switch (type) {
       case "oscillator": {
         const waveType = params.waveType || "sine";
@@ -3798,6 +3799,41 @@ export class AudioEngine {
         };
         return entry;
       }
+      case "quantizer":
+      case "random":
+      case "chaos":
+      case "slew": {
+        const { ports, outputs, create } = MODULATOR_NODES[type];
+        const inputMerger = ctx.createChannelMerger(ports.length);
+        const processor = ctx.createScriptProcessor(SCRIPT_PROCESSOR_FRAMES, ports.length, outputs.length);
+        const splitter = ctx.createChannelSplitter(outputs.length);
+        inputMerger.connect(processor);
+        processor.connect(splitter);
+        const outputNodes = outputs.map((_, index) => {
+          const gain = ctx.createGain();
+          splitter.connect(gain, index);
+          return gain;
+        });
+        // Browsers only run a processor that reaches the destination; the picture on the node needs it always.
+        const silent = ctx.createGain();
+        silent.gain.value = 0;
+        processor.connect(silent).connect(ctx.destination);
+        const entry = {
+          type, inputMerger, processor, splitter, core: create(params, voice), extraNodes: [...outputNodes, silent], outputNodes,
+          connectionCounts: ports.map(() => 0),
+          held: ports.map(() => null), // a buffer of one value: a knob or MIDI cable, see "port:..." in _setParamOnEntry
+        };
+        const BLOCK = 128; // the firmware reads its block-rate inputs this often
+        processor.onaudioprocess = (event) => {
+          const inputs = ports.map((_, p) => (entry.connectionCounts[p] > 0 ? event.inputBuffer.getChannelData(p) : entry.held[p]));
+          const channels = outputs.map((_, o) => event.outputBuffer.getChannelData(o));
+          for (let at = 0; at < channels[0].length; at += BLOCK) {
+            const cut = (data) => data && data.subarray(at, at + BLOCK);
+            entry.core.render(inputs.map(cut), channels.map(cut), BLOCK, ctx.sampleRate);
+          }
+        };
+        return entry;
+      }
       case "sample-hold": {
         // ChannelMerger keeps In, Trigger and Threshold independent. A
         // ScriptProcessor has just one input, so connecting directly to it
@@ -4382,7 +4418,7 @@ export class AudioEngine {
     } else {
       const instances = [];
       for (let v = 0; v < voiceCount; v += 1) {
-        const instance = this._buildNode(ctx, type, params);
+        const instance = this._buildNode(ctx, type, params, v);
         if (instance) instance.voiceIndex = v;
         instances.push(instance);
       }
@@ -5784,6 +5820,22 @@ export class AudioEngine {
           if (entry.panConnectionCount === 0) applyRampValue(entry.panSource.offset, entry.panValue);
         }
         break;
+      case "quantizer":
+      case "random":
+      case "chaos":
+      case "slew": {
+        const { ports } = MODULATOR_NODES[entry.type];
+        if (paramName === "portWired") {
+          const index = ports.indexOf(value.port);
+          if (!value.wired) entry.held[index] = null;
+          else if (!entry.held[index]) entry.held[index] = new Float32Array(SCRIPT_PROCESSOR_FRAMES).fill(value.value);
+        } else if (paramName.startsWith("port:")) {
+          entry.held[ports.indexOf(paramName.slice(5))] = new Float32Array(SCRIPT_PROCESSOR_FRAMES).fill(value);
+        } else {
+          entry.core.set(paramName, value);
+        }
+        break;
+      }
       case "sample-hold":
         if (paramName === "threshold") {
           entry.threshold = clampRange(Number(value) || 0, 0, CV_MAX_VOLTS);
@@ -5997,6 +6049,17 @@ export class AudioEngine {
 
   
   
+  // The running Quantizer/Random/Chaos/Slew DSP of a node, one per voice.
+  getModulatorCores(id) {
+    const wrapper = this.nodes.get(id);
+    if (!wrapper) return [];
+    return (wrapper.voiced ? wrapper.instances : [wrapper]).map((entry) => entry?.core).filter(Boolean);
+  }
+
+  isRunning() {
+    return this.ctx?.state === "running";
+  }
+
   setVoiceParam(id, voiceIndex, paramName, value, glideSeconds = 0.01) {
     const wrapper = this.nodes.get(id);
     const entry = wrapper && wrapper.voiced ? wrapper.instances[voiceIndex] : null;
@@ -6109,6 +6172,7 @@ export class AudioEngine {
     if (entry.type === "burst-generator" && port === "out") return entry.processor;
     if (entry.type === "pan" && port === "out1") return entry.out1;
     if (entry.type === "pan" && port === "out2") return entry.out2;
+    if (entry.core && entry.outputNodes) return entry.outputNodes[MODULATOR_NODES[entry.type].outputs.indexOf(port)] || null;
     if (entry.type === "sample-hold" && port === "out") return entry.processor;
     if (entry.type === "chorus" && port === "left") return entry.outputL;
     if (entry.type === "chorus" && port === "right") return entry.outputR;
@@ -6221,6 +6285,7 @@ export class AudioEngine {
     if (entry.type === "burst-generator" && ["in", "mode", "count", "time", "decay"].includes(port)) return entry.inputMerger;
     if (entry.type === "pan" && (port === "in" || port === "pan")) return entry.inputMerger;
     if (entry.type === "fm8" && FM8_PORTS.includes(port)) return entry.inputMerger;
+    if (entry.type in MODULATOR_NODES && MODULATOR_NODES[entry.type].ports.includes(port)) return entry.inputMerger;
     if (entry.type === "sample-hold" && (port === "in" || port === "trigger" || port === "threshold")) return entry.inputMerger;
     if (entry.type === "counter" && (port === "count" || port === "reset")) return entry.inputMerger;
     if (entry.type === "monoflop" && (port === "in" || port === "threshold")) return entry.inputMerger;
@@ -6278,7 +6343,25 @@ export class AudioEngine {
     return entry._voiceCompGains[port];
   }
 
+  // Quantizer, Random, Chaos, Slew: every input has its own merger channel.
+  _wireModulatorInput(fromEntry, fromPort, toEntry, toPort, gainScale, connect) {
+    const index = MODULATOR_NODES[toEntry.type].ports.indexOf(toPort);
+    const from = this._resolveScaledOutput(fromEntry, fromPort, gainScale);
+    if (!from || index < 0) return;
+    try {
+      if (connect) from.connect(toEntry.inputMerger, 0, index);
+      else from.disconnect(toEntry.inputMerger, 0, index);
+      toEntry.connectionCounts[index] = Math.max(0, toEntry.connectionCounts[index] + (connect ? 1 : -1));
+    } catch (err) {
+      // already gone together with its source
+    }
+  }
+
   _connectEntries(fromEntry, fromPort, toEntry, toPort, gainScale = 1) {
+    if (toEntry && toEntry.type in MODULATOR_NODES) {
+      this._wireModulatorInput(fromEntry, fromPort, toEntry, toPort, gainScale, true);
+      return;
+    }
     if (toEntry?.type === "comb-filter" && COMB_FILTER_PORTS.includes(toPort)) {
       this._wireCombFilterInput(toEntry, toPort, this._resolveScaledOutput(fromEntry, fromPort, gainScale), true);
       return;
@@ -6581,6 +6664,10 @@ export class AudioEngine {
   }
 
   _disconnectEntries(fromEntry, fromPort, toEntry, toPort, gainScale = 1) {
+    if (toEntry && toEntry.type in MODULATOR_NODES) {
+      this._wireModulatorInput(fromEntry, fromPort, toEntry, toPort, gainScale, false);
+      return;
+    }
     if (toEntry && (["counter", "monoflop"].includes(toEntry.type) || toEntry.type === "fm8")) {
       const index = toEntry.type === "fm8"
         ? (FM8_PORTS.includes(toPort) ? FM8_PORTS.indexOf(toPort) : undefined)

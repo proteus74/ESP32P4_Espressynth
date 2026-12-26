@@ -78,6 +78,10 @@ enum class NodeType : uint8_t
     MidiFilter,
     Counter,
     Monoflop,
+    Quantizer,
+    Random,
+    Chaos,
+    Slew,
     MasterVolume,
     Ns4168Out,
     MicIn,
@@ -278,6 +282,14 @@ inline NodeType nodeTypeFromString(const char *typeStr)
         return NodeType::Counter;
     if (strcmp(typeStr, "monoflop") == 0)
         return NodeType::Monoflop;
+    if (strcmp(typeStr, "quantizer") == 0)
+        return NodeType::Quantizer;
+    if (strcmp(typeStr, "random") == 0)
+        return NodeType::Random;
+    if (strcmp(typeStr, "chaos") == 0)
+        return NodeType::Chaos;
+    if (strcmp(typeStr, "slew") == 0)
+        return NodeType::Slew;
     if (strcmp(typeStr, "hammond") == 0)
         return NodeType::Hammond;
     if (strcmp(typeStr, "multiplexer") == 0)

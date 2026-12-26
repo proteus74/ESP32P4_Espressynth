@@ -489,6 +489,60 @@ struct MonoflopState
     bool wasAbove = false;
 };
 
+// Nearest note of a scale, see nodes/QuantizerNode.h.
+struct QuantizerState
+{
+    uint8_t root = 0;             // semitones above C
+    uint8_t scale = 1;            // index into nodes::quantizer::kScaleMasks, the last one is customMask
+    int8_t transpose = 0;         // semitones, added after quantizing
+    bool triggerWasHigh = false;
+    uint16_t customMask = 0xAB5;
+    int16_t note = -1;            // held MIDI note, -1 = none yet
+    float range = 10.0f;          // octaves for a full 0-10 V input
+    uint32_t pulseLeft = 0;       // samples left of the "new note" trigger
+};
+
+// Stepped random CV + gate with an optional loop, see nodes/RandomNode.h.
+struct RandomState
+{
+    static constexpr uint8_t kMaxLength = 16;
+    static constexpr uint8_t kBeforeStart = 255;
+    float rateCv = 6.0f, smoothCv = 0.0f, changeCv = 0.0f, probabilityCv = 10.0f;
+    float min = 0.0f, max = 10.0f;
+    float gateLength = 0.5f;      // share of a step
+    float cachedRateCv = -1.0f, rateHz = 1.0f;
+    uint32_t seed = 1, rng = 0;
+    float values[kMaxLength] = {}, gates[kMaxLength] = {}; // the loop, 0..1
+    float from = 0.0f, target = 0.0f;
+    float phase = 0.0f;           // position inside the current step, 0..1
+    float triggerIncrement = 2.0f / synth::kSampleRate; // phase per sample while clocked by "trigger"
+    uint32_t sinceTrigger = 0;
+    uint8_t length = 0;           // 0 = no loop
+    uint8_t position = kBeforeStart;
+    bool started = false, gateOn = false, triggerWasHigh = false, resetWasHigh = false;
+};
+
+// Lorenz / Roessler attractor, see nodes/ChaosNode.h.
+struct ChaosState
+{
+    float rateCv = 5.0f, chaosCv = 2.0f, gainCv = 10.0f;
+    float cachedRateCv = -1.0f, rateHz = 1.0f;
+    float cachedAmount = -1.0f, shape = 28.0f, period = 0.75f;
+    float centre[3] = {}, half[3] = {1.0f, 1.0f, 1.0f};
+    float p[3] = {1.0f, 1.0f, 20.0f};
+    float last[3] = {5.0f, 5.0f, 5.0f}; // output volts at the end of the last block
+    bool roessler = false, resetWasHigh = false;
+};
+
+// Rise/fall limiter, see nodes/SlewNode.h.
+struct SlewState
+{
+    float riseCv = 2.0f, fallCv = 2.0f;
+    float cachedRise = -1.0f, cachedFall = -1.0f, up = 10.0f, down = 10.0f;
+    float current = 0.0f;
+    bool exponential = false, link = true, primed = false;
+};
+
 struct MixerState
 {
     float inputGain[8] = {1, 1, 1, 1, 1, 1, 1, 1};

@@ -32,6 +32,10 @@
 #include "nodes/RgbLedNode.h"
 #include "nodes/SampleHoldNode.h"
 #include "nodes/MonoflopNode.h"
+#include "nodes/QuantizerNode.h"
+#include "nodes/RandomNode.h"
+#include "nodes/ChaosNode.h"
+#include "nodes/SlewNode.h"
 #include "nodes/CurtisFilterNode.h"
 #include "nodes/CombFilterNode.h"
 #include "nodes/ConstNode.h"
@@ -159,6 +163,18 @@ void fillParams(NodeType type, cJSON *p, WidgetParams &out)
         break;
     case NodeType::Monoflop:
         nodes::monoflop::parsePreset(p, out);
+        break;
+    case NodeType::Quantizer:
+        nodes::quantizer::parsePreset(p, out);
+        break;
+    case NodeType::Random:
+        nodes::random::parsePreset(p, out);
+        break;
+    case NodeType::Chaos:
+        nodes::chaos::parsePreset(p, out);
+        break;
+    case NodeType::Slew:
+        nodes::slew::parsePreset(p, out);
         break;
     case NodeType::Mixer:
         nodes::mixer::parsePreset(p, out);

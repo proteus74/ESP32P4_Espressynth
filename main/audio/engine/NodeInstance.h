@@ -277,6 +277,9 @@ struct NodeInstance
         SampleHoldState sampleHold;
         CounterState counter;
         MonoflopState monoflop;
+        QuantizerState quantizer;
+        ChaosState chaos;
+        SlewState slew;
         OutputSwitchState outputSwitch;
         CvInState cvIn;
         CvOutState cvOut;
@@ -313,6 +316,7 @@ struct NodeInstance
         DxEnvelopeState *dxEnvelope;
         nodes::fm8::Fm8State *fm8;
         StepArpState *stepArp;
+        RandomState *random;
         DrumSequencerState *drumSequencer;
         FilterState *filter;
         CurtisFilterState *curtisFilter;
@@ -457,6 +461,15 @@ struct NodeInstance
             break;
         case NodeType::Monoflop:
             new (&monoflop) MonoflopState();
+            break;
+        case NodeType::Quantizer:
+            new (&quantizer) QuantizerState();
+            break;
+        case NodeType::Chaos:
+            new (&chaos) ChaosState();
+            break;
+        case NodeType::Slew:
+            new (&slew) SlewState();
             break;
         case NodeType::OutputSwitch:
             new (&outputSwitch) OutputSwitchState();

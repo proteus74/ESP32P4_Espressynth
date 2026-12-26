@@ -34,6 +34,10 @@
 #include "nodes/SampleHoldNode.h"
 #include "nodes/CounterNode.h"
 #include "nodes/MonoflopNode.h"
+#include "nodes/QuantizerNode.h"
+#include "nodes/RandomNode.h"
+#include "nodes/ChaosNode.h"
+#include "nodes/SlewNode.h"
 #include "nodes/CurtisFilterNode.h"
 #include "nodes/CombFilterNode.h"
 #include "nodes/ConstNode.h"
@@ -129,6 +133,18 @@ IRAM_ATTR inline void processNodeBlock(NodeInstance &inst, size_t frames)
         break;
     case NodeType::Monoflop:
         nodes::monoflop::render(inst, frames);
+        break;
+    case NodeType::Quantizer:
+        nodes::quantizer::render(inst, frames);
+        break;
+    case NodeType::Random:
+        nodes::random::render(inst, frames);
+        break;
+    case NodeType::Chaos:
+        nodes::chaos::render(inst, frames);
+        break;
+    case NodeType::Slew:
+        nodes::slew::render(inst, frames);
         break;
     case NodeType::Detune:
         nodes::detune::render(inst, frames);

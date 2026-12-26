@@ -7148,3 +7148,144 @@ input[type="range"].port-slider + .port-value {
 .lcd-layout-footer .lcd-layout-message {
   margin: 0 auto 0 0;
 }
+
+/* Quantizer, Random, Chaos, Slew (modulator-nodes.js) */
+.modulator-body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
+  padding: 0.6rem 0.7rem;
+}
+
+.modulator-canvas {
+  align-self: center;
+  background: var(--bg);
+  border: 1px solid var(--card-border);
+  border-radius: 2px;
+}
+
+.modulator-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 20px;
+}
+
+.modulator-row > .port-label {
+  flex: 0 0 90px;
+}
+
+.modulator-body select,
+.modulator-seed {
+  min-width: 0;
+  padding: 0.15rem 0.3rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--card-border);
+  border-radius: 2px;
+  font: inherit;
+  font-size: 0.75rem;
+}
+
+.modulator-seed {
+  width: 90px;
+}
+
+.modulator-dice,
+.modulator-choice button {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--card-border);
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.modulator-dice {
+  display: inline-flex;
+  padding: 0.2rem;
+}
+
+.modulator-head,
+.modulator-choice {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.modulator-head select:last-child,
+.modulator-choice button {
+  flex: 1;
+}
+
+.modulator-choice button {
+  padding: 0.2rem 0.4rem;
+  font-size: 0.75rem;
+}
+
+.modulator-choice button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.modulator-dice:hover,
+.modulator-choice button:hover {
+  border-color: var(--accent);
+}
+
+.modulator-body button:focus-visible,
+.modulator-body select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Room for "Y" next to the Rate value. */
+.widget-instance[data-widget-type="chaos"] {
+  min-width: 385px;
+}
+
+.slew-linked .port-row[data-port-id="fall"] > :is(.port-slider, .port-value) {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+/* One octave: the black keys sit on the seams between seven equal white keys. */
+.quantizer-keys {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  height: 74px;
+}
+
+.quantizer-keys button {
+  padding: 0;
+  border: 1px solid var(--bg);
+  border-radius: 0 0 3px 3px;
+  cursor: pointer;
+}
+
+.quantizer-keys .white {
+  flex: 1;
+  background: #64748b;
+}
+
+.quantizer-keys .black {
+  position: absolute;
+  top: 0;
+  z-index: 1;
+  width: 9%;
+  height: 60%;
+  background: #0b1220;
+  transform: translateX(-50%);
+}
+
+.quantizer-keys [data-note="1"] { left: 14.3%; }
+.quantizer-keys [data-note="3"] { left: 28.6%; }
+.quantizer-keys [data-note="6"] { left: 57.1%; }
+.quantizer-keys [data-note="8"] { left: 71.4%; }
+.quantizer-keys [data-note="10"] { left: 85.7%; }
+
+.quantizer-keys .white.on { background: #e2e8f0; }
+.quantizer-keys .black.on { background: #94a3b8; }
+.quantizer-keys .root { box-shadow: inset 0 -5px 0 #f59e0b; }
+.quantizer-keys .lit,
+.quantizer-keys .lit.on { background: var(--accent); }

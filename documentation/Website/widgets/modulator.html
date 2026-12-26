@@ -29,6 +29,8 @@
 <p class="tagline" style="color:var(--text-dim); max-width:70ch;">Widgets, die sich über die Zeit verändern und damit andere Parameter steuern: LFOs, Hüllkurven, eine Wavetable-Engine, Step-Sequenzer, ein Drum-Sequenzer, Sample & Hold und mehr. Das Herzstück für Bewegung und Ausdruck im Patch.</p>
 <div class="widget-index">
   <a href="#lfo">🔄 LFO</a>
+  <a href="#random">⚄ Random</a>
+  <a href="#chaos">∞ Chaos</a>
   <a href="#wavetable">∿ Wavetable</a>
   <a href="#adsr">⛰️ ADSR</a>
   <a href="#dx-envelope">⌁ DX Envelope</a>
@@ -37,6 +39,7 @@
   <a href="#step-arpeggiator">▦ Step Arpeggiator</a>
   <a href="#drum-sequencer">▦ Drum Sequencer</a>
   <a href="#sample-hold">⌁ S&H</a>
+  <a href="#slew">⟋ Slew</a>
   <a href="#burst-generator">⁘ Burst Gen</a>
 </div>
 <article class="widget-entry" id="lfo">
@@ -59,6 +62,65 @@ movement. For self-drawn, morphable shapes use the <strong>Wavetable</strong> wi
 </ul>
 <h2>Output</h2>
 <p><span class="port-label">Out</span> — the wobbling CV signal. Patch it wherever you want that slow movement.</p>
+  </div>
+</article>
+<article class="widget-entry" id="random">
+  <h3 class="widget-entry-title">⚄ Random <span class="type">(random)</span></h3>
+  <div class="help-body">
+<h2>What it's for</h2>
+<p>A new random voltage on every step, together with a random gate. As a loop it becomes a melody
+that repeats and, if you like, slowly changes. Send Out through a Quantizer to keep it in key.</p>
+<h2>Inputs</h2>
+<ul>
+<li><span class="port-label">Trigger</span> — starts the next step. Without a cable the node runs at its own Rate.</li>
+<li><span class="port-label">Reset</span> — back to the first step.</li>
+<li><span class="port-label">Rate</span> — steps per second, 0.01 to 50 Hz.</li>
+<li><span class="port-label">Smooth</span> — 0 % = hard steps, 100 % = gliding for the whole step.</li>
+<li><span class="port-label">Change</span> — how likely a step of the loop gets a new value when it comes up. 0 % keeps the loop, 100 % never repeats.</li>
+<li><span class="port-label">Probability</span> — how many steps open the gate.</li>
+</ul>
+<h2>Controls</h2>
+<ul>
+<li><span class="port-label">Loop</span> — 2 to 16 steps, or off. The bars show the loop: blue steps open the gate, grey ones do not.</li>
+<li><span class="port-label">Seed</span> — the number a loop is made from. The same seed always gives the same loop, so a melody you like comes back with the preset. The dice picks a new one. Steps replaced by Change are not saved.</li>
+<li><span class="port-label">Min / Max</span> — the voltage range.</li>
+<li><span class="port-label">Gate Length</span> — how long the gate stays open, as a share of the step. With a trigger cable the distance between the last two triggers counts as one step.</li>
+<li><span class="port-label">Global</span> — on: one movement for all voices. Off: every voice has its own.</li>
+</ul>
+<h2>Outputs</h2>
+<ul>
+<li><span class="port-label">Out</span> — the random voltage.</li>
+<li><span class="port-label">Gate</span> — 10 V while the gate is open.</li>
+</ul>
+<p>The picture is calculated in the browser. It shows the kind of movement, not the exact value on the device.</p>
+  </div>
+</article>
+<article class="widget-entry" id="chaos">
+  <h3 class="widget-entry-title">∞ Chaos <span class="type">(chaos)</span></h3>
+  <div class="help-body">
+<h2>What it's for</h2>
+<p>A slow modulation that never repeats but never jumps either: it follows a chaotic system. Livelier
+than an LFO, calmer than random steps. Good for filter, wavetable position, pan or detune.</p>
+<h2>Models</h2>
+<ul>
+<li><span class="port-label">Lorenz</span> — circles around one of two centres and changes sides without warning.</li>
+<li><span class="port-label">Rössler</span> — turns in even rounds. X and Y feel like a restless LFO, Z rests and spikes now and then.</li>
+</ul>
+<h2>Inputs</h2>
+<ul>
+<li><span class="port-label">Reset</span> — starts from the beginning.</li>
+<li><span class="port-label">Rate</span> — rounds per second, 0.01 to 20 Hz.</li>
+<li><span class="port-label">Chaos</span> — from almost regular to wild.</li>
+<li><span class="port-label">Gain</span> — how far the outputs move away from 5 V.</li>
+</ul>
+<h2>Controls</h2>
+<ul>
+<li><span class="port-label">Global</span> — on: one movement for all voices. Off: every voice has its own.</li>
+</ul>
+<h2>Outputs</h2>
+<p><span class="port-label">X</span>, <span class="port-label">Y</span> and <span class="port-label">Z</span> —
+three related movements, 0-10 V around 5 V.</p>
+<p>The picture (X across, Z upwards) is calculated in the browser. It shows the kind of movement, not the exact value on the device.</p>
   </div>
 </article>
 <article class="widget-entry" id="wavetable">
@@ -228,6 +290,28 @@ filter sweeps).</p>
 </ul>
 <h2>Output</h2>
 <p><span class="port-label">Out</span> — the held (frozen) CV value, steady until the next trigger.</p>
+  </div>
+</article>
+<article class="widget-entry" id="slew">
+  <h3 class="widget-entry-title">⟋ Slew <span class="type">(slew)</span></h3>
+  <div class="help-body">
+<h2>What it's for</h2>
+<p>Limits how fast a voltage can change. Use it as a glide between notes, to soften the steps of a
+Random or Sample &amp; Hold, or to turn a gate into a simple envelope.</p>
+<h2>Inputs</h2>
+<ul>
+<li><span class="port-label">In</span> — the CV to slow down.</li>
+<li><span class="port-label">Rise</span> — the time for going up, 0 to 10 s.</li>
+<li><span class="port-label">Fall</span> — the time for going down, 0 to 10 s.</li>
+</ul>
+<h2>Controls</h2>
+<ul>
+<li><span class="port-label">Linear</span> — constant speed: the time counts for a full 10 V, a small step takes less.</li>
+<li><span class="port-label">Exponential</span> — fast start, soft end: any step takes the set time. Sounds natural for a glide.</li>
+<li><span class="port-label">Link</span> — Fall follows Rise.</li>
+</ul>
+<h2>Output</h2>
+<p><span class="port-label">Out</span> — the slowed-down CV.</p>
   </div>
 </article>
 <article class="widget-entry" id="burst-generator">

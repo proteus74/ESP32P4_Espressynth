@@ -9,6 +9,7 @@
 #include "esp_heap_caps.h"
 #include "esp_memory_utils.h"
 #include "esp_log.h"
+#include "esp_random.h"
 
 #include "EspEqEffect.h"
 #include "GraphicEqEffect.h"
@@ -37,6 +38,10 @@
 #include "nodes/RgbLedNode.h"
 #include "nodes/SampleHoldNode.h"
 #include "nodes/MonoflopNode.h"
+#include "nodes/QuantizerNode.h"
+#include "nodes/RandomNode.h"
+#include "nodes/ChaosNode.h"
+#include "nodes/SlewNode.h"
 #include "nodes/ConstNode.h"
 #include "features/io/i2c_bus_manager.hpp"
 #include "nodes/CurtisFilterNode.h"
@@ -192,7 +197,8 @@ inline bool hasStereoOutput(NodeType type)
            type == NodeType::SoundFontPlayer || type == NodeType::AudioOutputLink || type == NodeType::AudioInputLink ||
            type == NodeType::LinkedInput || type == NodeType::LinkedOutput ||
            type == NodeType::StepArpeggiator || type == NodeType::DrumSequencer || type == NodeType::Pan || type == NodeType::OutputSwitch ||
-           type == NodeType::OutputMultiplexer || type == NodeType::Clock;
+           type == NodeType::OutputMultiplexer || type == NodeType::Clock || type == NodeType::Quantizer ||
+           type == NodeType::Random || type == NodeType::Chaos;
 }
 
 inline bool requiresInputBlockBuffers(NodeType type)
@@ -352,6 +358,52 @@ inline uint8_t midiFilterVoices(const PresetDoc &doc, uint16_t widget, uint16_t 
 // stop traversal; everything else reachable from a >1-voice midi-in is
 // voiced. Global inputs fan out into voiced nodes; voices are summed only
 // when they reach a true global boundary such as the output link.
+// Random and Chaos run on their own, so nothing from a midi-in has to reach
+// them: unless switched to Global, they get one instance per voice as soon as
+// they lead into a per-voice path.
+inline bool ownPerVoice(const WidgetDesc &widget)
+{
+    return (widget.type == NodeType::Random || widget.type == NodeType::Chaos) && !widget.params.sharedByVoices;
+}
+
+inline bool isVoiceBoundary(const WidgetDesc &widget)
+{
+    return ports::isLinkType(widget.type) || ports::hasNoOutputs(widget.type) || ports::isGlobalOnly(widget.type) ||
+           ((widget.type == NodeType::Random || widget.type == NodeType::Chaos) && widget.params.sharedByVoices);
+}
+
+inline bool leadsToVoiced(const PresetDoc &doc, uint16_t widget, const bool *voiced)
+{
+    bool visited[synth::kMaxWidgets] = {};
+    uint16_t queue[synth::kMaxWidgets];
+    uint16_t head = 0, tail = 0;
+    queue[tail++] = widget;
+    visited[widget] = true;
+    while (head < tail)
+    {
+        const WidgetDesc &current = doc.widgets[queue[head++]];
+        auto visit = [&](int target)
+        {
+            if (target < 0 || visited[target] || isVoiceBoundary(doc.widgets[target])) return false;
+            visited[target] = true;
+            queue[tail++] = static_cast<uint16_t>(target);
+            return voiced[target];
+        };
+        if (current.type == NodeType::LinkedInput && current.params.linkId[0] != '\0')
+        {
+            for (uint16_t i = 0; i < doc.widgetCount; ++i)
+                if (doc.widgets[i].type == NodeType::LinkedOutput &&
+                    strcmp(doc.widgets[i].params.sourceLinkId, current.params.linkId) == 0 && visit(i))
+                    return true;
+        }
+        for (uint16_t c = 0; c < doc.connectionCount; ++c)
+            if (strcmp(doc.connections[c].fromWidget, current.id) == 0 &&
+                visit(findWidgetIndex(doc, doc.connections[c].toWidget)))
+                return true;
+    }
+    return false;
+}
+
 inline void classifyVoiced(const PresetDoc &doc, bool *voiced)
 {
     bool visited[synth::kMaxWidgets] = {};
@@ -367,8 +419,19 @@ inline void classifyVoiced(const PresetDoc &doc, bool *voiced)
         }
     }
 
-    while (qHead < qTail)
+    for (;;)
     {
+        if (qHead == qTail)
+        {
+            for (uint16_t i = 0; i < doc.widgetCount && qHead == qTail; ++i)
+            {
+                if (visited[i] || !ownPerVoice(doc.widgets[i]) || !leadsToVoiced(doc, i, voiced)) continue;
+                visited[i] = true;
+                voiced[i] = true;
+                queue[qTail++] = i;
+            }
+            if (qHead == qTail) break;
+        }
         const uint16_t cur = queue[qHead++];
 
         // Freely-placeable linked-io pairing: a voiced LinkedInput must
@@ -413,12 +476,8 @@ inline void classifyVoiced(const PresetDoc &doc, bool *voiced)
             {
                 continue;
             }
-            const NodeType targetType = doc.widgets[targetIdx].type;
-            const bool boundary = ports::isLinkType(targetType) || ports::hasNoOutputs(targetType) ||
-                                  ports::isGlobalOnly(targetType);
-
             visited[targetIdx] = true;
-            if (!boundary)
+            if (!isVoiceBoundary(doc.widgets[targetIdx]))
             {
                 voiced[targetIdx] = true;
                 queue[qTail++] = targetIdx;
@@ -431,7 +490,7 @@ inline void classifyIdleRendered(const PresetDoc &doc, const bool *voiced, bool 
 {
     // Comb resonances must decay after the upstream voice envelope has ended.
     for (uint16_t i = 0; i < doc.widgetCount; ++i)
-        if (voiced[i] && doc.widgets[i].type == NodeType::CombFilter)
+        if (voiced[i] && (doc.widgets[i].type == NodeType::CombFilter || ownPerVoice(doc.widgets[i])))
             renderWhenIdle[i] = true;
     bool changed;
     do
@@ -456,7 +515,8 @@ inline void classifyIdleRendered(const PresetDoc &doc, const bool *voiced, bool 
             {
                 continue;
             }
-            if (!voiced[sourceIdx] || renderWhenIdle[sourceIdx])
+            // Random/Chaos keep their own time in silent voices, but nobody hears what hangs on them.
+            if (!voiced[sourceIdx] || (renderWhenIdle[sourceIdx] && !ownPerVoice(doc.widgets[sourceIdx])))
             {
                 renderWhenIdle[targetIdx] = true;
                 changed = true;
@@ -721,6 +781,18 @@ inline void applyParams(NodeInstance &inst, NodeType type, const WidgetParams &p
         break;
     case NodeType::Monoflop:
         nodes::monoflop::build(inst, p);
+        break;
+    case NodeType::Quantizer:
+        nodes::quantizer::build(inst, p);
+        break;
+    case NodeType::Random:
+        nodes::random::build(inst, p, esp_random());
+        break;
+    case NodeType::Chaos:
+        nodes::chaos::build(inst, p);
+        break;
+    case NodeType::Slew:
+        nodes::slew::build(inst, p);
         break;
     case NodeType::Mixer:
         nodes::mixer::build(inst, p);
@@ -1040,7 +1112,8 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
                 if (inst.outR != nullptr) ++blockBufferCount;
             }
             const bool linkBuses = w.type == NodeType::AudioOutputLink || w.type == NodeType::AudioInputLink ||
-                                   w.type == NodeType::LinkedInput || w.type == NodeType::LinkedOutput;
+                                   w.type == NodeType::LinkedInput || w.type == NodeType::LinkedOutput ||
+                                   w.type == NodeType::Chaos; // third output
             if (inst.outL == nullptr || (hasStereoOutput(w.type) && inst.outR == nullptr))
             {
                 ESP_LOGE(kGraphBuilderTag, "Output buffer allocation failed");
@@ -1087,6 +1160,10 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
             case NodeType::StepArpeggiator:
                 inst.stepArp = allocateNodeState<StepArpState>(outputPsramFallbacks);
                 stateAllocFailed = (inst.stepArp == nullptr);
+                break;
+            case NodeType::Random:
+                inst.random = allocateNodeState<RandomState>(outputPsramFallbacks);
+                stateAllocFailed = (inst.random == nullptr);
                 break;
             case NodeType::DrumSequencer:
                 inst.drumSequencer = allocateNodeState<DrumSequencerState>(outputPsramFallbacks);
@@ -1138,6 +1215,7 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
             case NodeType::AudioInputLink:
             case NodeType::LinkedInput:
             case NodeType::LinkedOutput:
+            case NodeType::Chaos:
                 inst.link = allocateNodeState<LinkState>(outputPsramFallbacks);
                 stateAllocFailed = (inst.link == nullptr);
                 break;
@@ -1161,7 +1239,8 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
                 bool linkBusesAllocated = true;
                 const uint8_t busCount = (w.type == NodeType::LinkedInput || w.type == NodeType::LinkedOutput)
                                              ? doc.widgets[i].params.linkedIoCount
-                                             : synth::kLinkBusCount;
+                                         : w.type == NodeType::Chaos ? 3
+                                                                     : synth::kLinkBusCount;
                 for (uint8_t busIndex = 2; busIndex < busCount; ++busIndex)
                 {
                     float *&bus = inst.link->busOut[busIndex - 2];
