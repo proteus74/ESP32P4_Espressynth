@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "cJSON.h"
+#include "SoftTakeover.h"
 
 // Engine-global device identity, master volume + preset-navigation MIDI learn: a device
 // name and two learned CC bindings ("previous preset" / "next preset") that
@@ -29,6 +30,7 @@ struct DeviceSettingsState
     float volume = 1.0f;
     int volumeCc = -1;
     int volumeChannel = -1;
+    SoftTakeover volumeTakeover; // of the learned controller; runtime only
     // "Autosave" in the web UI: parameter changes (browser, MIDI CC, touch screen) are saved
     // into the current preset on their own - see ParamJournal.hpp and main.js markDirty().
     bool paramAutosave = false;

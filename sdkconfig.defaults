@@ -51,6 +51,17 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # the next reset starts the previous one again.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
+# Crash report: the core dump goes to the "coredump" partition (main/features/system/crash_report.hpp).
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+
+# The startup on the main task left only 496 of 3584 bytes free.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4608
+
+# <device name>.local (main/features/net/mdns_name.hpp): internal RAM is scarce, console commands are not needed.
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+CONFIG_MDNS_ENABLE_CONSOLE_CLI=n
+
 # --- ESP-Hosted: Wi-Fi + Bluetooth LE co-processor link (ESP32-P4 -> ESP32-C6 over
 # the on-board SDIO bus). Used by JC8012P4A1, JC1060P470C and the Waveshare dev kit - all three
 # wire an ESP32-C6 over SDIO (see PIN_SDIO_* in main/boards/*.hpp). A custom board without that

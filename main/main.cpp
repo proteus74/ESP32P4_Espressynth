@@ -564,6 +564,9 @@ extern "C" bool ui_synth_status(UiSynthStatus *status) {
     status->transport_running = synth::transport().running();
     status->clock_missing = synth::transport().external() && !synth::transport().clockPresent();
     status->master_volume = synth::deviceSettings().volume;
+    const auto now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    status->tempo_direction = static_cast<int8_t>(synth::masterClock().takeover.direction(now_ms));
+    status->volume_direction = static_cast<int8_t>(synth::deviceSettings().volumeTakeover.direction(now_ms));
     const SynthEngine::MidiVoiceUsageSnapshot voices = Feature::Synth::engine().midiVoiceUsage();
     status->active_voices = voices.active;
     status->maximum_voices = voices.maximum;
@@ -584,6 +587,57 @@ extern "C" bool ui_synth_status(UiSynthStatus *status) {
 #else
     return false;
 #endif
+}
+
+extern "C" void ui_network_address(char *out, size_t out_size) {
+    if (out == nullptr || out_size == 0) return;
+    out[0] = '\0';
+#if defined(CONFIG_APP_ENABLE_ETHERNET) || defined(CONFIG_APP_ENABLE_WIFI)
+    Feature::Net::address(out, out_size);
+#endif
+}
+
+extern "C" int ui_preset_program(const char *name) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return programs::numberOf(name);
+#else
+    return 0;
+#endif
+}
+
+extern "C" bool ui_program_owner(int number, char *out, size_t out_size) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return programs::name(number, out, out_size);
+#else
+    return false;
+#endif
+}
+
+extern "C" void ui_preset_program_set(const char *name, int number) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    programs::assign(name, number);
+#endif
+}
+
+extern "C" uint32_t ui_preset_programs_sequence(void) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return programs::sequence();
+#else
+    return 0;
+#endif
+}
+
+extern "C" bool ui_crash_report(UiCrash *out) {
+    const Feature::Crash::Report *report = Feature::Crash::report();
+    if (report == nullptr || out == nullptr) return report != nullptr;
+    out->fresh = Feature::Crash::fresh();
+    snprintf(out->title, sizeof(out->title), "%.47s", report->title);
+    snprintf(out->detail, sizeof(out->detail), "%.127s", report->detail);
+    int length = snprintf(out->facts, sizeof(out->facts), "Firmware: %.47s", report->version);
+    if (report->processor)
+        snprintf(out->facts + length, sizeof(out->facts) - length, "\nTask: %.15s\nProgram counter: 0x%08lx", report->task,
+                 static_cast<unsigned long>(report->pc));
+    return true;
 }
 
 extern "C" void ui_network_ip(char *out, size_t out_size) {
@@ -763,6 +817,7 @@ extern "C" bool ui_ble_action(UiBleAction action, const char *mac) {
     case UI_BLE_SCAN: return BLE::start_scan(5000) == ESP_OK;
     case UI_BLE_CONNECT: return BLE::connect_by_mac(mac) == ESP_OK;
     case UI_BLE_DISCONNECT: return BLE::disconnect_by_mac(mac) == ESP_OK;
+    case UI_BLE_FORGET: return BLE::forget(mac) == ESP_OK;
     case UI_BLE_AUTO_ON:
     case UI_BLE_AUTO_OFF: return BLE::set_autoconnect(mac, action == UI_BLE_AUTO_ON) == ESP_OK;
     }
@@ -1131,7 +1186,8 @@ extern "C" void ui_synth_panic(void) {
 static_assert(1 << UI_MIDI_COMPUTER_PORT == Feature::Midi::kComputerPort &&
               1 << UI_MIDI_EXTERNAL_CLOCK == Feature::Midi::kExternalClock &&
               1 << UI_MIDI_SEND_CLOCK == Feature::Midi::kSendClock && 1 << UI_MIDI_SEND_PLAYED == Feature::Midi::kSendPlayed &&
-              1 << UI_MIDI_THRU == Feature::Midi::kThru && 1 << UI_MIDI_CC_FEEDBACK == Feature::Midi::kCcFeedback);
+              1 << UI_MIDI_THRU == Feature::Midi::kThru && 1 << UI_MIDI_CC_FEEDBACK == Feature::Midi::kCcFeedback &&
+              1 << UI_MIDI_PROGRAM_CHANGE == Feature::Midi::kProgramChange);
 
 extern "C" void ui_transport_run(bool run) { synth::transport().requestRun(run); }
 
@@ -1141,6 +1197,10 @@ extern "C" void ui_midi_switch_set(UiMidiSwitch which, bool on) {
     const auto mask = static_cast<uint8_t>(1u << which);
     Feature::Midi::change(mask, on ? mask : 0);
 }
+
+extern "C" int ui_midi_program_channel(void) { return Feature::Midi::program_channel(); }
+
+extern "C" void ui_midi_program_channel_set(int channel) { Feature::Midi::set_program_channel(channel); }
 
 extern "C" bool ui_midi_has_computer_port(void) { return Feature::Midi::kHasComputerPort; }
 

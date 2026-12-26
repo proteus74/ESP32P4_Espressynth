@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "cJSON.h"
+#include "SoftTakeover.h"
 #include "SynthConfig.h"
 #include "Transport.h"
 
@@ -23,6 +24,13 @@ struct MasterClockState
     int midiCc = -1;      // -1 = unlearned
     int midiChannel = -1; // -1 = unlearned
     uint32_t midiFeedback = UINT32_MAX; // Runtime only; never persisted.
+    SoftTakeover takeover;              // of the learned controller; runtime only, fed by the render task
+
+    // The controller position that belongs to the tempo, not rounded to whole BPM.
+    int controllerTarget() const
+    {
+        return maxBpm > 0.0f ? static_cast<int>(std::lround(std::fmax(0.0f, std::fmin(1.0f, bpm / maxBpm)) * 127.0f)) : 0;
+    }
 
     int feedbackValue() const
     {

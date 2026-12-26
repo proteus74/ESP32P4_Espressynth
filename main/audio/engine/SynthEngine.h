@@ -1283,6 +1283,14 @@ inline void handleMasterClockMidi(const UsbMidiEvent &event)
     auto &mc = synth::masterClock();
     if (mc.midiCc < 0 || static_cast<uint8_t>(mc.midiCc) != event.data1) return;
     if (mc.midiChannel < 0 || static_cast<uint8_t>(mc.midiChannel) != (event.status & 0x0F)) return;
+    if (synth::transport().external())
+    {
+        mc.takeover.reset(); // the incoming clock leads; afterwards the controller stands anywhere
+        return;
+    }
+    if (!mc.takeover.feed(mc.midiChannel << 8 | mc.midiCc, event.data2, mc.controllerTarget(),
+                          static_cast<uint32_t>(esp_timer_get_time() / 1000)))
+        return;
     mc.bpm = (static_cast<float>(event.data2) / 127.0f) * mc.maxBpm;
     const int raw = mc.feedbackValue();
     if (raw >= 0)

@@ -10,11 +10,12 @@ Built with ESP-IDF 6.1 · [Apache License 2.0](LICENSE)
 
 ## Highlights
 
-- **Browser patch editor**, served by the device itself. Nothing to install; open the board's IP address in Chrome or Edge.
+- **Browser patch editor**, served by the device itself. Nothing to install; open `http://espressynth.local` in Chrome or Edge.
 - **About 80 node types**: oscillators, an FM8 (DX7-compatible) engine, sample and SoundFont players, envelopes, sequencers, filters, effects, math and logic, meters and I/O. See [Nodes](#nodes).
 - **Low latency**: about 11 ms from MIDI note-on to sound with the default settings (calculated, no underruns measured). See [Audio and latency](#audio-and-latency).
 - **Polyphony** through the Midi-In node, with MIDI key filtering.
 - **MIDI in and out** with USB devices (host), BLE MIDI, and a computer over USB (switchable in the settings). A Midi-Out node lets the patch play other instruments.
+- **Program Change** selects presets, by numbers that you assign.
 - **MIDI clock**: follow a DAW or drum machine, or send the clock yourself.
 - **Audio out** through ES8311, WM8960 and ES8388 codecs, I2S DACs and amps (NS4168, PCM5102, MAX98357A) or USB Audio Class 2.0 (option in menuconfig), plus **CV and gate** through external modules.
 - **Build patches with an AI assistant** over [MCP](documentation/MCP.md): "build me a bass, then play a scale".
@@ -82,7 +83,7 @@ The co-processor firmware is part of the file and is only replaced when its ESP-
 
 1. Without stored Wi-Fi credentials (or if the network is not reachable) the board opens an access point named **ESPRESSYNTH by Jolabi** with a captive portal (the name comes from `WIFI_CAPTIVE_PORTAL_SSID`). Join it; a gateway page such as `http://192.168.4.1/` opens.
 2. Enter your home network under **File > Settings**. The access point switches off once the board is connected.
-3. Find the board's IP address in your router, the serial monitor, or the `wifi` CLI command, and open `http://<ip>/`.
+3. Open `http://espressynth.local/`. If your network does not resolve that name, find the board's IP address in your router, the serial monitor, or the `wifi` CLI command, and open `http://<ip>/`.
 4. The default template is a playable voice. Plug in a MIDI keyboard and play.
 
 The project website, [espressynth.jolabi.de](https://espressynth.jolabi.de/), has a guide with all features and the browser flasher.
@@ -140,6 +141,16 @@ A WM8960 or ES8388 is adjusted under **Codec controls** in **Settings > Hardware
 - **Safe start.** When the Wi-Fi co-processor cannot be reached with the boot preset, two starts in a row do not finish, or a finger rests on the touch screen at boot, the device starts without any preset and stays reachable. Nothing in your presets is changed. Details in `main/features/synth/SafeStart.h`.
 - **Parameter journal.** Changes made on the device (knobs and buttons on the touch screen, with no browser open) are kept in a journal next to the preset. The editor applies them and writes them into the preset when autosave is on.
 - **Deferred preset writes** (`PresetWriteCache`): saves from the browser are parked in PSRAM and written once the audio output has been silent for a moment, because flash writes cause dropouts while playing. A power loss during an uninterrupted performance loses the pending save.
+
+### After a crash
+
+If the firmware crashes, hangs or restarts because the supply voltage is too low, the display and the editor say so after the restart. The last report stays under **Settings > Last crash**, where the editor also downloads the core dump. Evaluate it in the ESP-IDF environment with the ELF file of exactly that build:
+
+```powershell
+python -m esp_coredump --chip esp32p4 info_corefile -t raw -c espressynth-coredump.bin build/ESP32P4_Espressynth.elf
+```
+
+`tools/deploy.py` keeps the ELF of every image as `build/espressynth-<image>-<version>.elf`. The dump holds parts of the memory, possibly including the Wi-Fi password: do not post it publicly.
 
 ## Configuration
 

@@ -1,6 +1,6 @@
 # Web Editor Guide
 
-The ESP32-P4 serves the patch editor from its web partition. Open the device's IP address in a browser (Chrome or Edge recommended). Every change you patch in the browser is sent to the device, which rebuilds its audio graph.
+The ESP32-P4 serves the patch editor from its web partition. Open `http://espressynth.local` or the device's IP address in a browser (Chrome or Edge recommended). Every change you patch in the browser is sent to the device, which rebuilds its audio graph.
 
 Screenshots in this guide were taken on a Waveshare ESP32-P4 Wi-Fi 6 Dev Kit with WM8960 Audio HAT.
 
@@ -136,7 +136,7 @@ With a layout the display shows only what you placed: a control added to the pag
 
 The piano button in the sidebar of the display opens a page with **Keys** or **Pads** that works with every preset. Tap it again to return. Up to five fingers play at once, and the lower you touch a key or pad, the louder the note. **Hold** keeps notes until you tap them again, load another preset or press Panic. The gear sets octaves, scale, MIDI channel and velocity. **Edit** changes the note and the name of a drum pad. These settings stay on the device and are not part of the preset.
 
-Tap **ESPRESSYNTH** at the top right of the display for the firmware version, the Git commit and the detected I2C devices.
+Tap **ESPRESSYNTH** at the top right of the display for the firmware version, the Git commit, the address in the network and the detected I2C devices.
 
 ## File menu
 
@@ -151,7 +151,7 @@ Tap **ESPRESSYNTH** at the top right of the display for the firmware version, th
 | File Explorer | Browses the device's flash and SD card |
 | Settings | Device name, MIDI controls, MIDI and clock, network, Bluetooth, update and backup |
 
-Presets can also be managed on the touch display: tap the preset name at the top left to open the list. "Save as" stores the sound as it is now, including every changed control; "•••" on a row offers Load, Rename, Duplicate and Delete. Nodes and cables that were changed in an open editor but not saved yet are not part of a "Save as" on the display, so save in the editor first. The preset selection in the editor follows changes made on the display.
+Presets can also be managed on the touch display: tap the preset name at the top left to open the list. "Save as" stores the sound as it is now, including every changed control; "•••" on a row offers Load, Rename, Duplicate, Program number and Delete. Nodes and cables that were changed in an open editor but not saved yet are not part of a "Save as" on the display, so save in the editor first. The preset selection in the editor follows changes made on the display.
 
 Both start presets are plain preset files in `data/static/presets/` (`empty.json`, `default.json`); replace them to change what New loads.
 
@@ -175,12 +175,13 @@ The View menu changes only how the editor looks in this browser:
 
 ![Settings dialog](images/help/settings.png)
 
-- **Device & Browser**: device name. *Load samples in the browser* controls whether this browser downloads sample data for its local preview.
-- **Global MIDI Controls**: learn controller mappings for preset navigation, tempo and volume. On a touch display, **Settings > MIDI Controls** does the same without a browser: **Learn**, **Clear** and the master volume.
+- **Device & Browser**: device name. It also sets the address in the network, shown below the field: "Studio Synth" is reached at `http://studio-synth.local`, and a device without a name at `http://espressynth.local`. A new name applies at once. If another device already uses the address, this one adds `-2`. *Load samples in the browser* controls whether this browser downloads sample data for its local preview.
+- **Global MIDI Controls**: learn controller mappings for preset navigation, tempo and volume. The controllers for tempo and volume take over once they reach the present value, so nothing jumps; until then an arrow next to BPM or the volume shows which way to turn. On a touch display, **Settings > MIDI Controls** does the same without a browser: **Learn**, **Clear** and the master volume.
 - **Network**: Wi-Fi credentials. Without a saved network, the device opens a setup hotspot.
 - **MIDI & Clock**: see [below](#midi-and-clock). The same switches are on the touch display under **Settings > MIDI & Clock**.
-- **Bluetooth LE**: scan for and pair BLE MIDI and HID devices. On a touch display, **Settings > Bluetooth** does the same: it searches when opened, lists known devices first, and has **Connect**/**Disconnect** and **Auto** (reconnect whenever the device is nearby). Unknown devices that send neither a name nor a type are left out there; forgetting a device is only possible in the browser.
+- **Bluetooth LE**: scan for and pair BLE MIDI and HID devices. On a touch display, **Settings > Bluetooth** does the same: it searches when opened, lists known devices first, and has **Connect**/**Disconnect** and **Auto** (reconnect whenever the device is nearby). **Forget** removes a known device; a second tap confirms it. Unknown devices that send neither a name nor a type are left out there.
 - **Update**: install a new version without a cable, either an `.update` file from your computer (**Choose File**) or a release from jolabi.de (**Check jolabi.de**; the device's page asks there only when you click). The editor offers to save the preset first. During the update the sound is off, the progress shows here and on the touch display, and the device restarts on its own; then the page reloads and says which version runs. Do not switch the device off meanwhile. If the new version does not start properly, the device returns to the old one. **Back to …** switches to the previous version by hand. Presets, samples and settings are kept.
+- **Last crash**: only there after the firmware crashed or hung or the supply voltage was too low. It says what happened in which firmware version, until the next crash or until you delete it. **Download core dump** saves a file for developers. It holds parts of the memory, possibly including the Wi-Fi password, so only give it to people you trust. Nothing is sent by itself. The touch display shows the same details under **Settings > Last crash**.
 - **Backup & Restore**: create a full system backup, or restore one.
 
 ### MIDI and clock
@@ -192,6 +193,8 @@ These settings belong to the device, not to the preset, and work at once without
 - **Send played notes**: sends what you play on the display's Play page, on pads and on the browser keyboard.
 - **MIDI thru**: passes incoming MIDI on to the other connections, never back to the sender.
 - **CC feedback**: sends the values of learned controls back to the controllers. Some keyboards crash from it.
+- **Program Change selects preset**: an incoming Program Change loads the preset with that number, on all channels or on the chosen one. A number without a preset does nothing. The patch receives the message as well.
+- **Program numbers**: the number of each preset, 1 to 128. **Number all** numbers them in the order of the list. Some programs count from 0: there, 0 selects number 1. The numbers stay on the device, follow a renamed preset and are part of the system backup.
 - **USB port**: *Console and flashing* or *MIDI to a computer*. The change takes effect after a restart. As a MIDI port it also offers a serial console, but flashing over the cable needs **Restart for flashing** first: the port is the console for one start, then MIDI again. The CrowPanel does not have this setting.
 
 A Pattern Sequencer or Step Arpeggiator without a BPM cable follows this clock. With a BPM cable it runs on its own. To start a sequencer with **Play**, connect **Run** of a Clock node to its **Gate**. Notes that follow an external clock come a constant 12 ms or so after it, because of the audio buffer.

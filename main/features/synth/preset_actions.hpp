@@ -173,6 +173,7 @@ inline Result rename(const char *oldName, const char *newName, bool *wasActive =
     struct stat st = {};
     if (stat(oldLive, &st) == 0) ::rename(oldLive, newLive);
     paramjournal::forget(oldPath); // in-memory journal state of the old name; the sidecar already moved
+    programs::renamed(oldName, newName);
     presetnames::namesChanged(newPath);
     if (active) Feature::Synth::request_preset_name(newName);
     return Result::Ok;
@@ -202,6 +203,7 @@ inline Result remove(const char *name, bool loadNeighbour, bool *wasActive = nul
     presetcache::discard(path); // a parked write must not bring the file back
     if (unlink(path) != 0) return Result::Failed;
     paramjournal::forget(path);
+    programs::assign(name, 0);
     presetnames::namesChanged(nullptr);
     if (active) // both also set the "last active" marker
     {

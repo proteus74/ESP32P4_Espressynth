@@ -10,9 +10,11 @@ import { createKeyboardBar } from "./keyboard-bar.js?v=20261226-keys-1";
 import { openSamplerEditor } from "./sampler-editor.js?v=20261021-sampler-3";
 import { createMcpHost } from "./mcp-tools.js?v=20261117-mcp-3";
 import { createModulatorNodes } from "./modulator-nodes.js?v=20261226-nodes-1";
-import { createMidiClock, createMidiOut } from "./midi-clock.js?v=20261226-midi-1";
+import { createMidiClock, createMidiOut } from "./midi-clock.js?v=20261226-basics-1";
 import { initUpdate, isUpdating, refreshUpdateSettings } from "./update.js?v=20261226-update-1";
-import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-midi-1";
+import { createProgramNumbers } from "./program-numbers.js?v=20261226-basics-1";
+import { createCrashReport } from "./crash-report.js?v=20261226-basics-1";
+import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-basics-1";
 import { defaultFm8Keys, handleFm8Midi, isFm8BindingKey, openFm8Dialog, renderFm8Summary } from "./fm8.js?v=20261015-fm8-21";
 
 // Header, status-bar and menu icons: index.html marks them with data-ui-icon, swapped for the SVG tiles here.
@@ -492,6 +494,8 @@ const wifiScanButton = document.getElementById("wifiScan");
 const wifiStatus = document.getElementById("wifiStatus");
 const wifiNetworks = document.getElementById("wifiNetworks");
 const deviceNameInput = document.getElementById("deviceNameInput");
+let loadedDeviceName = "";
+let deviceAddress = "";
 const gpioEntryList = document.getElementById("gpioEntryList");
 const gpioAddPinSelect = document.getElementById("gpioAddPinSelect");
 const gpioAddDirectionSelect = document.getElementById("gpioAddDirectionSelect");
@@ -758,6 +762,8 @@ async function openSettings() {
   updateSettingsHardwareVisibility();
   settingsOverlay.classList.remove("hidden");
   midiClock.load();
+  programNumbers.load();
+  crashReport.load();
   loadSamplesSetting.checked = audioEngine.isSampleLoadingEnabled();
   try {
     const res = await fetch("/api/settings/network");
@@ -782,6 +788,8 @@ async function openSettings() {
     const res = await fetch("/api/settings/device");
     const data = await res.json();
     deviceNameInput.value = data.name || "";
+    loadedDeviceName = deviceNameInput.value;
+    showDeviceAddress(data.address);
     applyGlobalMidiDeviceSettings(data);
     applyMcpSettings(data);
   } catch (err) {
@@ -1566,7 +1574,9 @@ bleScanButton.addEventListener("click", async () => {
 });
 
 document.getElementById("settingsSave").addEventListener("click", () => {
-  sendLiveParamUpdate("@deviceSettings", { name: deviceNameInput.value.trim() });
+  const name = deviceNameInput.value.trim();
+  sendLiveParamUpdate("@deviceSettings", { name });
+  if (deviceAddress && name !== loadedDeviceName) announceNewAddress(deviceAddress);
   const loadSamples = loadSamplesSetting.checked;
   try {
     localStorage.setItem(LOAD_SAMPLES_KEY, loadSamples ? "1" : "0");
@@ -13746,6 +13756,9 @@ const midiClock = createMidiClock({
   },
 });
 const clockTempo = () => midiClock.tempo(masterClockBpm);
+const programNumbers = createProgramNumbers({ showToast, fetchPresetList });
+const crashReport = createCrashReport({ showToast, openSettings });
+crashReport.load();
 
 // Header BPM meter + its slider popover (same look/behaviour as the VOL meter).
 function updateMasterClockBadge() {
@@ -13840,14 +13853,28 @@ function applyMasterClockBroadcast(data) {
   updateMasterClockLearnUi();
 }
 
+// The "controllers" message: what the learned controllers for tempo and volume have set. The device decides,
+// because a controller that stands elsewhere only takes over once it reaches the value (SoftTakeover.h); until
+// then the direction (1 up, -1 down) says where to turn it.
+function applyControllers(data) {
+  if (pendingPresetName === null && Number.isFinite(data.bpm) && Math.abs(data.bpm - masterClockBpm) >= 0.005) setMasterClockBpm(data.bpm);
+  if (Number.isFinite(data.volume) && data.volume !== masterVolume) {
+    masterVolume = Math.max(0, Math.min(1, data.volume));
+    updateMasterVolumeUi();
+  }
+  for (const [id, direction] of [["masterClockArrow", data.tempoDirection], ["masterVolumeArrow", data.volumeDirection]]) {
+    const arrow = document.getElementById(id);
+    arrow.hidden = !direction;
+    arrow.textContent = direction > 0 ? "↑" : "↓";
+    arrow.title = `Turn the controller ${direction > 0 ? "up" : "down"} until it reaches the value`;
+  }
+}
+
 // Same "waiting for the next CC" pattern as routeMidiToKnobs/Buttons/
 // Switches, but for the single device-wide Master Clock rather than a
 // per-widget target.
 function routeMidiToMasterClock(data) {
   if (data.type !== "midi" || data.midiType !== "control_change") return;
-  if (masterClockCc === data.control && masterClockChannel === data.channel) {
-    setMasterClockBpm((data.value / 127) * masterClockMaxBpm);
-  }
 }
 
 const masterClockMeter = document.getElementById("masterClockMeter");
@@ -14070,11 +14097,29 @@ function routeMidiToGlobalMidiControls(data) {
     updateMasterClockLearnUi();
     return;
   }
-  // Display mirror only - the firmware applies the volume itself.
-  if (masterVolumeCc === data.control && masterVolumeChannel === data.channel) {
-    if (!Number.isFinite(data.value)) return;
-    masterVolume = Math.max(0, Math.min(1, data.value / 127));
-    updateMasterVolumeUi();
+}
+
+// Settings > Device Name: the address the device really has, "" from older firmware.
+function showDeviceAddress(address) {
+  const line = document.getElementById("deviceAddress");
+  line.hidden = !address;
+  line.textContent = `Address in the network: http://${address}`;
+  deviceAddress = address || "";
+}
+
+// The device needs a moment to make sure that no other one has the name.
+async function announceNewAddress(before) {
+  for (let i = 0; i < 6; ++i) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      const { address } = await (await fetch("/api/settings/device")).json();
+      if (!address || address === before) continue;
+      showDeviceAddress(address);
+      showToast(`New address: http://${address}`, 10000);
+      return;
+    } catch {
+      // The old name may already be gone while this page still uses it.
+    }
   }
 }
 
@@ -26474,6 +26519,10 @@ function connectWs() {
       refreshPresetMenu(); // saved, renamed or deleted on the device or in another browser
     } else if (data.type === "masterClock") {
       applyMasterClockBroadcast(data);
+    } else if (data.type === "controllers") {
+      applyControllers(data);
+    } else if (data.type === "programsChanged") {
+      if (!settingsOverlay.classList.contains("hidden")) programNumbers.load();
     } else if (data.type === "midiSettings") {
       if (!settingsOverlay.classList.contains("hidden")) midiClock.load(); // changed on the display
     } else if (data.type === "deviceSettings") {

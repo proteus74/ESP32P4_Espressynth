@@ -13,7 +13,9 @@
 
 #include "cJSON.h"
 #include "esp_app_desc.h"
+#include "esp_core_dump.h"
 #include "esp_err.h"
+#include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_littlefs.h"
@@ -39,6 +41,8 @@
 
 #include "features/filesystem/littlefs_manager.hpp"
 #include "features/io/gpio_manager.hpp"
+#include "features/net/mdns_name.hpp"
+#include "features/system/crash_report.hpp"
 #include "features/io/hardware_settings.hpp"
 #include "boards/board_init.hpp"
 #include "features/io/led_strip_manager.hpp"
@@ -447,8 +451,32 @@ inline void broadcast_clock_tick() {
         if (synth::formatMasterClockJson(json, sizeof(json)) > 0) broadcast_json(json);
     }
 
+    // Learned controllers for tempo and volume: the values they set, or where they have to go first (SoftTakeover.h).
+    const auto &ds = synth::deviceSettings();
+    const auto now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    const uint32_t moves = mc.takeover.moves() + ds.volumeTakeover.moves();
+    const int tempo_direction = mc.takeover.direction(now_ms), volume_direction = ds.volumeTakeover.direction(now_ms);
+    static uint32_t last_moves = 0;
+    static int last_tempo_direction = 0, last_volume_direction = 0;
+    if (moves != last_moves || tempo_direction != last_tempo_direction || volume_direction != last_volume_direction) {
+        last_moves = moves;
+        last_tempo_direction = tempo_direction;
+        last_volume_direction = volume_direction;
+        char json[128];
+        snprintf(json, sizeof(json),
+                 "{\"type\":\"controllers\",\"bpm\":%.2f,\"volume\":%.3f,\"tempoDirection\":%d,\"volumeDirection\":%d}",
+                 static_cast<double>(mc.bpm), static_cast<double>(ds.volume), tempo_direction, volume_direction);
+        broadcast_json(json);
+    }
+
+    static uint32_t last_programs = 0;
+    if (programs::sequence() != last_programs) {
+        last_programs = programs::sequence();
+        broadcast_json("{\"type\":\"programsChanged\"}");
+    }
+
     static int last_flags = -1;
-    const int flags = Feature::Midi::flags();
+    const int flags = Feature::Midi::flags() | Feature::Midi::program_channel() << 8;
     if (flags != last_flags) {
         if (last_flags >= 0) broadcast_json("{\"type\":\"midiSettings\"}");
         last_flags = flags;
@@ -1756,7 +1784,13 @@ esp_err_t backup_export_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    httpd_resp_send_chunk(req, "}}", 2);
+    cJSON *numbers = programs::toJson();
+    char *numbers_text = cJSON_PrintUnformatted(numbers);
+    cJSON_Delete(numbers);
+    httpd_resp_sendstr_chunk(req, "},\"programs\":");
+    httpd_resp_sendstr_chunk(req, numbers_text != nullptr ? numbers_text : "{}");
+    cJSON_free(numbers_text);
+    httpd_resp_send_chunk(req, "}", 1);
     httpd_resp_send_chunk(req, nullptr, 0);
     return ESP_OK;
 }
@@ -1843,6 +1877,9 @@ esp_err_t backup_restore_handler(httpd_req_t *req) {
         }
         cJSON_free(serialized);
     }
+
+    // Program Change numbers; older backups have none and leave them as they are.
+    if (const cJSON *numbers = cJSON_GetObjectItemCaseSensitive(root, "programs"); cJSON_IsObject(numbers)) programs::fromJson(numbers);
 
     cJSON *last_active_json = cJSON_GetObjectItemCaseSensitive(root, "lastActive");
     if (cJSON_IsString(last_active_json) && last_active_json->valuestring[0] != '\0' &&
@@ -2111,7 +2148,10 @@ esp_err_t masterclock_handler(httpd_req_t *req) {
 // paramUpdate branch in the /ws handler below, not a POST here.
 esp_err_t device_settings_handler(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
-    char json[640];
+    char json[760], address[80] = "";
+#if defined(CONFIG_APP_ENABLE_WIFI) || defined(CONFIG_APP_ENABLE_ETHERNET)
+    Feature::Net::address(address, sizeof(address));
+#endif
     int n = synth::formatDeviceSettingsJson(json, sizeof(json));
     if (n <= 1 || static_cast<size_t>(n) >= sizeof(json)) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "encode failed");
@@ -2122,10 +2162,10 @@ esp_err_t device_settings_handler(httpd_req_t *req) {
     // addresses (settings only apply after a reboot), which is what RGB LED widgets validate against.
     const auto &led = Feature::LedStrip::settings();
     snprintf(json + n - 1, sizeof(json) - static_cast<size_t>(n - 1),
-             ",\"ledEnabled\":%s,\"ledPin\":%d,\"ledCount\":%u,\"ledActiveCount\":%u,\"ledMaxCount\":%u}",
+             ",\"ledEnabled\":%s,\"ledPin\":%d,\"ledCount\":%u,\"ledActiveCount\":%u,\"ledMaxCount\":%u,\"address\":\"%s\"}",
              "true", led.pin,
              static_cast<unsigned>(led.count), static_cast<unsigned>(Feature::LedStrip::active_count()),
-             static_cast<unsigned>(Feature::LedStrip::kMaxLeds));
+             static_cast<unsigned>(Feature::LedStrip::kMaxLeds), address);
     httpd_resp_sendstr(req, json);
     return ESP_OK;
 }
@@ -2581,12 +2621,14 @@ constexpr MidiSwitch kMidiSwitches[] = {
     {"computerPort", Feature::Midi::kComputerPort}, {"externalClock", Feature::Midi::kExternalClock},
     {"sendClock", Feature::Midi::kSendClock},       {"sendPlayed", Feature::Midi::kSendPlayed},
     {"thru", Feature::Midi::kThru},                 {"ccFeedback", Feature::Midi::kCcFeedback},
+    {"programChange", Feature::Midi::kProgramChange},
 };
 
 esp_err_t midi_settings_get_handler(httpd_req_t *req) {
     cJSON *root = cJSON_CreateObject();
     for (const MidiSwitch &entry : kMidiSwitches)
         cJSON_AddBoolToObject(root, entry.key, Feature::Midi::enabled(entry.flag));
+    cJSON_AddNumberToObject(root, "programChannel", Feature::Midi::program_channel()); // 0 = all
     cJSON_AddBoolToObject(root, "hasComputerPort", Feature::Midi::kHasComputerPort);
     cJSON_AddBoolToObject(root, "computerPortActive", Feature::Midi::computer_port_active());
     return send_json(req, root);
@@ -2603,9 +2645,94 @@ esp_err_t midi_settings_post_handler(httpd_req_t *req) {
         mask |= entry.flag;
         if (cJSON_IsTrue(value)) values |= entry.flag;
     }
+    const cJSON *channel = cJSON_GetObjectItemCaseSensitive(root, "programChannel");
+    if (cJSON_IsNumber(channel)) Feature::Midi::set_program_channel(channel->valueint);
     cJSON_Delete(root);
     Feature::Midi::change(mask, values);
     return midi_settings_get_handler(req);
+}
+
+// ---- /api/programs (program_table.hpp): {"programs":{"5":"Name"}} ----
+
+esp_err_t programs_get_handler(httpd_req_t *req) {
+    const presetnames::List names;
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddItemToObject(root, "programs", programs::toJson(&names));
+    return send_json(req, root);
+}
+
+// {"name":"Moog","number":5} gives the number to that preset (0 = none), {"numberAll":true} numbers all of them.
+esp_err_t programs_post_handler(httpd_req_t *req) {
+    cJSON *root = receive_json_object(req);
+    if (root == nullptr) return ESP_FAIL;
+    const cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "name");
+    const cJSON *number = cJSON_GetObjectItemCaseSensitive(root, "number");
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "numberAll"))) programs::numberAll();
+    else if (cJSON_IsString(name) && cJSON_IsNumber(number)) programs::assign(name->valuestring, number->valueint);
+    cJSON_Delete(root);
+    return programs_get_handler(req);
+}
+
+// ---- /api/crash (features/system/crash_report.hpp) ----
+
+esp_err_t crash_get_handler(httpd_req_t *req) {
+    cJSON *root = cJSON_CreateObject();
+    const Feature::Crash::Report *report = Feature::Crash::report();
+    cJSON_AddBoolToObject(root, "present", report != nullptr);
+    if (report != nullptr) {
+        cJSON_AddBoolToObject(root, "seen", report->seen);
+        cJSON_AddBoolToObject(root, "dump", report->has_dump);
+        cJSON_AddStringToObject(root, "title", report->title);
+        cJSON_AddStringToObject(root, "detail", report->detail);
+        cJSON_AddStringToObject(root, "task", report->task);
+        cJSON_AddStringToObject(root, "version", report->version);
+        if (report->processor) {
+            const std::pair<const char *, uint32_t> registers[] = {
+                {"pc", report->pc}, {"ra", report->ra}, {"cause", report->cause}, {"address", report->address}};
+            for (const auto &[key, value] : registers) {
+                char hex[12];
+                snprintf(hex, sizeof(hex), "0x%08lx", static_cast<unsigned long>(value));
+                cJSON_AddStringToObject(root, key, hex);
+            }
+        }
+    }
+    return send_json(req, root);
+}
+
+// {"seen":true} closes the hint, {"delete":true} forgets the report with its core dump.
+esp_err_t crash_post_handler(httpd_req_t *req) {
+    cJSON *root = receive_json_object(req);
+    if (root == nullptr) return ESP_FAIL;
+    const bool remove = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "delete"));
+    const bool seen = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "seen"));
+    cJSON_Delete(root);
+    if (remove) {
+        const presetactions::detail::MutedOutput muted;
+        Feature::Crash::remove();
+    } else if (seen) {
+        Feature::Crash::mark_seen();
+    }
+    return crash_get_handler(req);
+}
+
+// The core dump as it is in flash, for esp-coredump.
+esp_err_t crash_dump_handler(httpd_req_t *req) {
+    size_t address = 0, size = 0;
+    const Feature::Crash::Report *report = Feature::Crash::report();
+    if (report == nullptr || !report->has_dump || esp_core_dump_image_get(&address, &size) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no core dump");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"espressynth-coredump.bin\"");
+    char chunk[512];
+    for (size_t offset = 0; offset < size; offset += sizeof(chunk)) {
+        const size_t length = std::min(sizeof(chunk), size - offset);
+        if (esp_flash_read(nullptr, chunk, address + offset, length) != ESP_OK ||
+            httpd_resp_send_chunk(req, chunk, length) != ESP_OK)
+            return ESP_FAIL;
+    }
+    return httpd_resp_send_chunk(req, nullptr, 0);
 }
 
 // From a task of its own, so that the response still leaves the device.
@@ -2959,7 +3086,14 @@ esp_err_t websocket_handler(httpd_req_t *req) {
                     cJSON *prevChannel = cJSON_GetObjectItemCaseSensitive(params, "prevChannel");
                     cJSON *nextCc = cJSON_GetObjectItemCaseSensitive(params, "nextCc");
                     cJSON *nextChannel = cJSON_GetObjectItemCaseSensitive(params, "nextChannel");
-                    if (cJSON_IsString(name)) snprintf(ds.name, sizeof(ds.name), "%s", name->valuestring);
+                    if (cJSON_IsString(name)) {
+                        snprintf(ds.name, sizeof(ds.name), "%s", name->valuestring);
+                        for (char &c : ds.name)
+                            if (c == '"' || c == '\\') c = '\''; // the settings file is written without escaping
+#if defined(CONFIG_APP_ENABLE_WIFI) || defined(CONFIG_APP_ENABLE_ETHERNET)
+                        Feature::Net::update_name();
+#endif
+                    }
                     if (cJSON_IsNumber(prevCc)) ds.prevCc = prevCc->valueint;
                     if (cJSON_IsNumber(prevChannel)) ds.prevChannel = prevChannel->valueint;
                     if (cJSON_IsNumber(nextCc)) ds.nextCc = nextCc->valueint;
@@ -3275,6 +3409,17 @@ inline void register_web_routes() {
         .uri = "/api/settings/midi", .method = HTTP_POST, .handler = &midi_settings_post_handler, .user_ctx = nullptr,
         .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
     httpd_register_uri_handler(server, &midi_post_uri);
+
+    const auto add = [server](const char *uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t *)) {
+        const httpd_uri_t route = {.uri = uri, .method = method, .handler = handler, .user_ctx = nullptr,
+                                   .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+        httpd_register_uri_handler(server, &route);
+    };
+    add("/api/programs", HTTP_GET, &programs_get_handler);
+    add("/api/programs", HTTP_POST, &programs_post_handler);
+    add("/api/crash", HTTP_GET, &crash_get_handler);
+    add("/api/crash", HTTP_POST, &crash_post_handler);
+    add("/api/crash/dump", HTTP_GET, &crash_dump_handler);
 
     static const httpd_uri_t restart_uri = {
         .uri = "/api/system/restart", .method = HTTP_POST, .handler = &restart_handler, .user_ctx = nullptr,

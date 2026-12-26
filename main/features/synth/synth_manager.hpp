@@ -20,10 +20,12 @@
 #include "SafeStart.h"
 #include "SynthEngine.h"
 #include "UsbMidiEvent.h"
+#include "program_table.hpp"
 #include "features/filesystem/littlefs_manager.hpp"
 #include "features/io/gpio_manager.hpp"
 #include "features/io/led_strip_manager.hpp"
 #include "features/midi/midi_router.hpp"
+#include "features/system/crash_report.hpp"
 
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     #include "features/audio/es8311_manager.hpp"
@@ -58,10 +60,11 @@ inline SynthEngine s_engine;
 inline QueueHandle_t s_presetChangedQueue = nullptr;
 inline QueueHandle_t s_liveParamQueue = nullptr;
 // Depth-1 "only the latest press matters" queue (xQueueOverwrite, like
-// s_presetChangedQueue) that hands a preset-nav direction (-1/+1) off to
-// s_presetNavTask - see step_preset()'s comment for why that FS-heavy work
+// s_presetChangedQueue) that hands a preset-nav direction (-1/+1) or a Program
+// Change (kSelectProgram + 1..128) off to s_presetNavTask - see step_preset()'s comment for why that FS-heavy work
 // can't run on the MIDI transport task that detects the button edge.
 inline QueueHandle_t s_presetNavQueue = nullptr;
+constexpr int kSelectProgram = 0x100;
 // esp_timer time of the last learned-CC master volume change not yet written
 // to DeviceSettings.json (0 = nothing pending). Set on the MIDI transport
 // task, persisted by preset_nav_task once the knob has rested for
@@ -110,6 +113,8 @@ inline void save_pending_state() {
     if (s_masterClockDirty.exchange(false)) synth::saveMasterClockToFs();
     if (s_gpioSettingsDirty.exchange(false)) Feature::IO::saveGpioSettingsToFs();
     Feature::Midi::save_if_changed();
+    programs::saveIfChanged();
+    Feature::Crash::save_if_changed();
 }
 
 /** @brief The live SynthEngine instance - valid once init() has returned successfully. */
@@ -452,17 +457,31 @@ inline bool step_preset(int direction) {
 }
 
 /**
+ * @brief Loads the preset that has this Program Change number (1..128). Nothing happens without one, and the
+ *        loaded preset plays on undisturbed. Same task as step_preset().
+ */
+inline void select_program(int number) {
+    char name[presetpaths::kMaxNameLen], active_name[presetpaths::kMaxNameLen] = {};
+    static char active_path[300];
+    if (!programs::name(number, name, sizeof(name))) return;
+    presetpaths::resolveActivePath(active_path, sizeof(active_path), active_name, sizeof(active_name));
+    if (strcmp(name, active_name) == 0 && !safestart::active()) return;
+    if (presetnames::List().indexOf(name) >= 0) request_preset_name(name);
+}
+
+/**
  * @brief Dedicated task for step_preset()'s filesystem work (own 4096-byte
  *        stack - see step_preset()'s comment on why usb_midi_task's 2048
  *        bytes crashed running this inline). Blocks on s_presetNavQueue and
- *        steps the preset on whatever direction (-1/+1) it wakes up with.
+ *        steps the preset on whatever direction (-1/+1) it wakes up with, or selects a program.
  */
 void preset_nav_task(void *) {
     int direction = 0;
     while (true) {
         // Wakes at least every 500 ms to persist a settled master volume (see s_masterVolumeDirtyUs).
         if (xQueueReceive(s_presetNavQueue, &direction, pdMS_TO_TICKS(500)) == pdTRUE) {
-            step_preset(direction);
+            if (direction > kSelectProgram) select_program(direction - kSelectProgram);
+            else step_preset(direction);
         }
         liveparam::freeRetired(); // JSON trees the render task has applied (LiveParamMsg.h)
         // Knob/Button changes to save with the preset (ParamJournal.hpp)
@@ -479,6 +498,8 @@ void preset_nav_task(void *) {
             if (s_masterClockDirty.exchange(false)) synth::saveMasterClockToFs();
             if (s_gpioSettingsDirty.exchange(false)) Feature::IO::saveGpioSettingsToFs();
             Feature::Midi::save_if_changed();
+            programs::saveIfChanged();
+            Feature::Crash::save_if_changed();
         }
     }
 }
@@ -534,8 +555,11 @@ inline void handleDeviceSettingsMidi(uint8_t status, uint8_t data1, uint8_t data
     // step above. A plain float store - the render task only reads it once per block.
     if (synth::hasLearnedMasterVolume() && static_cast<uint8_t>(ds.volumeCc) == data1 &&
         static_cast<uint8_t>(ds.volumeChannel) == channel) {
-        ds.volume = synth::clampDeviceVolume(static_cast<float>(data2) / 127.0f);
-        s_masterVolumeDirtyUs.store(nowUs);
+        if (ds.volumeTakeover.feed(channel << 8 | data1, data2, static_cast<int>(lroundf(ds.volume * 127.0f)),
+                                   static_cast<uint32_t>(nowUs / 1000))) {
+            ds.volume = synth::clampDeviceVolume(static_cast<float>(data2) / 127.0f);
+            s_masterVolumeDirtyUs.store(nowUs);
+        }
     }
 }
 
@@ -543,6 +567,10 @@ inline void handleDeviceSettingsMidi(uint8_t status, uint8_t data1, uint8_t data
 inline void dispatch_midi(uint8_t status, uint8_t data1, uint8_t data2) {
     s_engine.onMidiEvent(from_transport(status, data1, data2));
     handleDeviceSettingsMidi(status, data1, data2);
+    if ((status >> 4) == 0xC && Feature::Midi::program_change_for(status & 0x0F) && s_presetNavQueue != nullptr) {
+        const int command = kSelectProgram + 1 + (data1 & 0x7F);
+        xQueueOverwrite(s_presetNavQueue, &command);
+    }
 }
 
 namespace {
@@ -679,6 +707,7 @@ inline esp_err_t init() {
     // Also before the "no audio output" exit: the settings dialog needs the pin tables to set one up.
     synth::loadMasterClockFromFs();
     synth::loadDeviceSettingsFromFs();
+    programs::load();
     Feature::IO::loadGpioSettingsFromFs();
     Feature::IO::apply_gpio_settings(); // gpio_config() every configured pin before any preset's DigitalIn/DigitalOut render()s
     Feature::LedStrip::init(); // after the GPIO table, so it can refuse a pin already claimed there

@@ -3,7 +3,7 @@
 # Two firmware slots with one set of web files each, so that an update from the browser
 # (main/features/update/update_manager.hpp) never touches what is running: ota_0 belongs to www_0,
 # ota_1 to www_1, "otadata" says which one starts. A failed update falls back to the other slot.
-# "coredump" is reserved, nothing writes it yet.
+# "coredump" takes the core dump of a crash (main/features/system/crash_report.hpp).
 # "slave_fw" is a staging partition for the ESP32-C6 co-processor image, pushed to the
 # co-processor over the ESP-Hosted link by Feature::Hosted::OTA
 # (main/features/hosted/hosted_ota.hpp; see coprocessor_fw/README.md for how to build/stage it).

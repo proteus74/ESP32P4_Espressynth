@@ -28,6 +28,9 @@ Each build/EspressiveSynths-<image>.bin contains:
 build/espressynth-<image>-<version>.update is the same firmware for the browser update
 (Settings > Update): app, web files and coprocessor firmware, see
 main/features/update/update_manager.hpp for the format.
+
+build/espressynth-<image>-<version>.elf holds the debug symbols of the image, needed to evaluate a
+core dump (README "After a crash"). It is not published.
 """
 
 import hashlib
@@ -160,6 +163,10 @@ def bump_version(version):
 def find_app_bin(build_dir):
     """The app .bin of a build dir."""
     return build_dir / json.loads((build_dir / "project_description.json").read_text())["app_bin"]
+
+def find_app_elf(build_dir):
+    """The ELF file (debug symbols) of a build dir."""
+    return build_dir / json.loads((build_dir / "project_description.json").read_text())["app_elf"]
 
 def build_coprocessor():
     """Build the ESP32-C6 coprocessor firmware (board independent) and return its app .bin."""
@@ -366,6 +373,7 @@ def main():
             parts = board_parts(build_dir, coprocessor_bin)
             merge_binaries(parts, output)
             update = write_update(parts, name, board)
+            shutil.copyfile(find_app_elf(build_dir), update[0].with_suffix(".elf"))
             results[name] = output
             published[name] = (board, boards[board], rev, parts, update)
         except (OSError, ValueError, struct.error) as e:

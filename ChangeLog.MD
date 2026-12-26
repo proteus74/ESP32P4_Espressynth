@@ -4,6 +4,16 @@ Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokument
 
 ## [Unreleased]
 
+- Das Gerät ist im Netz unter seinem Namen erreichbar, ab Werk `http://espressynth.local`. Der Name folgt „Device Name“ in den Settings (klein geschrieben, Umlaute ausgeschrieben, sonst Bindestriche) und gilt sofort. Ist er schon vergeben, hängt das zweite Gerät `-2` an. Die gültige Adresse steht unter Settings > „Device Name“ und im Info-Fenster des Displays.
+- Program Change wählt das Preset: Schalter und Kanal unter Settings > „MIDI & Clock“ im Browser und am Display, ab Werk aus.
+  - Jedes Preset kann eine Nummer von 1 bis 128 haben. Vergeben wird sie im Browser unter „Program numbers“ (mit „Number all“) oder am Display über „•••“ > „Program number“. Die Preset-Liste am Display zeigt sie an.
+  - Die Nummern liegen auf dem Gerät, folgen dem Umbenennen und sind im Backup enthalten.
+- Nach einem Absturz, einem Hänger oder Unterspannung meldet das Gerät beim nächsten Start den Grund, am Display und im Browser. Der letzte Bericht steht unter Settings > „Last crash“. Dort lässt sich im Browser der Core-Dump herunterladen; er kann Teile des Speichers samt WLAN-Passwort enthalten. Es wird nichts von selbst verschickt.
+- Angelernte Regler für Master Tempo und Master Volume springen nicht mehr: Sie übernehmen erst, wenn sie den aktuellen Wert erreicht haben. Bis dahin zeigt ein Pfeil neben BPM oder Lautstärke, wohin der Regler muss.
+- Bekannte Bluetooth-Geräte lassen sich am Display vergessen („Forget“, zweites Tippen bestätigt).
+- Hüllkurven mit Kabel an „Rate Scale“ rechneten das erste Segment mit der Tonhöhe der vorigen Note. Behoben; solche Patches können beim Anschlag etwas anders klingen als bisher.
+- `tools/deploy.py` legt zu jedem Image die ELF-Datei nach `build/`. Sie wird gebraucht, um einen Core-Dump auszuwerten (README, „After a crash“).
+- Das alles ist auf dem JC1060P470C geprüft. Der Name im Netz über Ethernet, „Forget“ mit echten Bluetooth-Geräten und alle anderen Boards sind **nicht auf Hardware getestet**.
 - MIDI-Clock: Das Gerät folgt einer DAW oder einem Drumcomputer oder gibt selbst den Takt vor.
   - Play/Stop für das ganze Gerät: Knopf neben BPM im Browser und in der Seitenleiste des Displays. Der Clock-Node hat dafür den Ausgang „Run“; ein Sequencer mit „Run“ am Gate startet damit bei Schritt 1.
   - „Clock source: External“: Tempo, Start und Stop kommen vom ersten Sender. Schweigt er 2 Sekunden, übernimmt ein anderer. Fällt der Takt weg, läuft das letzte Tempo weiter und die Anzeige meldet „no clock“.

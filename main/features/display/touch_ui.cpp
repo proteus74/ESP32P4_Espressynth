@@ -49,7 +49,8 @@ struct Ui {
     lv_obj_t *save;             // saves the Knob/Button changes
     lv_obj_t *play;             // sidebar button of the play page
     lv_obj_t *transport;        // Play/Stop
-    lv_obj_t *bpm, *volume, *midi, *ip, *voices, *underruns, *psram, *sysram;
+    lv_obj_t *crash; // button on the settings page
+    lv_obj_t *bpm, *volume_label, *volume, *midi, *ip, *voices, *underruns, *psram, *sysram;
     lv_obj_t *core_label[2], *core_bar[2];
     lv_obj_t *autosave, *wifi, *wifi_status, *midi_page, *clock_page, *ssid, *password, *keyboard;
 } ui{};
@@ -332,6 +333,9 @@ void action_open_info(lv_event_t *)
     lv_obj_set_flex_grow(versions, 1);
     field(versions, "Version", FIRMWARE_VERSION);
     field(versions, "Git Commit", esp_app_get_description()->version);
+    char address[72];
+    ui_network_address(address, sizeof(address));
+    if (address[0] != '\0') field(versions, "Address in the network", address);
     lv_obj_t *logo = lv_image_create(head);
     lv_image_set_src(logo, "S:/www/static/img/jolabi-logo.png"); // stays empty without web files
     lv_obj_set_size(logo, 175, 70);                              // half the size of the file
@@ -423,7 +427,9 @@ void populate_presets()
         const uint16_t index = s_preset_rows[row - 1];
         const UiPresetEntry &preset = list.entries[index];
         lv_table_set_cell_value_fmt(table, row, 0, "%u", static_cast<unsigned>(index + 1));
-        lv_table_set_cell_value(table, row, 1, preset_label(preset));
+        const int program = preset.file_name[0] != '\0' ? ui_preset_program(preset.file_name) : 0;
+        if (program != 0) lv_table_set_cell_value_fmt(table, row, 1, "%s  " LV_SYMBOL_BULLET " PC %d", preset_label(preset), program);
+        else lv_table_set_cell_value(table, row, 1, preset_label(preset));
         lv_table_set_cell_value(table, row, 2, preset.description);
         lv_table_set_cell_value(table, row, 3, preset.author);
         lv_table_set_cell_value(table, row, kPresetMenuColumn, LV_SYMBOL_BULLET LV_SYMBOL_BULLET LV_SYMBOL_BULLET);
@@ -517,11 +523,9 @@ lv_obj_t *preset_popup_text(lv_obj_t *box, const char *text)
     return label;
 }
 
-// Cancel, or the red button that cannot be undone.
-void ask_preset(const char *text, const char *caption, lv_event_cb_t action)
+// Cancel and the button that does it; both close the popup.
+lv_obj_t *preset_popup_buttons(lv_obj_t *box, const char *caption, lv_event_cb_t action)
 {
-    lv_obj_t *box = preset_popup("Presets");
-    lv_obj_set_style_margin_bottom(preset_popup_text(box, text), 16, 0);
     lv_obj_t *row = ui_flex(lv_msgbox_get_content(box), LV_FLEX_FLOW_ROW, 12);
     lv_obj_set_width(row, LV_PCT(100));
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -535,8 +539,76 @@ void ask_preset(const char *text, const char *caption, lv_event_cb_t action)
     };
     button("Cancel");
     lv_obj_t *confirm = button(caption);
-    lv_obj_set_style_bg_color(confirm, UI_C_PANIC, 0);
     lv_obj_add_event_cb(confirm, action, LV_EVENT_CLICKED, nullptr);
+    return confirm;
+}
+
+// Cancel, or the red button that cannot be undone.
+void ask_preset(const char *text, const char *caption, lv_event_cb_t action)
+{
+    lv_obj_t *box = preset_popup("Presets");
+    lv_obj_set_style_margin_bottom(preset_popup_text(box, text), 16, 0);
+    lv_obj_set_style_bg_color(preset_popup_buttons(box, caption, action), UI_C_PANIC, 0);
+    ui_popup_show(box);
+}
+
+// ---- Program number: which Program Change message selects the preset s_naming_preset ----
+
+lv_obj_t *s_program_roller = nullptr, *s_program_owner = nullptr;
+int s_program_wanted = 0; // 0 = none
+
+void show_program_owner()
+{
+    char owner[64] = {};
+    const int number = static_cast<int>(lv_roller_get_selected(s_program_roller));
+    const bool taken = number > 0 && ui_program_owner(number, owner, sizeof(owner)) && strcmp(owner, s_naming_preset) != 0;
+    if (taken) lv_label_set_text_fmt(s_program_owner, "%d belongs to \"%s\"", number, owner);
+    else lv_label_set_text(s_program_owner, number == 0 ? "No Program Change selects this preset" : "");
+}
+
+void action_assign_program(lv_event_t *)
+{
+    s_program_wanted = static_cast<int>(lv_roller_get_selected(s_program_roller)); // the popup closes after this event
+    char owner[64] = {};
+    if (s_program_wanted == 0 || !ui_program_owner(s_program_wanted, owner, sizeof(owner)) || strcmp(owner, s_naming_preset) == 0) {
+        ui_preset_program_set(s_naming_preset, s_program_wanted);
+        return;
+    }
+    char text[224];
+    snprintf(text, sizeof(text), "Program number %d belongs to \"%s\". Give it to \"%s\"?", s_program_wanted, owner, s_naming_preset);
+    ask_preset(text, "Give", [](lv_event_t *) { ui_preset_program_set(s_naming_preset, s_program_wanted); });
+}
+
+void open_program_number()
+{
+    static char options[8 + 128 * 4] = {};
+    if (options[0] == '\0') {
+        size_t length = snprintf(options, sizeof(options), "None");
+        for (int number = 1; number <= 128; ++number) length += snprintf(options + length, sizeof(options) - length, "\n%d", number);
+    }
+    lv_obj_t *box = preset_popup("Program number");
+    preset_popup_text(box, s_naming_preset);
+    lv_obj_t *row = ui_flex(lv_msgbox_get_content(box), LV_FLEX_FLOW_ROW, 16);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    s_program_roller = lv_roller_create(row);
+    lv_obj_set_style_text_font(s_program_roller, &lv_font_montserrat_24, 0);
+    lv_obj_set_width(s_program_roller, 130);
+    lv_roller_set_options(s_program_roller, options, LV_ROLLER_MODE_NORMAL);
+    lv_roller_set_visible_row_count(s_program_roller, 3);
+    lv_roller_set_selected(s_program_roller, static_cast<uint32_t>(ui_preset_program(s_naming_preset)), LV_ANIM_OFF);
+    lv_obj_add_event_cb(s_program_roller, [](lv_event_t *) { show_program_owner(); }, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_t *texts = ui_flex(row, LV_FLEX_FLOW_COLUMN, 10, LV_FLEX_ALIGN_START);
+    lv_obj_set_height(texts, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(texts, 1);
+    s_program_owner = ui_label(texts, "", &lv_font_montserrat_16);
+    lv_obj_set_width(s_program_owner, LV_PCT(100));
+    lv_obj_t *hint = ui_label(texts, "Some programs count from 0: there, 0 selects number 1. "
+                                     "Switched on in Settings > MIDI & Clock.", &lv_font_montserrat_14);
+    lv_obj_set_width(hint, LV_PCT(100));
+    lv_obj_set_style_text_color(hint, UI_C_DIM, 0);
+    show_program_owner();
+    lv_obj_set_style_margin_bottom(row, 12, 0);
+    preset_popup_buttons(box, "Assign", action_assign_program);
     ui_popup_show(box);
 }
 
@@ -606,11 +678,13 @@ void action_save_as(lv_event_t *)
     open_name_page(false, s_loaded_preset > 0 ? preset_list().entries[s_loaded_preset].file_name : "");
 }
 
+constexpr intptr_t kMenuLoad = -1, kMenuProgram = -2; // the others are UiPresetAction
+
 void action_preset_menu(lv_event_t *e)
 {
     const auto choice = reinterpret_cast<intptr_t>(lv_event_get_user_data(e));
     if (s_preset_box != nullptr) ui_popup_close_async(s_preset_box);
-    if (choice < 0) {
+    if (choice == kMenuLoad) {
         if (ui_synth_load_preset(s_naming_preset)) action_back_to_main(nullptr);
     } else if (choice == UI_PRESET_RENAME) {
         char name[sizeof(s_naming_preset)];
@@ -618,6 +692,8 @@ void action_preset_menu(lv_event_t *e)
         open_name_page(true, name);
     } else if (choice == UI_PRESET_DUPLICATE) {
         start_file_action(UI_PRESET_DUPLICATE, s_naming_preset);
+    } else if (choice == kMenuProgram) {
+        open_program_number();
     } else if (choice == UI_PRESET_DELETE) {
         char text[128];
         snprintf(text, sizeof(text), "Delete \"%s\"? This cannot be undone.", s_naming_preset);
@@ -641,9 +717,10 @@ void open_preset_menu(const UiPresetEntry &preset)
         lv_obj_add_event_cb(button, action_preset_menu, LV_EVENT_CLICKED, reinterpret_cast<void *>(choice));
     };
     const bool named = preset.file_name[0] != '\0';
-    item(LV_SYMBOL_PLAY, "Load", -1);
+    item(LV_SYMBOL_PLAY, "Load", kMenuLoad);
     if (named) item(LV_SYMBOL_EDIT, "Rename", UI_PRESET_RENAME);
     item(LV_SYMBOL_COPY, "Duplicate", UI_PRESET_DUPLICATE);
+    if (named) item(LV_SYMBOL_LIST, "Program number", kMenuProgram);
     if (named) item(LV_SYMBOL_TRASH, "Delete", UI_PRESET_DELETE);
     ui_popup_show(box);
 }
@@ -863,6 +940,11 @@ void update_runtime_labels()
         names_sequence = sequence;
         request_data(DataKind::Presets);
     }
+    static uint32_t programs_sequence = 0;
+    if (const uint32_t sequence = ui_preset_programs_sequence(); sequence != programs_sequence) {
+        programs_sequence = sequence;
+        if (s_presets_ready) populate_presets();
+    }
     apply_data_results();
     if (const int loaded = static_cast<int>(synth.preset_number) - 1; loaded != s_loaded_preset) {
         s_loaded_preset = loaded;
@@ -880,8 +962,11 @@ void update_runtime_labels()
     if (const int page = cached_page_index(s_page_id); page >= 0) set_label_text(ui.page, s_tab_list->titles[page]);
     set_label_fmt(ui.voices, "Voices: %u / %u", synth.active_voices, synth.maximum_voices);
     set_label_fmt(ui.underruns, "Underruns: %lu", static_cast<unsigned long>(synth.underruns));
+    // The arrow: where a learned controller has to go before it takes over.
+    const auto arrow = [](int direction) { return direction > 0 ? " " LV_SYMBOL_UP : direction < 0 ? " " LV_SYMBOL_DOWN : ""; };
     if (synth.clock_missing) set_label_text(ui.bpm, "no clock");
-    else set_label_fmt(ui.bpm, "%.2f BPM", static_cast<double>(synth.master_clock_bpm));
+    else set_label_fmt(ui.bpm, "%.2f BPM%s", static_cast<double>(synth.master_clock_bpm), arrow(synth.tempo_direction));
+    set_label_fmt(ui.volume_label, "Vol%s", synth.volume_direction != 0 ? arrow(synth.volume_direction) : ":");
     if (lv_obj_has_state(ui.transport, LV_STATE_CHECKED) != synth.transport_running) {
         lv_obj_set_state(ui.transport, LV_STATE_CHECKED, synth.transport_running);
         lv_label_set_text(lv_obj_get_child(ui.transport, 0), synth.transport_running ? LV_SYMBOL_STOP : LV_SYMBOL_PLAY);
@@ -1081,6 +1166,9 @@ lv_obj_t *s_ble_box = nullptr, *s_ble_status = nullptr, *s_ble_scan = nullptr, *
 UiBleState *s_ble = nullptr;    // [0] as shown, [1] scratch; PSRAM, allocated on first use
 char s_ble_target[sizeof(UiBleDevice::mac)] = {}; // being connected
 bool s_ble_failed = false;
+char s_ble_forget[18] = {}; // asked once for this device: the second tap forgets it
+int64_t s_ble_forget_until_us = 0;
+bool s_ble_rebuild = false;
 int64_t s_ble_poll_us = 0;
 
 void ble_action(UiBleAction action, const char *mac = "")
@@ -1124,6 +1212,19 @@ void populate_ble()
                 ble_action(d.autoconnect ? UI_BLE_AUTO_OFF : UI_BLE_AUTO_ON, d.mac);
             });
             lv_obj_set_state(automatic, LV_STATE_CHECKED, device.autoconnect);
+            const bool asked = strcmp(device.mac, s_ble_forget) == 0;
+            lv_obj_t *forget = button(asked ? "Sure?" : "Forget", 80, [](lv_event_t *e) {
+                const UiBleDevice &d = s_ble->devices[reinterpret_cast<uintptr_t>(lv_event_get_user_data(e))];
+                if (strcmp(d.mac, s_ble_forget) == 0) {
+                    s_ble_forget[0] = '\0';
+                    ble_action(UI_BLE_FORGET, d.mac);
+                } else {
+                    snprintf(s_ble_forget, sizeof(s_ble_forget), "%s", d.mac);
+                    s_ble_forget_until_us = esp_timer_get_time() + 3000000;
+                }
+                s_ble_rebuild = true;
+            });
+            if (asked) lv_obj_set_style_bg_color(forget, UI_C_PANIC, 0);
         }
         button(device.connected ? "Disconnect" : "Connect", 116, [](lv_event_t *e) {
             const UiBleDevice &d = s_ble->devices[reinterpret_cast<uintptr_t>(lv_event_get_user_data(e))];
@@ -1138,12 +1239,17 @@ void ble_tick()
 {
     if (s_ble_box == nullptr) return;
     const int64_t now_us = esp_timer_get_time();
-    if (now_us - s_ble_poll_us < 300000) return;
+    if (s_ble_forget[0] != '\0' && now_us > s_ble_forget_until_us) {
+        s_ble_forget[0] = '\0';
+        s_ble_rebuild = true;
+    }
+    if (!s_ble_rebuild && now_us - s_ble_poll_us < 300000) return;
     const bool first = lv_obj_get_child_count(s_ble_list) == 0;
     s_ble_poll_us = now_us;
     UiBleState &next = s_ble[1];
     ui_ble_state(&next);
-    if (first || next.count != s_ble->count || memcmp(next.devices, s_ble->devices, sizeof(next.devices)) != 0) {
+    if (first || s_ble_rebuild || next.count != s_ble->count || memcmp(next.devices, s_ble->devices, sizeof(next.devices)) != 0) {
+        s_ble_rebuild = false;
         *s_ble = next;
         populate_ble();
     }
@@ -1172,6 +1278,7 @@ void action_open_ble(lv_event_t *)
         s_ble = static_cast<UiBleState *>(heap_caps_calloc(2, sizeof(UiBleState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (s_ble == nullptr) return;
     s_ble_box = create_popup("Bluetooth", true);
+    s_ble_forget[0] = '\0';
     lv_obj_add_event_cb(s_ble_box, [](lv_event_t *) { s_ble_box = nullptr; }, LV_EVENT_DELETE, nullptr);
     lv_obj_t *content = lv_msgbox_get_content(s_ble_box);
     lv_obj_t *head = ui_flex(content, LV_FLEX_FLOW_ROW, 8);
@@ -1224,7 +1331,7 @@ void midi_tick()
 // ---- MIDI & Clock page ----
 
 lv_obj_t *s_midi_switches[UI_MIDI_SWITCHES] = {};
-lv_obj_t *s_restart = nullptr;
+lv_obj_t *s_restart = nullptr, *s_program_channel = nullptr;
 
 bool port_unchanged() { return ((ui_midi_switches() >> UI_MIDI_COMPUTER_PORT) & 1) == ui_midi_computer_port_active(); }
 
@@ -1238,6 +1345,8 @@ void clock_tick()
         const bool on = ((switches >> i) & 1) != 0;
         if (control != nullptr && lv_obj_has_state(control, LV_STATE_CHECKED) != on) lv_obj_set_state(control, LV_STATE_CHECKED, on);
     }
+    if (const int channel = ui_midi_program_channel(); channel == 0) set_label_text(s_program_channel, "All ch.");
+    else set_label_fmt(s_program_channel, "Ch. %d", channel);
     const bool flashing = port_unchanged();
     const bool hidden = flashing && !ui_midi_computer_port_active();
     if (lv_obj_has_flag(s_restart, LV_OBJ_FLAG_HIDDEN) != hidden) lv_obj_set_flag(s_restart, LV_OBJ_FLAG_HIDDEN, hidden);
@@ -1265,6 +1374,44 @@ void action_midi_volume(lv_event_t *e)
     ui_master_volume_set(lv_slider_get_value(s_midi_volume) / 100.0f, code != LV_EVENT_VALUE_CHANGED);
 }
 
+// ---- After a crash ----
+
+void action_open_crash(lv_event_t *)
+{
+    UiCrash crash;
+    if (!ui_crash_report(&crash)) return; // deleted in the browser meanwhile
+    lv_obj_t *box = create_popup("Last crash", true);
+    const auto line = [box](const char *text, const lv_font_t *font) {
+        lv_obj_t *label = ui_label(lv_msgbox_get_content(box), text, font);
+        lv_obj_set_width(label, LV_PCT(100));
+        return label;
+    };
+    line(crash.title, &lv_font_montserrat_18);
+    if (crash.detail[0] != '\0') line(crash.detail, &lv_font_montserrat_16);
+    line(crash.facts, &lv_font_montserrat_16);
+    lv_obj_t *hint = line("The browser can download the core dump and delete this report.", &lv_font_montserrat_14);
+    lv_obj_set_style_text_color(hint, UI_C_DIM, 0);
+    ui_popup_show(box);
+}
+
+// Once after the start that followed a crash; a tap opens the details.
+void show_crash_hint()
+{
+    UiCrash crash;
+    if (!ui_crash_report(&crash) || !crash.fresh) return;
+    char text[128];
+    snprintf(text, sizeof(text), LV_SYMBOL_WARNING "  %s. Tap for details.", crash.title);
+    lv_obj_t *hint = ui_button(lv_layer_top(), text, &lv_font_montserrat_16);
+    lv_obj_set_size(hint, LV_SIZE_CONTENT, 44);
+    lv_obj_set_style_pad_hor(hint, 16, 0);
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -kStatusHeight - 8);
+    lv_obj_add_event_cb(hint, [](lv_event_t *e) {
+        lv_obj_delete_async(lv_event_get_target_obj(e));
+        action_open_crash(nullptr);
+    }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_delete_delayed(hint, 10000);
+}
+
 // Only while the settings page is shown: follow the Autosave setting (it can change in the
 // web UI too) and the open Bluetooth popup.
 void settings_tick()
@@ -1273,6 +1420,8 @@ void settings_tick()
     const bool autosave = ui_autosave_get();
     if (lv_obj_has_state(ui.autosave, LV_STATE_CHECKED) != autosave)
         lv_obj_set_state(ui.autosave, LV_STATE_CHECKED, autosave);
+    const bool no_crash = !ui_crash_report(nullptr);
+    if (lv_obj_has_flag(ui.crash, LV_OBJ_FLAG_HIDDEN) != no_crash) lv_obj_set_flag(ui.crash, LV_OBJ_FLAG_HIDDEN, no_crash);
     ble_tick();
 }
 
@@ -1588,7 +1737,7 @@ void build_main_screen()
     lv_obj_t *tempo = status_column(status, 104);
     ui.bpm = ui_line(tempo, &lv_font_montserrat_12, 104);
     lv_obj_t *volume = status_row(tempo);
-    ui_label(volume, "Vol:", &lv_font_montserrat_12);
+    ui.volume_label = ui_label(volume, "Vol:", &lv_font_montserrat_12);
     ui.volume = status_meter(volume, 70);
     status_pair(status, 110, LV_TEXT_ALIGN_LEFT, ui.midi, ui.ip);
     status_pair(status, 100, LV_TEXT_ALIGN_RIGHT, ui.voices, ui.underruns);
@@ -1776,6 +1925,7 @@ void build_clock_screen()
         {UI_MIDI_SEND_PLAYED, "Send played notes", "From the Play page, the pads and the browser keyboard"},
         {UI_MIDI_THRU, "MIDI thru", "Incoming notes go on to the other connections"},
         {UI_MIDI_CC_FEEDBACK, "CC feedback", "Learned values back to the controllers. Some keyboards crash from it"},
+        {UI_MIDI_PROGRAM_CHANGE, "Program Change", "Loads the preset with that program number"},
         {UI_MIDI_COMPUTER_PORT, "USB port as MIDI", "For a computer, instead of console and flashing. After a restart"},
     };
     for (const Line &line : kLines) {
@@ -1799,6 +1949,19 @@ void build_clock_screen()
         lv_obj_set_flex_grow(hint, 1);
         lv_obj_set_style_text_color(hint, UI_C_DIM, 0);
         lv_label_set_text(hint, line.hint);
+        if (line.which != UI_MIDI_PROGRAM_CHANGE) continue;
+        const auto step = [row](const char *symbol, intptr_t by) {
+            lv_obj_t *button = ui_button(row, symbol, &lv_font_montserrat_18);
+            lv_obj_set_size(button, 52, 44);
+            lv_obj_add_event_cb(button, [](lv_event_t *e) {
+                const int step = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+                ui_midi_program_channel_set((ui_midi_program_channel() + step + 17) % 17); // 0 = all, 1..16
+                clock_tick();
+            }, LV_EVENT_CLICKED, reinterpret_cast<void *>(by));
+        };
+        step(LV_SYMBOL_MINUS, -1);
+        s_program_channel = ui_line(row, &lv_font_montserrat_18, 70, LV_TEXT_ALIGN_CENTER);
+        step(LV_SYMBOL_PLUS, 1);
     }
     s_restart = ui_button(body, "", &lv_font_montserrat_18);
     lv_obj_set_size(s_restart, 300, 48);
@@ -1830,6 +1993,7 @@ void build_settings_screen()
         lv_obj_t *button = ui_button(topics, text, &lv_font_montserrat_24);
         lv_obj_set_size(button, 244, 90);
         lv_obj_add_event_cb(button, action, LV_EVENT_CLICKED, nullptr);
+        return button;
     };
     if (ui_wifi_available()) {
         build_wifi_screen();
@@ -1842,6 +2006,8 @@ void build_settings_screen()
         build_clock_screen();
         topic(LV_SYMBOL_LOOP "  MIDI & Clock", action_open_clock);
     }
+    ui.crash = topic(LV_SYMBOL_WARNING "  Last crash", action_open_crash);
+    lv_obj_add_flag(ui.crash, LV_OBJ_FLAG_HIDDEN);
 }
 
 } // namespace
@@ -1917,6 +2083,8 @@ void show_preset_list()
 
 void start()
 {
+    // On the LVGL task: the caller draws the first frame on the main task, whose stack is too small to draw the hint too.
+    lv_async_call([](void *) { show_crash_hint(); }, nullptr);
     if (s_timer != nullptr) return;
     update_runtime_labels();
     s_timer = lv_timer_create(timer_callback, 33, nullptr);

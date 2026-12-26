@@ -15,6 +15,7 @@
 #if defined(CONFIG_APP_ENABLE_WIFI) || defined(CONFIG_APP_ENABLE_ETHERNET)
     #include "esp_event.h"
     #include "esp_netif.h"
+    #include "features/net/mdns_name.hpp"
 #endif
 
 #if defined(CONFIG_APP_ENABLE_WIFI) || defined(CONFIG_APP_ENABLE_BLUETOOTH)
@@ -57,6 +58,7 @@
 #endif
 
 #include "features/midi/midi_router.hpp"
+#include "features/system/crash_report.hpp"
 
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     #include "features/audio/es8311_manager.hpp"
@@ -208,6 +210,7 @@ inline void init() {
     const esp_err_t nvs_err = Board::init_nvs();
     if (nvs_err != ESP_OK) ESP_LOGW(TAG, "NVS unavailable: %s", esp_err_to_name(nvs_err));
 
+    Feature::Crash::init();
     Feature::Midi::load();
     ESP_ERROR_CHECK(Board::init());
 
@@ -272,6 +275,8 @@ inline void init() {
     if (event_loop_err != ESP_OK && event_loop_err != ESP_ERR_INVALID_STATE) {
         ESP_LOGW(TAG, "esp_event_loop_create_default() failed: %s", esp_err_to_name(event_loop_err));
     }
+    synth::loadDeviceSettingsFromFs(); // the name; the synth engine loads the rest again
+    Feature::Net::init();
 #endif
 
 #if defined(CONFIG_APP_ENABLE_SYNTH)

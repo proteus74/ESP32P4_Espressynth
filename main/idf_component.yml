@@ -1,5 +1,6 @@
 dependencies:
   espressif/cjson: "*"
+  espressif/mdns: "^1.8.0"
   espressif/esp_codec_dev: ^1.6.2
   # WS2812 LED string via RMT. See main/features/io/led_strip_manager.hpp.
   espressif/led_strip: ^3.0.0

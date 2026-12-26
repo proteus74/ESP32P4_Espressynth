@@ -48,10 +48,16 @@ public:
             current_ = levels_[3];
         }
         initialized_ = true;
+        if (gateFresh_) startSegment();
     }
+
+    // Until the first block after a gate, new times and levels also apply to the segment it started: a note's
+    // pitch and velocity reach the envelope only after its gate, and cables from other nodes only with that block.
+    void settle() { gateFresh_ = false; }
 
     void gateOn()
     {
+        gateFresh_ = true;
         phase_ = Phase::Running;
         gateNumber_ = ++g_envelopeGateCount;
         segmentIndex_ = 0;
@@ -60,6 +66,7 @@ public:
 
     void gateOff()
     {
+        gateFresh_ = true;
         phase_ = Phase::Release;
         gateNumber_ = ++g_envelopeGateCount;
         segmentIndex_ = 3;
@@ -183,7 +190,7 @@ private:
     uint32_t segmentLength_ = 1, gateNumber_ = 0;
     uint8_t segmentIndex_ = 0;
     Phase phase_ = Phase::Idle;
-    bool initialized_ = false;
+    bool initialized_ = false, gateFresh_ = false;
 };
 
 struct DxEnvelopeState
@@ -241,6 +248,7 @@ inline void render(NodeInstance &inst, size_t frames)
 {
     auto &state = *inst.dxEnvelope;
     updateParameters(inst);
+    state.scheduler.settle();
 
     // "gate" (Port-Index 8, real but control-only audio-rate port, see
     // PortTables.h) - lets a non-MIDI source (e.g. a CV Step-Arpeggiator's

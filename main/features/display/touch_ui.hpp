@@ -13,6 +13,7 @@ typedef struct UiSynthStatus {
     float master_clock_bpm;
     bool transport_running, clock_missing; // Play/Stop | external clock chosen, but none arrives
     float master_volume; // 0..1, DeviceSettings volume
+    int8_t tempo_direction, volume_direction; // 1 up, -1 down: where the learned controller has to go (SoftTakeover.h)
     uint16_t active_voices;
     uint16_t maximum_voices;
     uint16_t preset_number;
@@ -149,6 +150,20 @@ uint32_t ui_layout_sequence(void);
 bool ui_read_knob_activity(KnobActivity *activity);
 bool oled_read_knob_activity(KnobActivity *activity);
 void ui_network_ip(char *out, size_t out_size);
+void ui_network_address(char *out, size_t out_size); // "espressynth.local", "" = none
+
+// Program numbers 1..128 of the presets (program_table.hpp), 0 = none. The file is written later.
+int ui_preset_program(const char *name);
+bool ui_program_owner(int number, char *out, size_t out_size);
+void ui_preset_program_set(const char *name, int number); // takes the number away from another preset
+uint32_t ui_preset_programs_sequence(void);
+
+// What ended the last run, if that was not on purpose (crash_report.hpp).
+typedef struct UiCrash {
+    bool fresh; // it was the run right before this one
+    char title[48], detail[128], facts[160];
+} UiCrash;
+bool ui_crash_report(UiCrash *out); // false: nothing to report. out may be NULL
 bool ui_list_presets(UiPresetList *list);
 bool ui_synth_load_preset(const char *name);
 bool ui_safe_start(void); // nothing is loaded, see SafeStart.h
@@ -181,11 +196,13 @@ void ui_synth_step_preset(int direction);
 // Play/Stop and the switches of the MIDI & Clock page (features/midi/midi_settings.hpp).
 typedef enum {
     UI_MIDI_COMPUTER_PORT, UI_MIDI_EXTERNAL_CLOCK, UI_MIDI_SEND_CLOCK, UI_MIDI_SEND_PLAYED, UI_MIDI_THRU,
-    UI_MIDI_CC_FEEDBACK, UI_MIDI_SWITCHES
+    UI_MIDI_CC_FEEDBACK, UI_MIDI_PROGRAM_CHANGE, UI_MIDI_SWITCHES
 } UiMidiSwitch;
 void ui_transport_run(bool run);
 uint8_t ui_midi_switches(void); // bit n = UiMidiSwitch n is on
 void ui_midi_switch_set(UiMidiSwitch which, bool on);
+int ui_midi_program_channel(void); // 0 = all, 1..16
+void ui_midi_program_channel_set(int channel);
 bool ui_midi_has_computer_port(void);
 bool ui_midi_computer_port_active(void); // what this start uses
 void ui_restart(bool for_flashing);      // for_flashing: the USB port is the console for one start
@@ -229,7 +246,7 @@ typedef struct UiBleState { // compared bytewise
     uint8_t count;
     UiBleDevice devices[UI_BLE_CAPACITY]; // known ones first, then those found by the last scan
 } UiBleState;
-typedef enum { UI_BLE_SCAN, UI_BLE_CONNECT, UI_BLE_DISCONNECT, UI_BLE_AUTO_ON, UI_BLE_AUTO_OFF } UiBleAction;
+typedef enum { UI_BLE_SCAN, UI_BLE_CONNECT, UI_BLE_DISCONNECT, UI_BLE_AUTO_ON, UI_BLE_AUTO_OFF, UI_BLE_FORGET } UiBleAction;
 bool ui_ble_available(void); // firmware built with Bluetooth
 void ui_ble_state(UiBleState *out);
 bool ui_ble_action(UiBleAction action, const char *mac); // only starts it: watch the state

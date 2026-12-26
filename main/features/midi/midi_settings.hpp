@@ -21,8 +21,9 @@ enum Flag : uint8_t {
     kSendPlayed = 1 << 3, // notes of the play page, the pads and the browser keyboard
     kThru = 1 << 4,
     kCcFeedback = 1 << 5, // values of learned controls back to the controllers
+    kProgramChange = 1 << 6, // Program Change selects the preset with that number (features/synth/program_table.hpp)
 };
-constexpr uint8_t kAllFlags = 0x3F;
+constexpr uint8_t kAllFlags = 0x7F;
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_MIDI)
 constexpr bool kHasComputerPort = true;
@@ -32,12 +33,13 @@ constexpr bool kHasComputerPort = false;
 
 namespace detail {
 inline std::atomic<uint8_t> s_flags{0};
+inline std::atomic<uint8_t> s_program_channel{0}; // 0 = all, else 1..16
 inline std::atomic<bool> s_dirty{false};
 inline bool s_computer_port_active = false; // what this start uses
 // Survives esp_restart(), random after power-on.
 RTC_NOINIT_ATTR inline uint32_t s_console_once;
 constexpr uint32_t kConsoleOnce = 0x434F4E31;
-constexpr const char *kNamespace = "midi", *kKey = "flags";
+constexpr const char *kNamespace = "midi", *kKey = "flags", *kChannelKey = "pcChannel";
 } // namespace detail
 
 inline uint8_t flags() { return detail::s_flags.load(std::memory_order_relaxed); }
@@ -53,12 +55,26 @@ inline void set_flags(uint8_t mask, uint8_t values) {
     if (((before ^ values) & mask) != 0) detail::s_dirty.store(true);
 }
 
+inline int program_channel() { return detail::s_program_channel.load(std::memory_order_relaxed); }
+
+/** @brief Channel for Program Change: 0 = all, else 1..16. */
+inline void set_program_channel(int channel) {
+    if (channel < 0 || channel > 16) return;
+    if (detail::s_program_channel.exchange(static_cast<uint8_t>(channel)) != channel) detail::s_dirty.store(true);
+}
+
+/** @brief True if a Program Change on this channel (0..15) selects a preset. */
+inline bool program_change_for(uint8_t channel) {
+    return enabled(kProgramChange) && (program_channel() == 0 || program_channel() == channel + 1);
+}
+
 inline void save_if_changed() {
     if (!detail::s_dirty.exchange(false)) return;
     nvs_handle_t nvs = 0;
     esp_err_t err = nvs_open(detail::kNamespace, NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
         err = nvs_set_u8(nvs, detail::kKey, flags());
+        if (err == ESP_OK) err = nvs_set_u8(nvs, detail::kChannelKey, static_cast<uint8_t>(program_channel()));
         if (err == ESP_OK) err = nvs_commit(nvs);
         nvs_close(nvs);
     }
@@ -68,13 +84,15 @@ inline void save_if_changed() {
 /** @brief Call once at boot, after NVS and before the USB port is set up. */
 inline void load() {
     nvs_handle_t nvs = 0;
-    uint8_t stored = 0;
+    uint8_t stored = 0, channel = 0;
     if (nvs_open(detail::kNamespace, NVS_READONLY, &nvs) == ESP_OK) {
         nvs_get_u8(nvs, detail::kKey, &stored); // stays 0 when never saved
+        nvs_get_u8(nvs, detail::kChannelKey, &channel);
         nvs_close(nvs);
     }
     if (!kHasComputerPort) stored &= static_cast<uint8_t>(~kComputerPort);
     detail::s_flags.store(stored & kAllFlags);
+    detail::s_program_channel.store(channel <= 16 ? channel : 0);
     detail::s_computer_port_active = (stored & kComputerPort) != 0 && detail::s_console_once != detail::kConsoleOnce;
     detail::s_console_once = 0;
 }

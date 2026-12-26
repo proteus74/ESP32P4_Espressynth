@@ -10,6 +10,7 @@ const SWITCHES = [
   ["sendPlayed", "Send played notes", "Notes from the display's Play page and pads and from the keyboard in the browser."],
   ["thru", "MIDI thru", "Passes incoming notes, controllers, pitch bend and program changes on to the other connections, never back to the sender."],
   ["ccFeedback", "CC feedback", "Sends the value of a learned control back to the controllers, for motor faders and LED rings. Some keyboards crash from it: switch it off again if yours does."],
+  ["programChange", "Program Change selects preset", "An incoming Program Change loads the preset with that number, see “Program numbers” below. Changes that are not saved are treated as with Previous/Next preset."],
 ];
 
 // deps: { send(run), showToast(text), onChange() }
@@ -47,6 +48,8 @@ export function createMidiClock(deps) {
   const box = $("midiSwitches");
   const source = $("midiClockSource");
   const port = $("midiUsbPort");
+  const channel = $("midiProgramChannel");
+  channel.append(...Array.from({ length: 17 }, (_, i) => new Option(i === 0 ? "All" : String(i), String(i))));
   const boxes = new Map();
   for (const [key, label, hint] of SWITCHES) {
     const row = document.createElement("label");
@@ -65,12 +68,14 @@ export function createMidiClock(deps) {
     boxes.set(key, input);
   }
   source.addEventListener("change", () => save({ externalClock: source.value === "external" }));
+  channel.addEventListener("change", () => save({ programChannel: Number(channel.value) }));
   port.addEventListener("change", () => save({ computerPort: port.value === "midi" }));
 
   function show(settings) {
     boxes.forEach((input, key) => { input.checked = settings[key] === true; });
     source.value = settings.externalClock ? "external" : "internal";
     port.value = settings.computerPort ? "midi" : "console";
+    channel.value = String(settings.programChannel ?? 0);
     $("midiUsbPortRow").hidden = !settings.hasComputerPort;
     $("midiRestart").hidden = settings.computerPort === settings.computerPortActive;
     $("midiFlashing").hidden = !settings.computerPortActive;

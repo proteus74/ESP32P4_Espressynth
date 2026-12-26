@@ -152,6 +152,16 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 3.0.3
+  espressif/mdns:
+    component_hash: b679eafd0acae2066e2645bd91d073e33ca5be515e2545cd3c4e55a3e3bce3cb
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.13.1
   espressif/wifi_remote_over_eppp:
     component_hash: 1fd6968af20f0b19e421f6b519b0a8caf81d689afc3783b564c28559e45f66ef
     dependencies:
@@ -222,10 +232,11 @@ direct_dependencies:
 - espressif/esp_lvgl_port
 - espressif/esp_wifi_remote
 - espressif/led_strip
+- espressif/mdns
 - joltwallet/littlefs
 - jonlidgard/wm8960
 - lvgl/lvgl
 - waveshare/esp_lcd_jd9365_10_1
-manifest_hash: 9fddbe9eb9ec635644eccc3dcb7894d17c9b1c5247e81aab09cf1a28eeb3df08
+manifest_hash: 7627ea08e34ca84b253ff3dd4b99b4730e6393aca94ec4b3cafc1fb0fa2f9219
 target: esp32p4
 version: 3.0.0
