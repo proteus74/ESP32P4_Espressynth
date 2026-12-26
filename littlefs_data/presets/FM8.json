@@ -359,7 +359,7 @@
         {
           "id": "widget-5",
           "type": "ns4168-out",
-          "label": "I2S-Out",
+          "label": "Speaker-Out",
           "ui": {
             "x": 440,
             "y": -240,

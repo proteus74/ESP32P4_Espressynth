@@ -15,7 +15,7 @@ Built with ESP-IDF 6.1 · [Apache License 2.0](LICENSE)
 - **Low latency**: about 11 ms from MIDI note-on to sound with the default settings (calculated, no underruns measured). See [Audio and latency](#audio-and-latency).
 - **Polyphony** through the Midi-In node, with MIDI key filtering.
 - **MIDI in** from USB devices (host), BLE MIDI, and a computer over USB (device mode).
-- **Audio out** through ES8311 and WM8960 codecs, I2S DACs and amps (NS4168, PCM5102, MAX98357A) or USB Audio Class 2.0, plus **CV and gate** through external modules.
+- **Audio out** through ES8311, WM8960 and ES8388 codecs, I2S DACs and amps (NS4168, PCM5102, MAX98357A) or USB Audio Class 2.0, plus **CV and gate** through external modules.
 - **Build patches with an AI assistant** over [MCP](documentation/MCP.md): "build me a bass, then play a scale".
 - **Safe start**: a bad preset or a lost network cannot lock you out of the device.
 - **Browser preview**: the editor also renders the patch in the browser with a port of the firmware's engine.
@@ -35,7 +35,8 @@ Board data sheets and schematics are in [documentation/Boards](documentation/Boa
 
 Add-on hardware is not tied to a board or a build: every image contains all drivers. Switch it on and choose its pins in the web UI under **Settings > Hardware**; audio, I2C and WS2812 changes take effect after a restart.
 
-- WM8960 codec HAT, I2S DAC or amp (PCM5102, MAX98357A, NS4168) or PDM microphone
+- One external audio chip: I2S DAC or amp (PCM5102, MAX98357A, NS4168), WM8960 codec or ES8388 codec (not yet run on hardware)
+- PDM microphone
 - DFRobot ADS1115 (CV in, 0-10 V) and GP8413 (CV out, 2 channels, 15 bit)
 - WS2812 LEDs and GPIO in/out nodes
 
@@ -61,6 +62,8 @@ idf.py build
 idf.py -p <COM-Port> flash
 idf.py monitor
 ```
+
+`python flash_all.py [<COM-Port>]` builds and writes everything in one go: P4 firmware, C6 co-processor firmware, web editor and the LittleFS data (presets, FM8 banks) from `littlefs_data/`. **Presets, samples and SoundFonts saved on the board are replaced**; settings (NVS) are kept. To update a board without touching its data, use `idf.py flash` and `python flashweb.py`.
 
 `python tools/deploy.py` builds the same merged image as in option A for the board chosen in menuconfig (`build/EspressiveSynths-<board>.bin`). `python tools/deploy.py --all` builds release images for all boards except Custom; the JC boards exist with both ESP32-P4 silicon generations and get one image each (`<board>_v1`, `<board>_v3`), because an image built for v3.x does not boot on a v1.x chip and vice versa.
 
@@ -101,7 +104,7 @@ The [web editor guide](documentation/WebEditor.md) covers menus, canvas controls
 | Math and logic | Adder, Multiplier, Divide, Frequency Divider, Counter, Abs, Value Mapper, Logic AND/OR/XOR/NOT |
 | Effects | Reverb Light, Chorus, Delay, Bitcrusher, Wave Folder, Overdrive, Envelope Follower, Pan |
 | Mixing and output | Gain, Mixer, Linked Input/Output (1, 4 or 8 channels) |
-| External audio | Audio-Out, USB-Out, ES8311-Out, WM8960-Out, I2S-Out, Mic-In, WM8960-In |
+| External audio | Audio-Out, USB-Out, ES8311-Out, Speaker-Out (CrowPanel), External I2S-Out, External I2S-In, Mic-In |
 | Meters and misc | Annotation, Debug, Voltmeter, VU Meter, Oscilloscope, Spectrum |
 | External hardware | CV-In, CV-Out, Digital-In, Digital-Out, RGB LED |
 
@@ -120,7 +123,7 @@ Audio runs at a fixed 44.1 kHz. Output latency is the sum of two stages, both se
 
 That gives roughly 11 ms from a USB-MIDI note-on to sound (calculated). The render task keeps to its time budget per block; the status bar's *Underruns* counter should stay at 0. How the defaults were chosen and measured: [documentation/audio-latency.md](documentation/audio-latency.md). RAM use and PSRAM placement: [documentation/memory.md](documentation/memory.md).
 
-The WM8960 codec also has a small runtime API (`Feature::Audio::WM8960` in `main/features/audio/wm8960_manager.hpp`) for headphone and speaker volume, DAC and ADC trim, line-input gain, mic boost and mic bias. The chip's control interface is write-only, so the getters return the last commanded value.
+A WM8960 or ES8388 is adjusted under **Codec controls** in **Settings > Hardware > Audio & I2C**: input, input gain, mic boost and bias (WM8960), ADC volume, headphone and speaker level. Changes work at once and are kept on the device, not in the preset. **Scan I2C** in the same dialog lists every address that answers, which quickly shows a wiring fault.
 
 ## Reliability
 
@@ -206,7 +209,7 @@ Recent changes (full list in [ChangeLog.MD](ChangeLog.MD), written in German):
 
 - MCP server: AI assistants can build and play patches through the editor.
 - Parameter journal for knobs and buttons changed on the device.
-- Add-on hardware (WM8960, I2S DACs and amps, PDM microphone, second I2C bus, CV modules) is set up in the web UI instead of menuconfig and works with the ready-made images.
+- Add-on hardware (WM8960 and ES8388 codecs with live codec controls, I2S DACs and amps, PDM microphone, second I2C bus, CV modules) is set up in the web UI instead of menuconfig and works with the ready-made images.
 - Lower audio latency (about 11 ms note-on to sound) and no boot underruns.
 - New Midi-In node with key filtering, FM8 (DX7) widget with a Dexed-style editor, drum sequencer, multi-pattern step arpeggiator and more modulators.
 - Support for the Elecrow CrowPanel Advanced 5" and a WS2812 RGB LED node.

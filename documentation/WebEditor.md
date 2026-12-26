@@ -27,7 +27,8 @@ Screenshots in this guide were taken on a Waveshare ESP32-P4 Wi-Fi 6 Dev Kit wit
 
 The output nodes on the FX page depend on the board configuration:
 
-- **WM8960-Out** and **ES8311-Out**: on-board or HAT codecs.
+- **ES8311-Out** and **Speaker-Out**: the audio output built into the board.
+- **External I2S-Out**: the DAC, amplifier or codec selected under Settings > Hardware > Audio & I²C.
 - **USB-Out**: USB audio to a computer.
 - **JS Audio-Out**: preview in the browser.
 
@@ -77,6 +78,42 @@ Double-click a node to open its settings. Settings hold values that are not patc
 
 ![ADSR settings dialog](images/help/adsr-settings.png)
 
+## LCD page layout
+
+The display always shows the first page of a preset after loading it; saving the same preset again keeps the current page. The name of the page is next to the preset name at the top. Tap it to choose another page.
+
+Boards with a touch display show the Knob, Button and Up/Down controls of each preset page. Without a layout they are arranged automatically in rows. To arrange a page yourself, open its tab and choose **Edit > Edit UI Layout** or click the display icon next to **Autosave** in the menu bar (also on the FX tab).
+
+- The palette on the left lists the controls, sequencers, envelopes and VU meters of this page, plus **Label**, **Navigation Button** (jumps to another page of the preset) and **Box** (a colored area or frame to group controls; it never reacts to touch). Click an entry or drag it onto the page.
+- The page area has the exact pixel size of the connected display. Without a display you choose one of the known sizes.
+- Drag to move, drag the corner handle to resize. Shift-click or a frame drawn on the empty area selects several elements, a double click on a box selects it with everything that lies on it. Arrow keys move by 1 px (with Shift by one grid step), Del removes. Grid, snapping, aligning and distributing are in the toolbar.
+- Elements may hang over the edge of the page. The editor shows that part darkened, the display cuts it off. At least 16 px stay on the page.
+- Elements can overlap. The toolbar brings the selected ones to the front, to the back, or past the next overlapping element (Ctrl+Shift+Up/Down and Ctrl+Up/Down). **Layer** in the properties sets the exact position, 1 is at the back. Alt+click selects the element below, Alt+drag moves a covered element that is selected.
+- **Layers** at the bottom left lists all elements of the page, the front one first, with the elements that lie on a box below it. Click an entry to select an element that is covered on the page (Shift-click adds it to the selection). Pointing at an entry marks the element on the page.
+- Zoom from 25 to 400 % with **−**, **+** and **Fit**, or with Ctrl + mouse wheel at the pointer. Hold the middle mouse button to pan.
+- Ctrl+Z undoes and Ctrl+Y redoes up to 50 steps, also across **Save** and **Reset to automatic**, until you close the editor.
+- The properties on the right set position, size, text, target page, font sizes (those built into the firmware) and colors. A control higher than wide becomes a vertical slider. Its name comes from the widget.
+- **Name** puts the name below or above the control, or hides it. **Show value** switches the number of sliders, buttons and Up/Down controls on or off.
+- **Type** switches a slider between **Bar** and **Fader** (a mixing desk fader with cap and scale). It works on several selected sliders at once. **Background** removes the card behind a control, so that it lies directly on the page or on a box. The fader shows its value opposite the name.
+- **Save** stores the layout in the preset and updates the display at once; held notes keep sounding. It saves the whole preset and leaves the editor open. **Reset to automatic** removes the layout of the page right away and also leaves the editor open.
+- **X** at the top right or Esc closes the editor. It asks first if there are unsaved changes.
+
+**Up/Down** controls have two buttons that move the value by one step; holding a button repeats the step. The value stops at both ends. Wide controls show ▼ value ▲, tall ones ▲ above and ▼ below the value.
+
+**Sequencers and envelopes** also appear only if you place them. They show the content of the widget without its ports, in any size, each widget once per page:
+
+- **Pattern Sequencer**: the grid of the active pattern. Tap a cell to switch it on or off. Swipe sideways to paint in the same row: the first cell decides whether cells are switched on or off, and passes on its velocity. Drag up or down to change the velocity of a cell; at 0 V the cell stays on.
+- **Step Arpeggiator**: the step sliders of the active pattern. Swipe across them to draw a line. **Show Value** adds volts and note name if the columns are wide enough; while **Pitch** is connected, it shows the offset in semitones. A step with a cable is gray and cannot be moved.
+- **ADSR** and **Envelope**: drag the round handles of the curve. A point with a cable on one of its inputs is a small gray dot and cannot be moved; the curve still follows the cable. In an ADSR, the end of the decay belongs to Decay and Sustain, so one cable on either of them locks it. In the browser, all values stay editable. A green dot runs along the curve with the sounding note: with a chord it follows the first note played. Double-tap the curve to open it almost as large as the display, with all values below it, for fine adjustment; close it with the X or a tap beside it.
+
+**Playhead** is the green mark on the played step or on the envelope curve. It can be switched off for each element. Changes made on the display are kept without a browser, like those of sliders. If the elements get so small that a cell or slider is under 24 px, the editor shows a hint.
+
+**VU meters** appear on the display only if you place them. Their segments show the level in dB from −48 to 0, where 0 dB is the range set in the widget (5 or 10 V): green, yellow from −12 dB, red from −3 dB. The highest segment stays lit for 1.5 seconds. The meter in the browser is linear, so the two look different at the same level. A meter placed before the voices are summed shows only the last played voice. The display supports up to 16 VU meters per preset.
+
+With a layout the display shows only what you placed: a control added to the page later appears in the palette first. A layout built for a larger display than the connected one is ignored there, and the page falls back to the automatic rows. The display font has no umlauts or special characters.
+
+Tap **ESPRESSYNTH** at the top right of the display for the firmware version, the Git commit and the detected I2C devices.
+
 ## File menu
 
 ![File menu](images/help/file-menu.png)
@@ -112,9 +149,9 @@ The View menu changes only how the editor looks in this browser:
 ![Settings dialog](images/help/settings.png)
 
 - **Device & Browser**: device name. *Load samples in the browser* controls whether this browser downloads sample data for its local preview.
-- **Global MIDI Controls**: learn controller mappings for preset navigation, tempo and volume.
+- **Global MIDI Controls**: learn controller mappings for preset navigation, tempo and volume. On a touch display, **Settings > MIDI Controls** does the same without a browser: **Learn**, **Clear** and the master volume.
 - **Network**: Wi-Fi credentials. Without a saved network, the device opens a setup hotspot.
-- **Bluetooth LE**: scan for and pair BLE MIDI and HID devices.
+- **Bluetooth LE**: scan for and pair BLE MIDI and HID devices. On a touch display, **Settings > Bluetooth** does the same: it searches when opened, lists known devices first, and has **Connect**/**Disconnect** and **Auto** (reconnect whenever the device is nearby). Unknown devices that send neither a name nor a type are left out there; forgetting a device is only possible in the browser.
 - **Backup & Restore**: create a full system backup, or restore one.
 
 ## File Explorer

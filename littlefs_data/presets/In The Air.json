@@ -2118,7 +2118,7 @@
         {
           "id": "widget-56",
           "type": "ns4168-out",
-          "label": "I2S-Out",
+          "label": "Speaker-Out",
           "ui": {
             "x": -940,
             "y": -640,

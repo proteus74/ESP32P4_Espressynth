@@ -4,10 +4,34 @@ Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokument
 
 ## [Unreleased]
 
+- Layout-Editor für das Touch-Display: Edit > „Edit UI Layout“ für den aktiven Tab. Slider, Buttons, Up/Down, VU-Meter, Labels und Navigationsbuttons frei platzieren, mit Raster, Ausrichten, Farben und den einkompilierten Schriftgrößen. Das Layout liegt im Preset (`lcdLayouts`) und wird beim Speichern sofort auf dem Display übernommen, ohne dass gehaltene Noten abreißen. Seiten ohne Layout werden wie bisher automatisch angeordnet.
+  - Zoom (25–400 %), Undo/Redo, Icons in Toolbar und Palette. „Save“ lässt den Editor offen, geschlossen wird mit X oder Esc.
+  - Toolbar, Palette, Seitenfläche und Properties sind als eigene Bereiche abgesetzt.
+  - Neues Element „Box“ (Fläche oder Rahmen zum Gruppieren), Ebenen (ganz vorn/hinten, eine vor/zurück, Feld „Layer“), Elemente dürfen über den Seitenrand ragen, Kartenhintergrund abschaltbar.
+  - Liste „Layers“ mit allen Elementen der Seite als Baum, darüber sind auch verdeckte Elemente erreichbar.
+  - Auswahl per Rahmen, Alt+Klick für verdeckte Elemente, Doppelklick auf eine Box für ihren Inhalt.
+  - Slider wahlweise als Bar oder Mischpult-Fader; Name unten, oben oder ausgeblendet; Wert abschaltbar.
+  - Up/Down-Widgets erscheinen auf dem Display (auch in der automatischen Anordnung) und sind dort bedienbar. Ihr Wert wird wie bei Knob und Button gesichert.
+  - VU-Meter als LED-Segmente mit dB-Skala (−48 bis 0 dB) und Spitzenanzeige. Die Engine berechnet den Pegel, sobald ein VU-Widget im Preset liegt.
+  - Neue Elemente: Grid des Pattern Sequencers, Regler des Step Arpeggiators, Kurve von ADSR und Envelope. Frei in der Größe und am Display bedienbar (tippen, wischen, Velocity ziehen, Punkte ziehen). Punkte und Schritte mit Kabel sind gesperrt. Der gespielte Schritt läuft mit, auf Hüllkurven ein Punkt mit der zuerst gespielten Note; beides pro Element abschaltbar. Doppeltippen auf eine Hüllkurve öffnet sie groß mit allen Werten. Änderungen bleiben auch ohne Browser erhalten.
+  - `/api/version` meldet `display` (Auflösung, Seitenfläche, Schriftgrößen), `POST /api/preset` kennt `layout=1`.
+  - Konsole: `lvgl drag <x> <y> <x2> <y2>` simuliert einen Finger, `lvgl screenshot` funktioniert auch auf MIPI-Displays (getestet auf JC1060P470C).
+- Web-Editor: Jeder Eintrag der Menüs File, Edit und View hat ein Icon. „Edit UI Layout“ steht im Edit-Menü ganz oben, und neben „Autosave“ öffnet ein Icon-Button den Layout-Editor für den aktiven Tab.
+- Neue Widgets „Link In 2×“ und „Link Out 2×“ neben den Varianten mit 1, 4 und 8 Kanälen.
+- Touch-Display: Popups (Hüllkurve groß, Info, Pages, Bluetooth, WiFi-Netze) dunkeln den Bildschirm nicht mehr ab und bauen sich in Streifen auf und ab; ebenso Bildschirmwechsel (Settings, WiFi, MIDI Controls), Seitenwechsel und die Preset-Liste. Das Öffnen und Schließen knackt damit nicht mehr im laufenden Ton (gemessen: 42/22 Underruns beim großen Hüllkurven-Popup unter Last, jetzt 0/0).
+- Touch-Display: Die Buttons rechts sind jetzt kompakte Icons: Preset zurück/vor, Seiten, Speichern, Settings und Panic (schreiendes Gesicht, bisher unten rechts). Der Name der Seite steht neben dem Preset-Namen, ein Tipp darauf öffnet die Seitenauswahl. Ein Tipp auf „ESPRESSYNTH“ zeigt Version, Git-Commit und erkannte I2C-Geräte wie im Browser. Settings ist jetzt eine Übersicht mit einem Button je Thema: „WiFi“ führt auf eine eigene Seite, „Bluetooth“ öffnet die Suche nach BLE-MIDI-Keyboards, mit Verbinden, Trennen und Auto-Connect, und „MIDI Controls“ lernt Controller für Presetwechsel, Tempo und Lautstärke an und stellt die Gesamtlautstärke ein. Die Suche liest jetzt auch Namen, die Geräte erst auf Nachfrage senden. Nach dem Start und nach jedem Presetwechsel erscheint der erste Tab.
+- Touch-Display: keine Farbverläufe mehr (Hintergrund, Buttons, Karten, Kopfzeile, Tastatur).
+- Touch-Display: Buttons zeigen ihren Zustand jetzt auch, wenn sie im Browser oder per MIDI geschaltet werden.
+- Touch-Display: Nach einem Presetwechsel zeigen Regler und Buttons die zuletzt gesicherten Werte statt der Werte aus der Preset-Datei.
+- Touch-Display: Das Vorladen der übrigen Seiten zeichnet die sichtbare Seite nicht mehr jedes Mal neu. Das senkt die Underruns beim Neuaufbau (Seite mit großen Slidern auf dem JC1060P470C: von rund 43 auf 2–4).
 - Zusatzhardware wird jetzt zur Laufzeit in der Web-UI eingerichtet (Settings > Hardware > Audio & I²C) statt in menuconfig: WM8960, I2S-DAC/Verstärker, PDM-Mikrofon, I2C1, ADS1115 und GP8413. Alle Treiber sind in jedem Image enthalten, WS2812 und GPIO ebenfalls. Pin-Konflikte werden beim Speichern abgelehnt, die Werte liegen im NVS und gelten nach einem Neustart.
   - **Wer WM8960, NS4168, PDM-Mikrofon oder I2C1 bisher in menuconfig eingestellt hatte, muss die Pins einmal in den Settings eintragen.** Die zugehörigen Kconfig-Optionen gibt es nicht mehr. Die fest verbaute Hardware des CrowPanel läuft ohne Einstellung.
-  - Der NS4168-Ausgang ist jetzt ein allgemeiner I2S-Ausgang (auch PCM5102, MAX98357A) und heißt „I2S-Out“. Vorhandene Presets funktionieren weiter.
-  - Neue Endpunkte: `GET`/`POST /api/settings/hardware`, `POST /api/system/restart`.
+  - Der externe Audio-Chip wird in einer Liste ausgewählt: I2S-DAC/Verstärker ohne I²C (PCM5102, MAX98357A, NS4168), WM8960 oder ES8388. Der Dialog zeigt nur die Pins dieses Chips. Der WM8960 hat einen optionalen MCLK-Pin für Module ohne eigenen Quarz.
+  - „Codec controls“ für WM8960 und ES8388: Eingang, Eingangsverstärkung, Mic-Boost und Mic-Bias (WM8960), ADC-Pegel, Kopfhörer- und Lautsprecherpegel. Sie wirken sofort und liegen auf dem Gerät, nicht mehr im Preset; Eingangswerte in alten Presets werden ignoriert.
+  - „Scan I²C“ zeigt alle Adressen, die auf den aktiven Bussen antworten.
+  - Widgets heißen jetzt „External I2S-Out“ und „External I2S-In“ (vorher WM8960-Out/-In) sowie „Speaker-Out“ für den eingebauten Lautsprecher des CrowPanel (vorher NS4168-Out). Lautsprecher und externer Chip laufen parallel. Vorhandene Presets funktionieren weiter.
+  - Getestet auf dem CrowPanel: Einstellungen, Scan, paralleler Betrieb ohne Underruns; die Codec controls nur gegen einen simulierten WM8960. **Nur gebaut, nicht auf Hardware getestet:** ES8388, WM8960 mit MCLK-Pin, Input 2/3, PCM5102 und MAX98357A.
+  - Neue Endpunkte: `GET`/`POST /api/settings/hardware`, `GET`/`POST /api/settings/codec`, `GET /api/system/i2c-scan`, `POST /api/system/restart`.
   - Fehler auf I2C1 führen nicht mehr zur Boot-Schleife.
   - CrowPanel: GPIO20 (Reset des ESP32-C6) ist als belegt eingetragen.
 - MDA Piano komplett entfernt (Widget, Engine-Node, Browser-Vorschau, `components/mda_piano`, Sample-Pack `mda-piano.pack`, Hilfeseite).
