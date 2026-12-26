@@ -567,6 +567,11 @@ inline void deliverNoteControlRoutes(Graph &graph, uint16_t sourceWidget, uint8_
                     target.adsr->ramp.gate(noteOn);
                 target.adsr->gatePrev = noteOn;
             }
+            else if (target.type == NodeType::MidiOut && route.targetPort == nodes::midiout::kGatePort)
+            {
+                target.controlValue[route.targetPort] = noteOn ? cv::kGateOnVolts : cv::kGateOffVolts;
+                if (noteOn) target.midiOut.retrigger = true;
+            }
             else if (target.type == NodeType::DxEnvelope)
             {
                 nodes::dxenvelope::updateParameters(target);
@@ -996,6 +1001,8 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
             }
             forceLfoPrimaryActive = nodes::lfo::globalUpdate(&instances[w.instanceBase], w.instanceCount, anySounding);
         }
+        if (w.type == NodeType::MidiOut)
+            nodes::midiout::chooseControllerVoice(&instances[w.instanceBase], w.instanceCount, w.voiced, voiceStillSounding);
         const int64_t widgetRenderStartUs = profileWidget ? esp_timer_get_time() : 0;
         for (uint16_t v = 0; v < w.instanceCount; ++v)
         {
@@ -2860,6 +2867,7 @@ inline void Graph::destroy()
         case NodeType::LinkedInput:
         case NodeType::LinkedOutput:
         case NodeType::Chaos:
+        case NodeType::Clock:
             if (inst.link != nullptr)
             {
                 for (float *&bus : inst.link->busOut)

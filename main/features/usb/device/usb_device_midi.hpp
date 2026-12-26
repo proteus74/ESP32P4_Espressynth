@@ -61,8 +61,8 @@ inline esp_err_t send(const uint8_t* bytes, size_t length) {
 
 } // namespace Feature::USBDevice::MIDI
 
-// Polled from Feature::USBDevice::class_task() - device-side MIDI has no RX callback.
-extern "C" __attribute__((used)) void usb_device_midi_poll() {
+// On the USB device task, right after a packet has arrived.
+extern "C" __attribute__((used)) void tud_midi_rx_cb(uint8_t) {
     using namespace Feature::USBDevice::MIDI;
     uint8_t packet[4];
     while (tud_midi_available() && tud_midi_packet_read(packet)) {

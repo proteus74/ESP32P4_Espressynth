@@ -23,6 +23,7 @@
 #include "features/filesystem/littlefs_manager.hpp"
 #include "features/io/gpio_manager.hpp"
 #include "features/io/led_strip_manager.hpp"
+#include "features/midi/midi_router.hpp"
 
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     #include "features/audio/es8311_manager.hpp"
@@ -108,6 +109,7 @@ inline void save_pending_state() {
     if (s_deviceSettingsDirty.exchange(false)) synth::saveDeviceSettingsToFs();
     if (s_masterClockDirty.exchange(false)) synth::saveMasterClockToFs();
     if (s_gpioSettingsDirty.exchange(false)) Feature::IO::saveGpioSettingsToFs();
+    Feature::Midi::save_if_changed();
 }
 
 /** @brief The live SynthEngine instance - valid once init() has returned successfully. */
@@ -380,43 +382,19 @@ void tap_mix(float *blockL, float *blockR, size_t frames) {
 } // namespace
 #endif // CONFIG_APP_ENABLE_USB_DEVICE && CONFIG_USB_DEV_ENABLE_UAC2
 
-#if defined(CONFIG_APP_MIDI_CC_FEEDBACK_OUT)
 namespace {
-// MidiCcOut sink (see SynthEngine::setMidiCcOutCallback): mirrors a MIDI-learned Knob's value
-// out to every connected MIDI transport. Best-effort - a controller that doesn't support or
-// want CC feedback just ignores the message, same as any other MIDI receiver; a transport that
-// isn't connected right now silently drops it (Feature::MIDI::send()/BLE MIDI::send()'s own
-// not-connected checks).
+// Values of MIDI-learned controls for the connected controllers (switch "CC feedback").
 bool try_send_midi_cc_out(uint8_t channel, uint8_t cc, uint8_t value7bit) {
-    const uint8_t message[3] = {
-        static_cast<uint8_t>(0xB0 | (channel & 0x0F)),
-        static_cast<uint8_t>(cc & 0x7F),
-        static_cast<uint8_t>(value7bit & 0x7F),
-    };
-    bool connected = false, success = true;
-#if defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_MIDI)
-    if (Feature::MIDI::is_connected()) {
-        connected = true;
-        success = Feature::MIDI::send(message, sizeof(message)) == ESP_OK && success;
-    }
-#endif
-#if defined(CONFIG_APP_ENABLE_BLUETOOTH) && defined(CONFIG_BLE_ENABLE_MIDI_HOST)
-    for (const auto &conn : Feature::BLE::midi_connections) {
-        if (conn.conn_handle != 0xffff && conn.chr_handle != 0) {
-            connected = true;
-            success = Feature::BLE::MIDI::send(conn.conn_handle, message, sizeof(message)) == ESP_OK && success;
-        }
-    }
-#endif
-    return connected && success;
+    return Feature::Midi::feedback(static_cast<uint8_t>(0xB0 | (channel & 0x0F)), cc & 0x7F, value7bit & 0x7F);
 }
 
 void send_midi_cc_out(uint8_t channel, uint8_t cc, uint8_t value7bit) {
     try_send_midi_cc_out(channel, cc, value7bit);
 }
 
+// Changes when a controller connects or the switch is turned on: then every value is sent again.
 uint32_t midi_connection_sequence() {
-    uint32_t generation = 0;
+    uint32_t generation = Feature::Midi::enabled(Feature::Midi::kCcFeedback) ? 0x80000000u : 0;
 #if defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_MIDI)
     generation += Feature::MIDI::connection_sequence();
 #endif
@@ -426,7 +404,6 @@ uint32_t midi_connection_sequence() {
     return generation;
 }
 } // namespace
-#endif // CONFIG_APP_MIDI_CC_FEEDBACK_OUT
 
 /**
  * @brief Converts a {status, data1, data2} MIDI message - the shape shared by every transport
@@ -501,6 +478,7 @@ void preset_nav_task(void *) {
             if (s_deviceSettingsDirty.exchange(false)) synth::saveDeviceSettingsToFs();
             if (s_masterClockDirty.exchange(false)) synth::saveMasterClockToFs();
             if (s_gpioSettingsDirty.exchange(false)) Feature::IO::saveGpioSettingsToFs();
+            Feature::Midi::save_if_changed();
         }
     }
 }
@@ -740,10 +718,8 @@ inline esp_err_t init() {
     }
 #endif
 
-#if defined(CONFIG_APP_MIDI_CC_FEEDBACK_OUT)
     s_engine.setMidiCcOutCallback(&send_midi_cc_out);
     s_engine.setMidiFeedbackCallbacks(&try_send_midi_cc_out, &midi_connection_sequence);
-#endif
 
     // Core 0, low priority - same placement as SynthEngine's "preset_loader" task just below
     // (SynthEngine.h): pure background filesystem work, must never land on core 1, which

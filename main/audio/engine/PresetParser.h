@@ -163,6 +163,7 @@ struct WidgetParams
     float randomMin = 0.0f, randomMax = 10.0f, randomGateLength = 50.0f, randomLength = 0.0f, randomSeed = 1.0f;
     float chaosModel = 0.0f, chaosRate = 5.0f, chaosAmount = 2.0f, chaosGain = 10.0f;
     float slewRise = 2.0f, slewFall = 2.0f, slewExponential = 0.0f, slewLink = 1.0f;
+    float midiOutChannel = 1.0f, midiOutTarget = 0.0f, midiOutCc1 = 1.0f, midiOutCc2 = 74.0f;
     // random/chaos "Global": one instance for all voices instead of one per voice (GraphBuilder::classifyVoiced).
     bool sharedByVoices = false;
     // pan - single CV, centre (5V) = hard center.

@@ -464,6 +464,15 @@ public:
     {
         panicClearMidiRequested_.store(true, std::memory_order_relaxed);
         panicReloadRequested_.store(true, std::memory_order_relaxed);
+        synth::transport().requestRun(false);
+        if (synth::gMidiSend != nullptr) synth::gMidiSend(0, 0, 1, 0, synth::sampleTimeUs(0));
+    }
+
+    // Incoming MIDI clock, start, continue or stop with its arrival time. From any task.
+    void postClock(uint8_t status, int64_t us)
+    {
+        const ClockMessage message{us, status};
+        if (clockQueue_ != nullptr) xQueueSend(clockQueue_, &message, 0);
     }
 
     // Optional USB-audio tap: submitOut() hands the produced block over as
@@ -921,6 +930,27 @@ private:
     QueueHandle_t liveParamQueue_ = nullptr;
     QueueHandle_t liveWavetableQueue_ = nullptr; // any task -> render task, LiveWavetableMsg (see postLiveWavetable)
     QueueHandle_t midiEventQueue_ = nullptr;
+    struct ClockMessage { int64_t us; uint8_t status; };
+    QueueHandle_t clockQueue_ = nullptr;
+
+    // Moves the transport on by one block and hands its clock messages to the MIDI outputs.
+    void advanceTransport(int64_t nowUs)
+    {
+        auto &transport = synth::transport();
+        const auto &mc = synth::masterClock();
+        transport.beginBlock(nowUs, synth::kBlockSize, synth::gExternalClock.load(std::memory_order_relaxed),
+                             mc.roundBpm ? roundf(mc.bpm) : mc.bpm);
+        ClockMessage message;
+        while (clockQueue_ != nullptr && xQueueReceive(clockQueue_, &message, 0) == pdTRUE)
+            transport.clockIn(message.status, message.us);
+        transport.finishBlock();
+        if (synth::gMidiSend == nullptr) return;
+        for (size_t i = 0; i < transport.outputCount(); ++i)
+        {
+            const auto &out = transport.outputs()[i];
+            synth::gMidiSend(synth::kAllMidiPorts, out.status, 0, 0, synth::sampleTimeUs(out.sample));
+        }
+    }
     QueueHandle_t builtGraphQueue_ = nullptr; // length 1; loader task -> render task, fully-built Graph* ready to swap in
     QueueHandle_t retiredGraphQueue_ = nullptr; // render task -> loader task; heap destruction stays off the real-time core
     TaskHandle_t taskHandle_ = nullptr;
@@ -1533,6 +1563,7 @@ inline void SynthEngine::begin(esp_codec_dev_handle_t codecHandle, i2s_chan_hand
     snprintf(loaderKnownPresetPath_, sizeof(loaderKnownPresetPath_), "%s", initialPresetPath);
 
     midiEventQueue_ = xQueueCreate(kSynthEngineMidiQueueDepth, sizeof(UsbMidiEvent));
+    clockQueue_ = xQueueCreate(32, sizeof(ClockMessage));
     midiCcDebugQueue_ = xQueueCreateWithCaps(16, sizeof(MidiCcDebugSnapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #if defined(CONFIG_APP_ENABLE_LVGL)
     knobActivityQueues_[0] = xQueueCreateWithCaps(kKnobActivityQueueDepth, sizeof(KnobActivity), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1835,6 +1866,7 @@ inline void SynthEngine::taskLoop()
         int64_t midiUs = 0;
         uint32_t liveParamCount = 0;
         int64_t liveParamUs = 0;
+        advanceTransport(iterStartUs);
 
         // The loader task (loaderTaskLoop()) has already fully done the JSON
         // parse + GraphBuilder::build before anything happens here - this
@@ -2154,6 +2186,7 @@ inline void SynthEngine::taskLoop()
             pendingGraph_ = nullptr;
             publishMidiVoiceUsage();
             resetMidiControlFeedback();
+            if (synth::gMidiSend != nullptr) synth::gMidiSend(0, 0, 0, 0, synth::sampleTimeUs(0)); // notes of the old patch
             // A preset save/reload is a full runtime reset. Drop queued MIDI
             // and stale live-param messages, same cleanup effect as Panic.
             if (midiEventQueue_ != nullptr)

@@ -11,7 +11,8 @@ Screenshots in this guide were taken on a Waveshare ESP32-P4 Wi-Fi 6 Dev Kit wit
 - **Menu bar** (top left): File, Edit, View and the **Preset** selector. "New / unsaved" means the current patch has no preset name yet.
 - **Status bar** (top right):
   - **VOL**: master volume.
-  - **BPM**: master clock tempo, used by Clock, arpeggiator and sequencer nodes.
+  - **Play/Stop**: starts and stops everything that follows the **Run** output of a Clock node.
+  - **BPM**: master clock tempo, used by Clock, arpeggiator and sequencer nodes. With an external clock it shows the received tempo and is locked; "no clock" means that none arrives.
   - **MIDI device**: the active USB MIDI device and its connection LED.
   - **PS**: free PSRAM.
   - **Sys**: free internal heap.
@@ -148,7 +149,7 @@ Tap **ESPRESSYNTH** at the top right of the display for the firmware version, th
 | Save / Save As | Stores the preset on the device. Save asks for a name if the patch has none yet |
 | Export / Import | Downloads the preset as JSON, or loads a JSON file from your computer |
 | File Explorer | Browses the device's flash and SD card |
-| Settings | Device name, MIDI controls, network, Bluetooth, update and backup |
+| Settings | Device name, MIDI controls, MIDI and clock, network, Bluetooth, update and backup |
 
 Presets can also be managed on the touch display: tap the preset name at the top left to open the list. "Save as" stores the sound as it is now, including every changed control; "•••" on a row offers Load, Rename, Duplicate and Delete. Nodes and cables that were changed in an open editor but not saved yet are not part of a "Save as" on the display, so save in the editor first. The preset selection in the editor follows changes made on the display.
 
@@ -177,9 +178,25 @@ The View menu changes only how the editor looks in this browser:
 - **Device & Browser**: device name. *Load samples in the browser* controls whether this browser downloads sample data for its local preview.
 - **Global MIDI Controls**: learn controller mappings for preset navigation, tempo and volume. On a touch display, **Settings > MIDI Controls** does the same without a browser: **Learn**, **Clear** and the master volume.
 - **Network**: Wi-Fi credentials. Without a saved network, the device opens a setup hotspot.
+- **MIDI & Clock**: see [below](#midi-and-clock). The same switches are on the touch display under **Settings > MIDI & Clock**.
 - **Bluetooth LE**: scan for and pair BLE MIDI and HID devices. On a touch display, **Settings > Bluetooth** does the same: it searches when opened, lists known devices first, and has **Connect**/**Disconnect** and **Auto** (reconnect whenever the device is nearby). Unknown devices that send neither a name nor a type are left out there; forgetting a device is only possible in the browser.
 - **Update**: install a new version without a cable, either an `.update` file from your computer (**Choose File**) or a release from jolabi.de (**Check jolabi.de**; the device's page asks there only when you click). The editor offers to save the preset first. During the update the sound is off, the progress shows here and on the touch display, and the device restarts on its own; then the page reloads and says which version runs. Do not switch the device off meanwhile. If the new version does not start properly, the device returns to the old one. **Back to …** switches to the previous version by hand. Presets, samples and settings are kept.
 - **Backup & Restore**: create a full system backup, or restore one.
+
+### MIDI and clock
+
+These settings belong to the device, not to the preset, and work at once without Save.
+
+- **Clock source**: *Internal* uses the tempo of the preset. *External* follows incoming MIDI clock with start and stop. The first sender leads, and another one takes over after two seconds of silence. If the clock stops arriving, the last tempo goes on. Start and Continue both begin at step one.
+- **Send clock**: sends MIDI clock, start and stop to everything that is connected.
+- **Send played notes**: sends what you play on the display's Play page, on pads and on the browser keyboard.
+- **MIDI thru**: passes incoming MIDI on to the other connections, never back to the sender.
+- **CC feedback**: sends the values of learned controls back to the controllers. Some keyboards crash from it.
+- **USB port**: *Console and flashing* or *MIDI to a computer*. The change takes effect after a restart. As a MIDI port it also offers a serial console, but flashing over the cable needs **Restart for flashing** first: the port is the console for one start, then MIDI again. The CrowPanel does not have this setting.
+
+A Pattern Sequencer or Step Arpeggiator without a BPM cable follows this clock. With a BPM cable it runs on its own. To start a sequencer with **Play**, connect **Run** of a Clock node to its **Gate**. Notes that follow an external clock come a constant 12 ms or so after it, because of the audio buffer.
+
+The **Midi-Out** node sends notes and controllers from the patch to other instruments.
 
 ## File Explorer
 

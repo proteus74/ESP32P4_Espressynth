@@ -4,6 +4,18 @@ Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokument
 
 ## [Unreleased]
 
+- MIDI-Clock: Das Gerät folgt einer DAW oder einem Drumcomputer oder gibt selbst den Takt vor.
+  - Play/Stop für das ganze Gerät: Knopf neben BPM im Browser und in der Seitenleiste des Displays. Der Clock-Node hat dafür den Ausgang „Run“; ein Sequencer mit „Run“ am Gate startet damit bei Schritt 1.
+  - „Clock source: External“: Tempo, Start und Stop kommen vom ersten Sender. Schweigt er 2 Sekunden, übernimmt ein anderer. Fällt der Takt weg, läuft das letzte Tempo weiter und die Anzeige meldet „no clock“.
+  - Pattern Sequencer und Step Arpeggiator ohne BPM-Kabel folgen dem gemeinsamen Takt, mit BPM-Kabel laufen sie wie bisher frei.
+  - Extern getaktete Töne kommen gleichmäßig rund 12 ms nach dem eingehenden Takt (Audiopuffer, gemessen 11,8 bis 12,3 ms). Bei Bedarf in der DAW ausgleichen.
+- Neuer Node „Midi-Out“: spielt andere Instrumente aus dem Patch, mit Gate, Pitch, Velocity und zwei Controllern. Auf der Klangseite mehrstimmig, auf der FX-Seite einstimmig.
+- USB-MIDI zum Computer: Unter Settings > „MIDI & Clock“ wird der USB-C-Anschluss von „Konsole und Flashen“ auf „MIDI“ umgestellt, wirksam nach einem Neustart. Die serielle Konsole gibt es dann als zweiten Anschluss dazu. „Restart for flashing“ schaltet für einen Start zurück, damit man flashen kann. Nicht auf dem CrowPanel.
+- Settings > „MIDI & Clock“ im Browser und am Display: außerdem „Send clock“, „Send played notes“, „MIDI thru“ und „CC feedback“. Alles ist ab Werk aus. „CC feedback“ war bisher eine Option in menuconfig.
+- Panic, Presetwechsel, Löschen des Nodes und Ausschalten eines Schalters beenden alle Töne, die das Gerät gesendet hat.
+- Gemessen auf dem JC1060P470C über USB-MIDI zum PC: gesendeter Takt höchstens 0,3 ms neben dem Raster, auch unter Last; keine Underruns. MIDI und Clock über den USB-Host-Anschluss und über Bluetooth sowie alle anderen Boards sind **nicht auf Hardware getestet**.
+- menuconfig: USB-Audio zum Computer (UAC2) ist ab Werk aus, weil es den USB-C-Anschluss dauerhaft belegt. Eine vorhandene `sdkconfig` behält ihren Wert.
+- GPIO26 und 27 sind mit USB-Device nicht mehr gesperrt. Belegt sind GPIO24 und 25.
 - Spielen am Touch-Display: Der neue Klavier-Knopf in der Seitenleiste öffnet eine Spielseite, die bei jedem Preset gleich funktioniert. Noch einmal tippen führt zurück.
   - „Keys“: 1–3 Oktaven, Oktavwahl, Streifen für Pitch Bend und Modulation. Mit dem Finger über die Tasten wischen spielt ein Glissando.
   - „Pads“: 4×4 als Drums (ab MIDI-Note 36) oder in einer Tonleiter. „Edit“ ändert Note und Name jedes Drum-Pads.

@@ -56,6 +56,8 @@
     #include "features/usb/device/usb_device_manager.hpp"
 #endif
 
+#include "features/midi/midi_router.hpp"
+
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     #include "features/audio/es8311_manager.hpp"
 #endif
@@ -206,11 +208,22 @@ inline void init() {
     const esp_err_t nvs_err = Board::init_nvs();
     if (nvs_err != ESP_OK) ESP_LOGW(TAG, "NVS unavailable: %s", esp_err_to_name(nvs_err));
 
+    Feature::Midi::load();
     ESP_ERROR_CHECK(Board::init());
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE)
-    ESP_LOGI(TAG, "Feature: USB 1.1 Device (TinyUSB) enabled -> Initializing...");
-    ESP_ERROR_CHECK(Feature::USBDevice::init());
+#if defined(CONFIG_USB_DEV_ENABLE_UAC2)
+    constexpr bool kUsbAudio = true; // built for USB audio: the port is always the device
+#else
+    constexpr bool kUsbAudio = false;
+#endif
+    if (kUsbAudio || Feature::Midi::computer_port_active()) {
+        ESP_LOGI(TAG, "Feature: USB device (TinyUSB) -> Initializing...");
+        const esp_err_t usb_err = Feature::USBDevice::init();
+        if (usb_err != ESP_OK) ESP_LOGE(TAG, "USB device unavailable: %s", esp_err_to_name(usb_err));
+    } else {
+        Feature::USBDevice::release_port(); // a crash in MIDI mode leaves it switched
+    }
 #endif
 
 #if defined(CONFIG_APP_ENABLE_LITTLEFS)
@@ -365,6 +378,7 @@ inline void init() {
 #endif
 
 #if defined(CONFIG_APP_ENABLE_SYNTH)
+    if (Feature::Midi::init() != ESP_OK) ESP_LOGE(TAG, "MIDI output unavailable");
     // After the onboard codec(s) above (an open ES8311 handle and/or raw I2S TX
     // handles) and LittleFS earlier (needs /littlefs mounted for presets/samples/soundfonts).
     ESP_LOGI(TAG, "Feature: Synth Engine enabled -> Initializing...");
@@ -376,6 +390,11 @@ inline void init() {
 
 #if defined(CONFIG_APP_ENABLE_CLI)
     ESP_LOGI(TAG, "Feature: CLI enabled -> Initializing...");
+#if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_CDC)
+    if (tud_inited())
+        Feature::USBDevice::Console::on_first_terminal([] { Feature::CLI::init(); });
+    else
+#endif
     ESP_ERROR_CHECK(Feature::CLI::init());
 #endif
 

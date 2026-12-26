@@ -7,25 +7,23 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_private/usb_phy.h"
+#include "esp_rom_sys.h"
+#include "esp_system.h"
 #include "tusb.h"
 #include <cstdio>
 
 #if CONFIG_IDF_TARGET_ESP32P4
+#include "hal/usb_serial_jtag_ll.h"
 #include "hal/usb_wrap_ll.h"
 #include "soc/usb_wrap_struct.h"
 #endif
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE)
 #include "usb_device_descriptors.hpp"
-// The USB-Serial/JTAG secondary console holds the P4's only internal FS PHY, which the TinyUSB
-// device needs as well.
-#if defined(CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG)
-#error "USB Device mode: set menuconfig -> Component config -> ESP-STDIO -> Channel for console secondary output -> No secondary console"
-#endif
 #endif
 
 #if defined(CONFIG_USB_DEV_ENABLE_CDC)
-#include "usb_device_cdc.hpp"
+#include "usb_device_console.hpp"
 #endif
 
 #if defined(CONFIG_USB_DEV_ENABLE_MIDI)
@@ -38,31 +36,49 @@
 
 namespace Feature::USBDevice {
 
+// The GPIO driver takes GPIO26/27 for the pins of OTG1.1 and turns its transceiver off whenever one of them is set
+// up (display reset, a digital output), although OTG1.1 is on GPIO24/25 here.
+inline void keep_transceiver() {
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (USB_WRAP.otg_conf.usb_pad_enable) return;
+    usb_wrap_ll_phy_disable_pull_override(&USB_WRAP);
+    usb_wrap_ll_phy_enable_pad(&USB_WRAP, true);
+#endif
+}
+
 inline void task(void* arg) {
     (void)arg;
     constexpr const char* TAG = "FeatureUSBDevice";
     ESP_LOGI(TAG, "TinyUSB Device background task started");
     while (true) {
-        tud_task();
+        tud_task_ext(200, false);
+        keep_transceiver();
     }
 }
 
-#if CONFIG_USB_DEV_ENABLE_MIDI || CONFIG_USB_DEV_ENABLE_UAC2
+#if CONFIG_USB_DEV_ENABLE_UAC2
 inline void class_task(void* arg) {
     (void)arg;
     constexpr const char* TAG = "FeatureUSBDevice";
     ESP_LOGI(TAG, "TinyUSB Device class polling task started");
     while (true) {
-#if CONFIG_USB_DEV_ENABLE_MIDI
-        usb_device_midi_poll();
-#endif
-#if CONFIG_USB_DEV_ENABLE_UAC2
         usb_device_audio_poll();
-#endif
         vTaskDelay(1);
     }
 }
 #endif
+
+/** @brief Gives the connector back to USB-Serial/JTAG. Harmless when it already has it. */
+inline void release_port() {
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (tud_inited()) {
+        tud_disconnect();
+        esp_rom_delay_us(20000); // long enough for the computer to notice
+    }
+    usb_wrap_ll_phy_select(&USB_WRAP, 1);
+    usb_serial_jtag_ll_phy_enable_pad(true);
+#endif
+}
 
 inline esp_err_t init() {
     constexpr const char* TAG = "FeatureUSBDevice";
@@ -70,6 +86,13 @@ inline esp_err_t init() {
 #if CONFIG_IDF_TARGET_ESP32P4
     // rhport0: the SoC's FS-only OTG1.1 controller (separate from rhport1's HS OTG used for
     // Host mode, and from the external USB-UART bridge used for flashing/console).
+    // P4 defaults USB-Serial/JTAG to FS PHY0 (GPIO24/25, the board's Type-C USB connector) and
+    // OTG1.1 to PHY1 (GPIO26/27, other things on most boards). Swap them before OTG1.1 is powered.
+    usb_serial_jtag_ll_phy_enable_pad(false); // it would get GPIO26/27
+    usb_wrap_ll_phy_select(&USB_WRAP, 0);
+    // The choice outlives a restart, and the bootloader, the ROM and flashing need the port back.
+    esp_register_shutdown_handler(release_port);
+
     usb_phy_config_t phy_config = {};
     phy_config.controller = USB_PHY_CTRL_OTG;
     phy_config.target = USB_PHY_TARGET_INT;
@@ -81,10 +104,6 @@ inline esp_err_t init() {
         ESP_LOGE(TAG, "USB Device PHY init failed: %s", esp_err_to_name(phy_result));
         return phy_result;
     }
-
-    // P4 defaults USB-Serial/JTAG to FS PHY0 (the board's Type-C USB connector) and
-    // OTG1.1 to PHY1. Route OTG1.1 to PHY0 so this device stack owns that connector.
-    usb_wrap_ll_phy_select(&USB_WRAP, 0);
 
     const tusb_rhport_init_t rhport_init = {
         .role = TUSB_ROLE_DEVICE,
@@ -107,10 +126,19 @@ inline esp_err_t init() {
     return ESP_ERR_NOT_SUPPORTED;
 #endif
 
-    // Pinned to the audio core: when UAC2 is enabled, speaker/mic sample I/O runs
-    // directly inside these tasks' TinyUSB callbacks (see app_core.hpp).
-    xTaskCreatePinnedToCore(task, "usb_device_task", 4096, nullptr, 5, nullptr, App::AUDIO_CORE);
-#if CONFIG_USB_DEV_ENABLE_MIDI || CONFIG_USB_DEV_ENABLE_UAC2
+#if CONFIG_USB_DEV_ENABLE_UAC2
+    // Speaker and microphone samples move inside this task's TinyUSB callbacks (see app_core.hpp).
+    constexpr BaseType_t core = App::AUDIO_CORE;
+#else
+    // Away from the render task, which would delay incoming MIDI clock.
+    constexpr BaseType_t core = App::MAIN_CORE;
+#endif
+    xTaskCreatePinnedToCore(task, "usb_device_task", 4096, nullptr, 17, nullptr, core);
+#if CONFIG_USB_DEV_ENABLE_CDC
+    const esp_err_t console = Console::init();
+    if (console != ESP_OK) ESP_LOGW(TAG, "No console over USB: %s", esp_err_to_name(console));
+#endif
+#if CONFIG_USB_DEV_ENABLE_UAC2
     xTaskCreatePinnedToCore(class_task, "usb_device_class", 3072, nullptr, 4, nullptr,
                             App::AUDIO_CORE);
 #endif

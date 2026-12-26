@@ -332,6 +332,7 @@ struct HeldNotes {
         auto *held = static_cast<HeldNotes *>(context);
         const auto send = [](uint8_t status, uint8_t data1, uint8_t data2) {
             dispatch_midi(status, data1, data2);
+            Feature::Midi::played(status, data1, data2);
             broadcast_midi_event(status, data1, data2);
         };
         for (unsigned channel = 0; channel < 16; ++channel) {
@@ -417,6 +418,44 @@ inline void broadcast_cv_status_tick() {
 }
 
 /**
+ * Broadcasts the master clock with Play/Stop and the incoming MIDI clock ("masterClock") and the MIDI switches
+ * ("midiSettings") when they changed: Play/Stop at once, a tempo that drifts or is turned at most once a second.
+ */
+inline void broadcast_clock_tick() {
+    if (Feature::Web::handle() == nullptr) return;
+    const auto &mc = synth::masterClock();
+    const auto &transport = synth::transport();
+
+    static int last_state = -1;
+    static uint8_t ticks = 0;
+    static float last_bpm = -1.0f, last_tempo = -1.0f, last_max_bpm = -1.0f;
+    static bool last_round = false;
+    static int last_cc = -2, last_channel = -2;
+    const int state = transport.running() | transport.external() << 1 | transport.clockPresent() << 2;
+    bool changed = state != last_state;
+    if (++ticks >= 20) {
+        ticks = 0;
+        const float tempo = synth::masterTempo();
+        changed = changed || mc.bpm != last_bpm || std::fabs(tempo - last_tempo) >= 0.1f || mc.maxBpm != last_max_bpm ||
+                  mc.roundBpm != last_round || mc.midiCc != last_cc || mc.midiChannel != last_channel;
+    }
+    if (changed) {
+        last_state = state;
+        last_bpm = mc.bpm; last_tempo = synth::masterTempo(); last_max_bpm = mc.maxBpm; last_round = mc.roundBpm;
+        last_cc = mc.midiCc; last_channel = mc.midiChannel;
+        char json[256];
+        if (synth::formatMasterClockJson(json, sizeof(json)) > 0) broadcast_json(json);
+    }
+
+    static int last_flags = -1;
+    const int flags = Feature::Midi::flags();
+    if (flags != last_flags) {
+        if (last_flags >= 0) broadcast_json("{\"type\":\"midiSettings\"}");
+        last_flags = flags;
+    }
+}
+
+/**
  * @brief Periodic engine-status broadcast: "cpuLoad" (matches main.js's updateCpuLoadDisplay()/
  *        updateMemStatsDisplay() field names exactly - core0/core1/peakUs/budgetUs/underruns/
  *        midiDrops/sfVoices/ps*Kb/sys*Kb/...), "nodeCpu" (per-widget load, main.js's
@@ -449,24 +488,6 @@ inline void broadcast_status_tick() {
     if (names_sequence != last_names_sequence) {
         last_names_sequence = names_sequence;
         broadcast_json("{\"type\":\"presetListChanged\"}");
-    }
-
-    // Master Clock (MasterClock.h) - device-wide, not tied to any preset, so
-    // it needs its own change-detection independent of presetChanged above;
-    // only fires on an actual change (a Learn/Save from any browser tab, or a
-    // live MIDI-CC tick moving bpm) so this stays cheap at the ~1/s tick rate.
-    {
-        static float last_bpm = -1.0f, last_max_bpm = -1.0f;
-        static bool last_round = false;
-        static int last_cc = -2, last_channel = -2;
-        const auto &mc = synth::masterClock();
-        if (mc.bpm != last_bpm || mc.maxBpm != last_max_bpm || mc.roundBpm != last_round ||
-            mc.midiCc != last_cc || mc.midiChannel != last_channel) {
-            last_bpm = mc.bpm; last_max_bpm = mc.maxBpm; last_round = mc.roundBpm;
-            last_cc = mc.midiCc; last_channel = mc.midiChannel;
-            char json[160];
-            if (synth::formatMasterClockJson(json, sizeof(json)) > 0) broadcast_json(json);
-        }
     }
 
     static uint32_t last_voices_cap_id = 0;
@@ -2069,10 +2090,10 @@ esp_err_t ble_post_handler(httpd_req_t *req) {
 // during the /ws upgrade handshake itself (tried first; the frame never
 // actually reached the client, confirmed live) - there is no handshake-
 // timing race to get wrong. Live updates while already connected still go
-// out over the "masterClock" WS broadcast in broadcast_status_tick() below.
+// out over the "masterClock" WS broadcast in broadcast_clock_tick().
 esp_err_t masterclock_handler(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
-    char json[192];
+    char json[256];
     const int n = synth::formatMasterClockJson(json, sizeof(json));
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(json)) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "encode failed");
@@ -2550,20 +2571,63 @@ esp_err_t i2c_scan_handler(httpd_req_t *req) {
 }
 #endif
 
-// From a task of its own, so that the response still leaves the device.
-void restart_soon() {
-    const auto restart = [](void *) {
-        vTaskDelay(pdMS_TO_TICKS(500));
-        save_pending_state();
-        esp_restart();
-    };
-    if (xTaskCreatePinnedToCore(restart, "web_restart", 6144, nullptr, 3, nullptr, 0) != pdPASS) esp_restart();
+// ---- /api/settings/midi (features/midi/midi_settings.hpp) ----
+
+struct MidiSwitch {
+    const char *key;
+    Feature::Midi::Flag flag;
+};
+constexpr MidiSwitch kMidiSwitches[] = {
+    {"computerPort", Feature::Midi::kComputerPort}, {"externalClock", Feature::Midi::kExternalClock},
+    {"sendClock", Feature::Midi::kSendClock},       {"sendPlayed", Feature::Midi::kSendPlayed},
+    {"thru", Feature::Midi::kThru},                 {"ccFeedback", Feature::Midi::kCcFeedback},
+};
+
+esp_err_t midi_settings_get_handler(httpd_req_t *req) {
+    cJSON *root = cJSON_CreateObject();
+    for (const MidiSwitch &entry : kMidiSwitches)
+        cJSON_AddBoolToObject(root, entry.key, Feature::Midi::enabled(entry.flag));
+    cJSON_AddBoolToObject(root, "hasComputerPort", Feature::Midi::kHasComputerPort);
+    cJSON_AddBoolToObject(root, "computerPortActive", Feature::Midi::computer_port_active());
+    return send_json(req, root);
 }
 
+// Changes the switches that the object names and answers like GET.
+esp_err_t midi_settings_post_handler(httpd_req_t *req) {
+    cJSON *root = receive_json_object(req);
+    if (root == nullptr) return ESP_FAIL;
+    uint8_t mask = 0, values = 0;
+    for (const MidiSwitch &entry : kMidiSwitches) {
+        const cJSON *value = cJSON_GetObjectItemCaseSensitive(root, entry.key);
+        if (!cJSON_IsBool(value)) continue;
+        mask |= entry.flag;
+        if (cJSON_IsTrue(value)) values |= entry.flag;
+    }
+    cJSON_Delete(root);
+    Feature::Midi::change(mask, values);
+    return midi_settings_get_handler(req);
+}
+
+// From a task of its own, so that the response still leaves the device.
+void restart_soon(bool for_flashing = false) {
+    const auto restart = [](void *flashing) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        save_pending_state();
+        if (flashing != nullptr) Feature::Midi::restart_for_flashing();
+        esp_restart();
+    };
+    if (xTaskCreatePinnedToCore(restart, "web_restart", 6144, reinterpret_cast<void *>(static_cast<uintptr_t>(for_flashing)), 3, nullptr, 0) != pdPASS)
+        esp_restart();
+}
+
+// "?flashing=1": the USB port is the console for one start, so that the device can be flashed.
 esp_err_t restart_handler(httpd_req_t *req) {
+    char query[24] = {}, value[4] = {};
+    const bool for_flashing = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+                              httpd_query_key_value(query, "flashing", value, sizeof(value)) == ESP_OK && value[0] == '1';
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, "{\"restarting\":true}");
-    restart_soon();
+    restart_soon(for_flashing);
     return ESP_OK;
 }
 
@@ -2823,6 +2887,7 @@ esp_err_t websocket_handler(httpd_req_t *req) {
                     const uint8_t data1 = static_cast<uint8_t>(note->valueint);
                     const uint8_t data2 = static_cast<uint8_t>(velocity->valueint);
                     dispatch_midi(status, data1, data2);
+                    Feature::Midi::played(status, data1, data2);
                     if (bend || !cc) HeldNotes::track(req, status, data1, data2);
 
                     if (cc) {
@@ -2852,7 +2917,12 @@ esp_err_t websocket_handler(httpd_req_t *req) {
                 // infrequent) never risks blocking a real-time audio block.
                 cJSON *widget_id = cJSON_GetObjectItemCaseSensitive(root, "widgetId");
                 cJSON *params = cJSON_GetObjectItemCaseSensitive(root, "params");
-                if (cJSON_IsString(widget_id) && strcmp(widget_id->valuestring, "@masterClock") == 0 &&
+                if (cJSON_IsString(widget_id) && strcmp(widget_id->valuestring, "@transport") == 0 &&
+                    cJSON_IsObject(params)) {
+                    const cJSON *run = cJSON_GetObjectItemCaseSensitive(params, "run");
+                    if (cJSON_IsBool(run)) synth::transport().requestRun(cJSON_IsTrue(run));
+                    handled_locally = true;
+                } else if (cJSON_IsString(widget_id) && strcmp(widget_id->valuestring, "@masterClock") == 0 &&
                     cJSON_IsObject(params)) {
                     auto &mc = synth::masterClock();
                     cJSON *bpm = cJSON_GetObjectItemCaseSensitive(params, "bpm");
@@ -3195,6 +3265,16 @@ inline void register_web_routes() {
         .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
     httpd_register_uri_handler(server, &i2c_scan_uri);
 #endif
+
+    static const httpd_uri_t midi_get_uri = {
+        .uri = "/api/settings/midi", .method = HTTP_GET, .handler = &midi_settings_get_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &midi_get_uri);
+
+    static const httpd_uri_t midi_post_uri = {
+        .uri = "/api/settings/midi", .method = HTTP_POST, .handler = &midi_settings_post_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &midi_post_uri);
 
     static const httpd_uri_t restart_uri = {
         .uri = "/api/system/restart", .method = HTTP_POST, .handler = &restart_handler, .user_ctx = nullptr,

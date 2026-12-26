@@ -82,6 +82,7 @@ enum class NodeType : uint8_t
     Random,
     Chaos,
     Slew,
+    MidiOut,
     MasterVolume,
     Ns4168Out,
     MicIn,
@@ -290,6 +291,8 @@ inline NodeType nodeTypeFromString(const char *typeStr)
         return NodeType::Chaos;
     if (strcmp(typeStr, "slew") == 0)
         return NodeType::Slew;
+    if (strcmp(typeStr, "midi-out") == 0)
+        return NodeType::MidiOut;
     if (strcmp(typeStr, "hammond") == 0)
         return NodeType::Hammond;
     if (strcmp(typeStr, "multiplexer") == 0)

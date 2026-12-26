@@ -5,6 +5,8 @@
 #include <cstdint>
 
 #include "cJSON.h"
+#include "SynthConfig.h"
+#include "Transport.h"
 
 // Shared tempo for all Clock-type nodes. Presets restore their saved BPM;
 // MIDI mapping/rounding remain device-wide. The separate file supplies boot
@@ -35,6 +37,34 @@ inline MasterClockState &masterClock()
 {
     static MasterClockState state;
     return state;
+}
+
+inline Transport &transport()
+{
+    static Transport instance(static_cast<float>(kSampleRate));
+    return instance;
+}
+
+// Set by features/midi/midi_router.hpp; the engine itself knows nothing about the connections.
+constexpr uint8_t kAllMidiPorts = 0x07;
+inline std::atomic<bool> gExternalClock{false};
+// `status` 0 ends every note the patch has sent, with `data1` 1 also those that were played or passed on. `atUs` is the render time of the message, the router adds the time
+// the audio output needs, so that a connected device sounds together with this one. Never waits.
+using MidiSend = void (*)(uint8_t ports, uint8_t status, uint8_t data1, uint8_t data2, int64_t atUs);
+inline MidiSend gMidiSend = nullptr;
+
+inline int64_t sampleTimeUs(size_t sample)
+{
+    return transport().blockUs() + static_cast<int64_t>(sample) * 1000000 / kSampleRate;
+}
+
+// The tempo everything runs at: the incoming MIDI clock while "External" is selected, else the own one.
+inline float masterTempo()
+{
+    const float incoming = transport().external() ? transport().externalBpm() : 0.0f;
+    if (incoming > 0.0f) return incoming;
+    const auto &mc = masterClock();
+    return mc.roundBpm ? std::round(mc.bpm) : mc.bpm;
 }
 
 constexpr const char *kMasterClockPath = "/littlefs/master_clock.json";
@@ -78,14 +108,17 @@ inline void loadMasterClockFromFs()
 // Formats the current masterClock() state as the same "masterClock" WS
 // message both call sites need: the new-client snapshot
 // (synth_web_api.hpp's log_client_connected()) and the on-change broadcast
-// (broadcast_status_tick()). Returns the formatted length, or <= 0 on
+// (broadcast_clock_tick()). Returns the formatted length, or <= 0 on
 // truncation/error - same snprintf-return convention those call sites
 // already use.
 inline int formatMasterClockJson(char *buf, size_t bufSize)
 {
     const auto &mc = masterClock();
-    return snprintf(buf, bufSize, "{\"type\":\"masterClock\",\"bpm\":%.2f,\"maxBpm\":%.2f,\"round\":%s,\"cc\":%d,\"channel\":%d}",
-                     mc.bpm, mc.maxBpm, mc.roundBpm ? "true" : "false", mc.midiCc, mc.midiChannel);
+    return snprintf(buf, bufSize, "{\"type\":\"masterClock\",\"bpm\":%.2f,\"maxBpm\":%.2f,\"round\":%s,\"cc\":%d,\"channel\":%d,"
+                     "\"running\":%s,\"external\":%s,\"clockPresent\":%s,\"tempo\":%.2f}",
+                     mc.bpm, mc.maxBpm, mc.roundBpm ? "true" : "false", mc.midiCc, mc.midiChannel,
+                     transport().running() ? "true" : "false", transport().external() ? "true" : "false",
+                     transport().clockPresent() ? "true" : "false", masterTempo());
 }
 
 // Persists the current masterClock() state - called only from

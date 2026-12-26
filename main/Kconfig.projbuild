@@ -458,13 +458,14 @@ menu "Espressynth"
 
             config USB_DEV_ENABLE_UAC2
                 bool "Enable USB Sound Card (UAC2, via USB Device Composite)"
-                default y
+                default n
                 depends on APP_ENABLE_USB_DEVICE
                 help
                     Exposes a USB Audio Class 2.0 (UAC2) sound card with 2-channel
                     (stereo) speaker output and 2-channel (stereo) microphone input,
-                    as part of the composite USB device. Requires "Enable USB 1.1
-                    Device Mode" above to be enabled. Fixed at 44.1 kHz.
+                    as part of the composite USB device. Fixed at 44.1 kHz. The USB
+                    port is then always the device: the switch under Settings > MIDI &
+                    Clock has no effect, and there is no USB-Serial/JTAG for flashing.
 
         endif
 
@@ -643,11 +644,16 @@ menu "Espressynth"
         endif
 
         config APP_ENABLE_USB_DEVICE
-            bool "Enable USB 1.1 Device Mode (USB-Serial-JTAG port as Custom Device)"
-            default n
+            bool "USB port as MIDI interface for a computer"
+            depends on !BOARD_CROWPANEL_5INCH
+            default y
             help
-                Reconfigures the secondary USB 1.1 Full-Speed port (USB1 / Serial-JTAG port)
-                as a TinyUSB Device (CDC Serial, MIDI, Keyboard/Mouse HID, Mass Storage, DFU).
+                Lets the connector of the USB-Serial/JTAG port (GPIO24/25) become a USB
+                device with MIDI and a serial console. Off by default: it is switched on
+                the device under Settings > MIDI & Clock and works after a restart. In
+                that mode the port no longer offers USB-Serial/JTAG for flashing; the same
+                page restarts the device for flashing. Not on the CrowPanel, whose
+                microphone uses these pins.
 
         if APP_ENABLE_USB_DEVICE
             menu "USB Device Configuration (VID/PID & Descriptors)"
@@ -670,7 +676,7 @@ menu "Espressynth"
 
                 config USB_DEV_PRODUCT_NAME
                     string "Product Name"
-                    default "Synth"
+                    default "Espressynth"
 
                 config USB_DEV_SERIAL_NUMBER
                     string "Serial Number"
@@ -726,20 +732,6 @@ menu "Espressynth"
 
             endmenu
         endif
-
-    endmenu
-
-    menu "MIDI"
-
-        config APP_MIDI_CC_FEEDBACK_OUT
-            bool "Send CC feedback to connected MIDI controllers (USB host / BLE-MIDI)"
-            default n
-            depends on (APP_ENABLE_USB_HOST && USB_HOST_CLASS_MIDI) || (APP_ENABLE_BLUETOOTH && BLE_ENABLE_MIDI_HOST)
-            help
-                Mirrors MIDI-learned Knob/Button/tempo values back to connected MIDI
-                controllers as Control Change messages (so motorized faders / LED rings
-                follow changes made from the browser or touch display). Disabled by
-                default: some keyboards crash when they receive CC messages.
 
     endmenu
 

@@ -534,6 +534,19 @@ struct ChaosState
     bool roessler = false, resetWasHigh = false;
 };
 
+// See nodes/MidiOutNode.h.
+struct MidiOutState
+{
+    uint8_t channel = 0, ports = 0x07;
+    int8_t cc[2] = {1, 74}; // controller numbers, -1 = off
+    int16_t heldNote = -1;  // sounding at the receiver, on the channel and connections it was sent to
+    uint8_t heldChannel = 0, heldPorts = 0;
+    bool gatePrev = false, retrigger = false, sendsControllers = true;
+    int16_t ccSent[2] = {-1, -1};
+    uint16_t ccWait[2] = {0, 0};
+    uint32_t noteStamp = 0;
+};
+
 // Rise/fall limiter, see nodes/SlewNode.h.
 struct SlewState
 {
@@ -608,6 +621,7 @@ struct DrumSequencerState
     float internalClockMaxBpm = 120.0f;
     bool internalClockRoundBpm = false;
     float internalPhaseSec = 0.0f;
+    bool skipLine = false; // see nodes::clock::stepDue()
     DrumSequencerPattern patterns[synth::kDrumSequencerMaxPatterns];
     uint8_t patternCount = 1;             // 1..kDrumSequencerMaxPatterns
     uint8_t activePattern = 0;            // pattern currently playing/edited

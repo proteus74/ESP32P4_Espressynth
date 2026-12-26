@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ESPRESSYNTH</title>
 <link rel="icon" type="image/png" href="/static/img/FavLogo.png?v=20260910-64px">
-<link rel="stylesheet" href="/static/css/style.css?v=20261226-keys-1">
+<link rel="stylesheet" href="/static/css/style.css?v=20261226-midi-1">
 </head>
 <body>
 
@@ -125,6 +125,7 @@
         <span class="master-volume-popover-hint" id="masterVolumePopoverHint" hidden>MIDI CC</span>
       </div>
     </div>
+    <button id="transportBtn" type="button" class="transport-btn" aria-pressed="false"></button>
     <div class="master-volume-wrap" id="masterClockWrap">
       <div class="cpu-load master-volume-meter" id="masterClockMeter"
         title="Master Tempo - click: tempo slider, double-click: Master Clock settings" role="button" tabindex="0"
@@ -133,6 +134,7 @@
         <span class="cpu-load-label">BPM</span>
         <div class="cpu-load-bar"><div class="cpu-load-bar-fill" id="masterClockMeterFill"></div></div>
         <span class="cpu-load-value" id="masterClockBpmLabel">120</span>
+        <span class="no-clock" id="masterClockNoClock" hidden>no clock</span>
       </div>
       <div class="master-volume-popover" id="masterClockPopover" hidden>
         <span class="master-volume-popover-value" id="masterClockPopoverValue">120</span>
@@ -255,6 +257,31 @@
         <p class="modal-field-hint">Controller mappings for preset navigation, tempo and volume.</p>
         <p id="globalMidiSummaryText" class="modal-field-readout">Nothing learned</p>
         <button type="button" id="openGlobalMidiSettings" class="btn-secondary">Configure MIDI Controls…</button>
+      </fieldset>
+
+      <fieldset id="settingsMidiSection" class="settings-section settings-section-full" hidden>
+        <legend>MIDI &amp; Clock</legend>
+        <p class="modal-field-hint">These settings belong to the device and work at once, without Save.</p>
+        <label class="modal-field">
+          <span>Clock source</span>
+          <select id="midiClockSource">
+            <option value="internal">Internal: tempo of the preset</option>
+            <option value="external">External: incoming MIDI clock</option>
+          </select>
+        </label>
+        <div id="midiSwitches"></div>
+        <div id="midiUsbPortRow" hidden>
+          <label class="modal-field">
+            <span>USB port (Type-C)</span>
+            <select id="midiUsbPort">
+              <option value="console">Console and flashing</option>
+              <option value="midi">MIDI to a computer</option>
+            </select>
+          </label>
+          <p class="modal-field-hint">Takes effect after a restart. As MIDI port it also offers a serial console, but it cannot be flashed directly: use “Restart for flashing” first.</p>
+          <button type="button" id="midiRestart" class="btn-secondary" hidden>Restart now</button>
+          <button type="button" id="midiFlashing" class="btn-secondary" hidden>Restart for flashing…</button>
+        </div>
       </fieldset>
 
       <fieldset id="settingsHardwareGroup" class="settings-section settings-section-full" hidden>
@@ -1511,6 +1538,6 @@
   <div class="log-window-body" id="logWindowBody"></div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261226-keys-1"></script>
+<script type="module" src="/static/js/main.js?v=20261226-midi-1"></script>
 </body>
 </html>

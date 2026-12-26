@@ -24,6 +24,7 @@
 #include "nodes/ClockNode.h"
 #include "nodes/SampleHoldNode.h"
 #include "nodes/MonoflopNode.h"
+#include "nodes/MidiOutNode.h"
 #include "nodes/QuantizerNode.h"
 #include "nodes/RandomNode.h"
 #include "nodes/ChaosNode.h"
@@ -131,6 +132,9 @@ inline bool setFloatFieldByName(NodeInstance &inst, NodeType type, const char *n
         return nodes::chaos::setParam(inst, name, value);
     case NodeType::Slew:
         return nodes::slew::setParam(inst, name, value);
+
+    case NodeType::MidiOut:
+        return nodes::midiout::setParam(inst, name, value);
 
     case NodeType::Sampler:
         return nodes::sampler::setParam(inst, name, value);

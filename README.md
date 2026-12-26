@@ -14,8 +14,9 @@ Built with ESP-IDF 6.1 · [Apache License 2.0](LICENSE)
 - **About 80 node types**: oscillators, an FM8 (DX7-compatible) engine, sample and SoundFont players, envelopes, sequencers, filters, effects, math and logic, meters and I/O. See [Nodes](#nodes).
 - **Low latency**: about 11 ms from MIDI note-on to sound with the default settings (calculated, no underruns measured). See [Audio and latency](#audio-and-latency).
 - **Polyphony** through the Midi-In node, with MIDI key filtering.
-- **MIDI in** from USB devices (host), BLE MIDI, and a computer over USB (device mode).
-- **Audio out** through ES8311, WM8960 and ES8388 codecs, I2S DACs and amps (NS4168, PCM5102, MAX98357A) or USB Audio Class 2.0, plus **CV and gate** through external modules.
+- **MIDI in and out** with USB devices (host), BLE MIDI, and a computer over USB (switchable in the settings). A Midi-Out node lets the patch play other instruments.
+- **MIDI clock**: follow a DAW or drum machine, or send the clock yourself.
+- **Audio out** through ES8311, WM8960 and ES8388 codecs, I2S DACs and amps (NS4168, PCM5102, MAX98357A) or USB Audio Class 2.0 (option in menuconfig), plus **CV and gate** through external modules.
 - **Build patches with an AI assistant** over [MCP](documentation/MCP.md): "build me a bass, then play a scale".
 - **Safe start**: a bad preset or a lost network cannot lock you out of the device.
 - **Browser preview**: the editor also renders the patch in the browser with a port of the firmware's engine.
@@ -104,7 +105,7 @@ The [web editor guide](documentation/WebEditor.md) covers menus, canvas controls
 
 | Group | Nodes |
 | --- | --- |
-| MIDI | Midi-In, Midi-Filter |
+| MIDI | Midi-In, Midi-Filter, Midi-Out |
 | Generators | Oscillator (with supersaw, FM and feedback), FM8 (DX7 voices, SysEx import, Dexed-style editor), Wave Player, Sampler (with editor), Hammond, SoundFont Player |
 | Modulators | ADSR, DX Envelope, LFO, Random, Chaos, Wavetable (with editor), DeTune, Clock, Step Arpeggiator, Drum Sequencer, Monoflop, Sample & Hold, Slew, Burst Generator |
 | Filters | Filter, Curtis Filter, Comb Filter, ESP-EQ, Graphic EQ |

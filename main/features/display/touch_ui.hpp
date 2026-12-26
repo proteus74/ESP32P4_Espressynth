@@ -11,6 +11,7 @@
 typedef struct UiSynthStatus {
     float audio_core_load;
     float master_clock_bpm;
+    bool transport_running, clock_missing; // Play/Stop | external clock chosen, but none arrives
     float master_volume; // 0..1, DeviceSettings volume
     uint16_t active_voices;
     uint16_t maximum_voices;
@@ -176,6 +177,18 @@ void ui_play_settings_store(char *data, size_t size);
 uint16_t ui_scale_mask(uint8_t scale); // bit n = n semitones above the root, as in the Quantizer
 int ui_update_progress(void); // firmware update from the browser: -1 = none, 0..100 %, above = restarting
 void ui_synth_step_preset(int direction);
+
+// Play/Stop and the switches of the MIDI & Clock page (features/midi/midi_settings.hpp).
+typedef enum {
+    UI_MIDI_COMPUTER_PORT, UI_MIDI_EXTERNAL_CLOCK, UI_MIDI_SEND_CLOCK, UI_MIDI_SEND_PLAYED, UI_MIDI_THRU,
+    UI_MIDI_CC_FEEDBACK, UI_MIDI_SWITCHES
+} UiMidiSwitch;
+void ui_transport_run(bool run);
+uint8_t ui_midi_switches(void); // bit n = UiMidiSwitch n is on
+void ui_midi_switch_set(UiMidiSwitch which, bool on);
+bool ui_midi_has_computer_port(void);
+bool ui_midi_computer_port_active(void); // what this start uses
+void ui_restart(bool for_flashing);      // for_flashing: the USB port is the console for one start
 
 // Settings page and Save button (800x480 layout). Autosave is DeviceSettings.h's paramAutosave.
 bool ui_autosave_get(void);

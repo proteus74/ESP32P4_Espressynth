@@ -462,6 +462,13 @@ inline int audioInIndex(NodeType type, const char *portName)
         if (is(portName, "chaos")) return 2;
         if (is(portName, "gain")) return 3;
         return -1;
+    case NodeType::MidiOut:
+        if (is(portName, "gate")) return 0;
+        if (is(portName, "pitchCv")) return 1;
+        if (is(portName, "velocity")) return 2;
+        if (is(portName, "cc1")) return 3;
+        if (is(portName, "cc2")) return 4;
+        return -1;
     case NodeType::Slew:
         if (is(portName, "in")) return 0;
         if (is(portName, "rise")) return 1;
@@ -890,6 +897,8 @@ inline int audioOutIndex(NodeType type, const char *portName)
             return 0;
         if (is(portName, "frequency"))
             return 1;
+        if (is(portName, "run"))
+            return 2;
         return -1;
     case NodeType::CvIn:
     case NodeType::DigitalIn:
@@ -1010,6 +1019,8 @@ inline int audioInPortCount(NodeType type)
         return 4; // "reset" + "rate" + "chaos" + "gain", all block-rate
     case NodeType::Slew:
         return 3; // "in" (audio-rate) + "rise" + "fall"
+    case NodeType::MidiOut:
+        return 5; // "gate" + "pitchCv" + "velocity" (read when the gate opens) + "cc1" + "cc2"
     case NodeType::Chorus:
         return 5; // "in" + "bypass" + "rate" + "depth" + "offset"
     case NodeType::Delay:

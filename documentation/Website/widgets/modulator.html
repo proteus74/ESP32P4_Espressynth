@@ -226,6 +226,7 @@ else that needs to stay in time with your song.</p>
 <ul>
 <li><span class="port-label">Pulse</span> — a trigger that fires on every clock step, patch into a Step Arpeggiator's or Drum Sequencer's Clock input.</li>
 <li><span class="port-label">Frequency</span> — the clock's current tempo expressed as a CV, in case you want to react to tempo elsewhere in the patch.</li>
+<li><span class="port-label">Run</span> — high while the device plays (Play/Stop button or an external MIDI clock). Patch it into the Gate of a Drum Sequencer to start it on step one.</li>
 </ul>
 <p>This widget owns only its own pulse width — the tempo itself comes from the shared Master Clock,
 so every Clock widget in your patch stays in sync.</p>

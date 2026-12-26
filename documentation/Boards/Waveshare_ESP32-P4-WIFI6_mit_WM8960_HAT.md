@@ -32,17 +32,17 @@ The master clock (MCLK) does not come from the header. The HAT has its own 24 MH
 (`XTAL1`). In the driver, `mclk` is therefore set to "not assigned".
 
 **DIN and DOUT deviate from the standard.** The project uses GPIO48 (pin 33) and GPIO47 (pin 37),
-not pins 38 and 40, where the HAT has its data lines. The reason is
-that both standard pins are already occupied on this board:
+not pins 38 and 40, where the HAT has its data lines. The reason when it was built was
+that both standard pins were occupied:
 
-- **GPIO27** (ADC data, pin 38) belongs together with GPIO26 to the USB device. GPIO27 is rejected
-  as long as `APP_ENABLE_USB_DEVICE` is on.
+- **GPIO27** (ADC data, pin 38) used to be reserved for the USB device. It is free now: USB uses
+  GPIO24 and GPIO25.
 - **GPIO45** (DAC data, pin 40) is the power enable of the SD card (`PIN_SDMMC_PWR_EN`). It is
   reserved as long as `APP_ENABLE_SDCARD` is on.
 
 Therefore the HAT lines ADC (pin 38) and DAC (pin 40) are routed with jumper wires to pin 33 (GPIO48) and
 pin 37 (GPIO47). This is how the setup was actually built (confirmed). If you plug the HAT in directly,
-you must set the two pins to 27 and 45 in the web UI and build a firmware with USB device and SD card disabled in `menuconfig`.
+you must set the two pins to 27 and 45 in the web UI and build a firmware with the SD card disabled in `menuconfig`.
 
 ### Properties of the HAT
 
@@ -90,14 +90,14 @@ use them. The web UI rejects an occupied pin and names what uses it.
 | SD card (SDMMC) | 39, 40, 41, 42, 43, 44 |
 | SD card power enable (only with SD card on) | 45 |
 | Ethernet (RMII and management) | 28, 29, 30, 31, 34, 35, 49, 50, 51, 52 |
-| USB device (project rule) | 26, 27 |
+| USB-C port (console or MIDI) | 24, 25 |
 | I2C0 (project) | 7, 8 |
 
 Also on the 40-pin header are GPIO24 and GPIO25 (pins 27 and 28). They are connected via 0 Ω resistors
 to the USB lines `USB1P1_N` and `USB1P1_P` of the board.
 
 Free on the header (in this configuration, no guarantee against additional assignments by other
-functions): GPIO0, 1, 2, 3, 4, 5, 20, 21, 23, 32, 33, 36, 37, 38, 46.
+functions): GPIO0, 1, 2, 3, 4, 5, 20, 21, 23, 26, 27, 32, 33, 36, 37, 38, 46.
 
 ## 4. The 40-pin header `P6` in full
 
@@ -120,10 +120,10 @@ Read from the board schematic. The "Project" column shows the current use.
 | 25 | GND | | | | 26 | GPIO32 | CE1 | free |
 | 27 | GPIO24 | ID_SD | USB (board) | | 28 | GPIO25 | ID_SC | USB (board) |
 | 29 | GPIO33 | BCM5 | free | | 30 | GND | | |
-| 31 | GPIO26 | BCM6 | USB device | | 32 | GPIO54 | BCM12 | ESP32-C6 reset |
+| 31 | GPIO26 | BCM6 | free | | 32 | GPIO54 | BCM12 | ESP32-C6 reset |
 | 33 | GPIO48 | BCM13 | WM8960 DIN (project) | | 34 | GND | | |
 | 35 | GPIO53 | BCM19 | WM8960 LRCK | | 36 | GPIO46 | BCM16 | free |
-| 37 | GPIO47 | BCM26 | WM8960 DOUT (project) | | 38 | GPIO27 | BCM20 | USB device |
+| 37 | GPIO47 | BCM26 | WM8960 DOUT (project) | | 38 | GPIO27 | BCM20 | free |
 | 39 | GND | | | | 40 | GPIO45 | BCM21 | SD card power |
 
 ## 5. What has been verified

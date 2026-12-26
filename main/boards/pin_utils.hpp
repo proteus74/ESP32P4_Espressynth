@@ -33,7 +33,7 @@ constexpr PinOwner pin_owner(gpio_num_t pin) {
     if (pin == GPIO_NUM_NC) return PinOwner::None;
     if (pin_in_list(pin, CurrentBoard::RESERVED_PINS)) return PinOwner::BoardReserved;
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE)
-    if (pin == GPIO_NUM_26 || pin == GPIO_NUM_27) return PinOwner::UsbDevice;
+    if (pin == GPIO_NUM_24 || pin == GPIO_NUM_25) return PinOwner::UsbDevice;
 #endif
 #if defined(CONFIG_APP_ENABLE_I2C0)
     if (pin == static_cast<gpio_num_t>(CONFIG_I2C0_PIN_SDA) ||
@@ -58,7 +58,7 @@ constexpr bool is_pin_reserved(gpio_num_t pin) {
 constexpr const char* pin_owner_text(PinOwner owner) {
     switch (owner) {
         case PinOwner::BoardReserved: return "the board pin ";
-        case PinOwner::UsbDevice:  return "the USB device (GPIO26/27; disable APP_ENABLE_USB_DEVICE or use another pin)";
+        case PinOwner::UsbDevice:  return "the USB device (GPIO24/25; disable APP_ENABLE_USB_DEVICE or use another pin)";
         case PinOwner::I2c0:       return "I2C0 (Kconfig I2C0_PIN_SDA / I2C0_PIN_SCL)";
         default:                   return "nothing";
     }

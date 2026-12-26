@@ -560,8 +560,9 @@ extern "C" bool ui_synth_status(UiSynthStatus *status) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     status->audio_core_load = Feature::Synth::engine().audioCoreLoadPercent();
     // Same effective tempo the Clock/Sequencer nodes run at (and the browser's BPM badge shows).
-    const auto &mc = synth::masterClock();
-    status->master_clock_bpm = mc.roundBpm ? roundf(mc.bpm) : mc.bpm;
+    status->master_clock_bpm = synth::masterTempo();
+    status->transport_running = synth::transport().running();
+    status->clock_missing = synth::transport().external() && !synth::transport().clockPresent();
     status->master_volume = synth::deviceSettings().volume;
     const SynthEngine::MidiVoiceUsageSnapshot voices = Feature::Synth::engine().midiVoiceUsage();
     status->active_voices = voices.active;
@@ -1127,9 +1128,34 @@ extern "C" void ui_synth_panic(void) {
 #endif
 }
 
+static_assert(1 << UI_MIDI_COMPUTER_PORT == Feature::Midi::kComputerPort &&
+              1 << UI_MIDI_EXTERNAL_CLOCK == Feature::Midi::kExternalClock &&
+              1 << UI_MIDI_SEND_CLOCK == Feature::Midi::kSendClock && 1 << UI_MIDI_SEND_PLAYED == Feature::Midi::kSendPlayed &&
+              1 << UI_MIDI_THRU == Feature::Midi::kThru && 1 << UI_MIDI_CC_FEEDBACK == Feature::Midi::kCcFeedback);
+
+extern "C" void ui_transport_run(bool run) { synth::transport().requestRun(run); }
+
+extern "C" uint8_t ui_midi_switches(void) { return Feature::Midi::flags(); }
+
+extern "C" void ui_midi_switch_set(UiMidiSwitch which, bool on) {
+    const auto mask = static_cast<uint8_t>(1u << which);
+    Feature::Midi::change(mask, on ? mask : 0);
+}
+
+extern "C" bool ui_midi_has_computer_port(void) { return Feature::Midi::kHasComputerPort; }
+
+extern "C" bool ui_midi_computer_port_active(void) { return Feature::Midi::computer_port_active(); }
+
+extern "C" void ui_restart(bool for_flashing) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    Feature::Synth::restart_soon(for_flashing);
+#endif
+}
+
 extern "C" void ui_send_midi(uint8_t status, uint8_t data1, uint8_t data2) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     Feature::Synth::dispatch_midi(status, data1, data2);
+    Feature::Midi::played(status, data1, data2);
 #if defined(CONFIG_APP_ENABLE_WEBSERVER)
     Feature::Synth::broadcast_midi_event(status, data1, data2);
 #endif
@@ -1202,6 +1228,7 @@ extern "C" void app_main(void) {
         Feature::Synth::broadcast_cv_status_tick();
         Feature::Synth::broadcast_sampler_status_tick();
         Feature::Synth::broadcast_midi_tick();
+        Feature::Synth::broadcast_clock_tick();
 #endif
         Feature::Synth::log_midi_cc_debug_tick();
         Feature::Synth::log_render_diagnostics_tick();

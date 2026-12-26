@@ -6,6 +6,8 @@ else that needs to stay in time with your song.</p>
 <ul>
 <li><span class="port-label">Trigger</span> — four triggers per BPM beat (sixteenth notes): at 60 BPM, four triggers per second. Patch into a Step Arpeggiator's or Drum Sequencer's Trigger input. The connected output flashes green on each trigger.</li>
 <li><span class="port-label">BPM</span> — the current Master Clock tempo as a direct numeric value (120 means 120 BPM). Patch into a Step Arpeggiator's or Drum Sequencer's BPM input; this output is not scaled to 0–10 V.</li>
+<li><span class="port-label">Run</span> — high while the synth plays: the Play button next to the tempo and on the display, or start and stop of an external MIDI clock. Patch it into the Gate of a Pattern Sequencer or Step Arpeggiator, and they start and stop together on step one.</li>
 </ul>
 <p>Trigger Duration sets the pulse width, capped at half the trigger interval so each trigger has a separate rising edge. The tempo itself comes from the shared Master Clock,
 so every Clock widget in your patch stays in sync.</p>
+<p>With Settings, MIDI &amp; Clock, Clock source “External”, the tempo comes from an incoming MIDI clock. Trigger keeps running while the synth is stopped.</p>

@@ -31,6 +31,7 @@
 #include "nodes/PanNode.h"
 #include "nodes/ChorusNode.h"
 #include "nodes/ClockNode.h"
+#include "nodes/MidiOutNode.h"
 #include "nodes/CvInNode.h"
 #include "nodes/CvOutNode.h"
 #include "nodes/DigitalInNode.h"
@@ -488,9 +489,11 @@ inline void classifyVoiced(const PresetDoc &doc, bool *voiced)
 
 inline void classifyIdleRendered(const PresetDoc &doc, const bool *voiced, bool *renderWhenIdle)
 {
-    // Comb resonances must decay after the upstream voice envelope has ended.
+    // Comb resonances must decay after the upstream voice envelope has ended. MIDI-Out has to send
+    // the end of a note even when nothing of the voice is audible.
     for (uint16_t i = 0; i < doc.widgetCount; ++i)
-        if (voiced[i] && (doc.widgets[i].type == NodeType::CombFilter || ownPerVoice(doc.widgets[i])))
+        if (voiced[i] && (doc.widgets[i].type == NodeType::CombFilter || doc.widgets[i].type == NodeType::MidiOut ||
+                          ownPerVoice(doc.widgets[i])))
             renderWhenIdle[i] = true;
     bool changed;
     do
@@ -793,6 +796,9 @@ inline void applyParams(NodeInstance &inst, NodeType type, const WidgetParams &p
         break;
     case NodeType::Slew:
         nodes::slew::build(inst, p);
+        break;
+    case NodeType::MidiOut:
+        nodes::midiout::build(inst, p);
         break;
     case NodeType::Mixer:
         nodes::mixer::build(inst, p);
@@ -1113,7 +1119,7 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
             }
             const bool linkBuses = w.type == NodeType::AudioOutputLink || w.type == NodeType::AudioInputLink ||
                                    w.type == NodeType::LinkedInput || w.type == NodeType::LinkedOutput ||
-                                   w.type == NodeType::Chaos; // third output
+                                   w.type == NodeType::Chaos || w.type == NodeType::Clock; // third output
             if (inst.outL == nullptr || (hasStereoOutput(w.type) && inst.outR == nullptr))
             {
                 ESP_LOGE(kGraphBuilderTag, "Output buffer allocation failed");
@@ -1216,6 +1222,7 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
             case NodeType::LinkedInput:
             case NodeType::LinkedOutput:
             case NodeType::Chaos:
+            case NodeType::Clock:
                 inst.link = allocateNodeState<LinkState>(outputPsramFallbacks);
                 stateAllocFailed = (inst.link == nullptr);
                 break;
@@ -1239,7 +1246,7 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
                 bool linkBusesAllocated = true;
                 const uint8_t busCount = (w.type == NodeType::LinkedInput || w.type == NodeType::LinkedOutput)
                                              ? doc.widgets[i].params.linkedIoCount
-                                         : w.type == NodeType::Chaos ? 3
+                                         : w.type == NodeType::Chaos || w.type == NodeType::Clock ? 3
                                                                      : synth::kLinkBusCount;
                 for (uint8_t busIndex = 2; busIndex < busCount; ++busIndex)
                 {
@@ -2193,7 +2200,7 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
             if (g->widgets[w].type == NodeType::CvIn || g->widgets[w].type == NodeType::CvOut ||
                 g->widgets[w].type == NodeType::DigitalIn || g->widgets[w].type == NodeType::DigitalOut ||
                 g->widgets[w].type == NodeType::RgbLed || g->widgets[w].type == NodeType::MidiIn ||
-                g->widgets[w].type == NodeType::VuMeter)
+                g->widgets[w].type == NodeType::VuMeter || g->widgets[w].type == NodeType::MidiOut)
             {
                 needed[w] = true;
             }

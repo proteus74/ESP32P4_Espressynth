@@ -32,6 +32,7 @@
 #include "nodes/RgbLedNode.h"
 #include "nodes/SampleHoldNode.h"
 #include "nodes/MonoflopNode.h"
+#include "nodes/MidiOutNode.h"
 #include "nodes/QuantizerNode.h"
 #include "nodes/RandomNode.h"
 #include "nodes/ChaosNode.h"
@@ -175,6 +176,9 @@ void fillParams(NodeType type, cJSON *p, WidgetParams &out)
         break;
     case NodeType::Slew:
         nodes::slew::parsePreset(p, out);
+        break;
+    case NodeType::MidiOut:
+        nodes::midiout::parsePreset(p, out);
         break;
     case NodeType::Mixer:
         nodes::mixer::parsePreset(p, out);

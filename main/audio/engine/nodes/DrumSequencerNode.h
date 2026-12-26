@@ -13,6 +13,7 @@
 #include "../NodeInstance.h"
 #include "../PresetParser.h"
 #include "../SynthConfig.h"
+#include "ClockNode.h"
 
 namespace nodes::drumsequencer
 {
@@ -187,8 +188,7 @@ inline void render(NodeInstance &inst, size_t frames)
                              synth::portBit(kClockPort)) != 0;
     const bool rateWired = ((inst.audioConnectedPortMask | inst.controlConnectedPortMask) &
                             synth::portBit(kRatePort)) != 0;
-    const auto &mc = synth::masterClock();
-    const float tempo = rateWired ? portSample(inst, kRatePort, 0) : (mc.roundBpm ? roundf(mc.bpm) : mc.bpm);
+    const float tempo = rateWired ? portSample(inst, kRatePort, 0) : synth::masterTempo();
 
     // "pattern" is control-only (see PortTables::isControlOnlyInput) - read once
     // per render block, not per sample, matching Multiplexer's "select".
@@ -275,6 +275,7 @@ inline void render(NodeInstance &inst, size_t frames)
         {
             s.currentStep = 0;
             s.internalPhaseSec = 0.0f;
+            s.skipLine = nodes::clock::startedBeforeLine(i);
             memset(s.pulseSamplesRemaining, 0, sizeof(s.pulseSamplesRemaining));
             memset(s.pendingPulseSamples, 0, sizeof(s.pendingPulseSamples));
             memset(s.retriggerGapRemaining, 0, sizeof(s.retriggerGapRemaining));
@@ -305,7 +306,8 @@ inline void render(NodeInstance &inst, size_t frames)
         }
         else
         {
-            if (periodSec > 0.0f)
+            if (!rateWired) rising = nodes::clock::stepDue(s.internalPhaseSec, s.skipLine, periodSec, dtSec, i);
+            else if (periodSec > 0.0f) // a tempo of its own stays independent of the transport
             {
                 s.internalPhaseSec += dtSec;
                 if (s.internalPhaseSec >= periodSec)

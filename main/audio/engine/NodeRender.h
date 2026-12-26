@@ -23,6 +23,7 @@
 #include "nodes/PanNode.h"
 #include "nodes/ChorusNode.h"
 #include "nodes/ClockNode.h"
+#include "nodes/MidiOutNode.h"
 #include "nodes/CvInNode.h"
 #include "nodes/MicInNode.h"
 #include "nodes/Wm8960InNode.h"
@@ -145,6 +146,9 @@ IRAM_ATTR inline void processNodeBlock(NodeInstance &inst, size_t frames)
         break;
     case NodeType::Slew:
         nodes::slew::render(inst, frames);
+        break;
+    case NodeType::MidiOut:
+        nodes::midiout::render(inst, frames);
         break;
     case NodeType::Detune:
         nodes::detune::render(inst, frames);

@@ -30,6 +30,7 @@
 <div class="widget-index">
   <a href="#midi-in">🎹 Midi-In</a>
   <a href="#midi-split">✂️ Midi-Split</a>
+  <a href="#midi-out">📤 Midi-Out</a>
 </div>
 <article class="widget-entry" id="midi-in">
   <h3 class="widget-entry-title">🎹 Midi-In <span class="type">(midi-in)</span></h3>
@@ -69,6 +70,36 @@ MIDI source.</p>
 <ul><li><span class="port-label">MIDI</span> — the MIDI stream to split, usually patched from a Midi-In's MIDI output or another MIDI source.</li></ul>
 <h2>Outputs</h2>
 <p>Open the widget to configure the splits — its output jacks are created for each one you set up, each carrying its own MIDI stream.</p>
+  </div>
+</article>
+<article class="widget-entry" id="midi-out">
+  <h3 class="widget-entry-title">📤 Midi-Out <span class="type">(midi-out)</span></h3>
+  <div class="help-body">
+<h2>What it's for</h2>
+<p>Plays other instruments. It turns gates and pitches from the patch into MIDI notes and sends them to
+everything that is connected: a USB device on the synth's USB host port, a Bluetooth MIDI device, or a
+computer on the USB-C port (Settings, MIDI &amp; Clock). Put a Pattern Sequencer or a Step Arpeggiator in
+front of it, and it plays along with your hardware.</p>
+<h2>Inputs</h2>
+<ul>
+<li><span class="port-label">Gate</span> — a note starts when it goes high and ends when it goes low.</li>
+<li><span class="port-label">Pitch</span> — the note, 1 V per octave, rounded to the nearest key. It is read when the gate opens. Without a cable: C4.</li>
+<li><span class="port-label">Velocity</span> — 0 to 10 V, also read when the gate opens. Without a cable: 100.</li>
+<li><span class="port-label">CC 1</span>, <span class="port-label">CC 2</span> — 0 to 10 V becomes controller values 0 to 127, for example from an LFO or a knob. Only changes are sent, at most 100 per second.</li>
+</ul>
+<h2>Settings</h2>
+<ul>
+<li><span class="port-label">Channel</span> — the MIDI channel of the notes and controllers.</li>
+<li><span class="port-label">Send to</span> — all connections or only one of them.</li>
+<li><span class="port-label">CC number</span> — which controllers the two CC inputs move.</li>
+</ul>
+<h2>Good to know</h2>
+<ul>
+<li>Behind a Midi-In it is polyphonic: every voice sends its own note. On the FX page it sends one note at a time.</li>
+<li>With several voices, the controllers follow the voice that was played last.</li>
+<li>A pitch that moves while the gate is open does not start a new note.</li>
+<li>Panic, another preset and deleting the node end all notes it has started.</li>
+</ul>
   </div>
 </article>
 <p><a href="index.html">&larr; Zurück zur Widget-Übersicht</a></p>

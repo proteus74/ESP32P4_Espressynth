@@ -68,7 +68,7 @@ extern "C" {
 #if CONFIG_USB_DEV_ENABLE_CDC
 #define CFG_TUD_CDC 1
 #define CFG_TUD_CDC_RX_BUFSIZE 256
-#define CFG_TUD_CDC_TX_BUFSIZE 256
+#define CFG_TUD_CDC_TX_BUFSIZE 2048
 #else
 #define CFG_TUD_CDC 0
 #endif

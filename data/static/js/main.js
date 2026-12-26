@@ -10,8 +10,9 @@ import { createKeyboardBar } from "./keyboard-bar.js?v=20261226-keys-1";
 import { openSamplerEditor } from "./sampler-editor.js?v=20261021-sampler-3";
 import { createMcpHost } from "./mcp-tools.js?v=20261117-mcp-3";
 import { createModulatorNodes } from "./modulator-nodes.js?v=20261226-nodes-1";
+import { createMidiClock, createMidiOut } from "./midi-clock.js?v=20261226-midi-1";
 import { initUpdate, isUpdating, refreshUpdateSettings } from "./update.js?v=20261226-update-1";
-import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-keys-1";
+import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-midi-1";
 import { defaultFm8Keys, handleFm8Midi, isFm8BindingKey, openFm8Dialog, renderFm8Summary } from "./fm8.js?v=20261015-fm8-21";
 
 // Header, status-bar and menu icons: index.html marks them with data-ui-icon, swapped for the SVG tiles here.
@@ -30,6 +31,11 @@ const modulatorNodes = createModulatorNodes({
   pushHistory: () => pushHistorySnapshot(),
   isConnected: (id, port) => connections.some((c) => c.to.widgetId === id && c.to.portId === port),
   refreshVoices: () => refreshVoiceGroups(),
+});
+const midiOutNodes = createMidiOut({
+  sendLive: (id, params) => sendLiveParamUpdate(id, params),
+  save: () => savePresetNow(),
+  pushHistory: () => pushHistorySnapshot(),
 });
 window.audioEngine = audioEngine; // debug: inspect from DevTools console (module scope isn't global)
 
@@ -751,6 +757,7 @@ async function openSettings() {
   document.getElementById("wifiSettingsGroup").hidden = true;
   updateSettingsHardwareVisibility();
   settingsOverlay.classList.remove("hidden");
+  midiClock.load();
   loadSamplesSetting.checked = audioEngine.isSampleLoadingEnabled();
   try {
     const res = await fetch("/api/settings/network");
@@ -1857,6 +1864,18 @@ const WIDGET_TYPES = {
       { id: "gate", label: "Gate" },
     ],
   },
+  "midi-out": {
+    label: "MIDI-Out",
+    icon: "🎹",
+    inputs: [
+      { id: "gate", label: "Gate" },
+      { id: "pitchCv", label: "Pitch" },
+      { id: "velocity", label: "Velocity" },
+      { id: "cc1", label: "CC 1" },
+      { id: "cc2", label: "CC 2" },
+    ],
+    outputs: [],
+  },
   "midi-split": {
     label: "Midi-Split",
     icon: "✂️",
@@ -2040,6 +2059,7 @@ const WIDGET_TYPES = {
     outputs: [
       { id: "pulse", label: "Trigger" },
       { id: "frequency", label: "BPM" },
+      { id: "run", label: "Run" },
     ],
   },
   "cv-in": {
@@ -2782,7 +2802,7 @@ const WIDGET_TYPES = {
 
 
 const WIDGET_CATEGORIES = [
-  { label: "Midi", types: ["midi-in", "midi-filter"] },
+  { label: "Midi", types: ["midi-in", "midi-filter", "midi-out"] },
   { label: "Generator", types: ["fm-oscillator", "fm8", "wave-player", "sampler", "hammond", "soundfont-player"] },
   { label: "Modulator", types: ["adsr", "dx-envelope", "lfo", "random", "chaos", "wavetable", "detune", "clock", "step-arpeggiator", "drum-sequencer", "monoflop", "sample-hold", "slew", "burst-generator"] },
   { label: "Filter", types: ["filter", "curtis-filter", "comb-filter", "esp-eq", "graphic-eq"] },
@@ -3226,7 +3246,7 @@ const FX_PAGE_TYPES = [
 
 
 
-const DUAL_PAGE_TYPES = ["midi-filter", "annotation", "knob", "button", "up-down-button", "switch", "multiplexer", "output-switch", "output-multiplexer", "debug", "voltmeter", "lfo", "wavetable", "vu-meter", "vu-meter-horizontal", "oscilloscope", "spectrum", "gain", "filter", "curtis-filter", "comb-filter", "mixer", "esp-eq", "graphic-eq", ...LINKED_INPUT_TYPES, ...LINKED_OUTPUT_TYPES, "counter", "monoflop", "sample-hold", "quantizer", "random", "chaos", "slew", "burst-generator", "cv-in", "cv-out", "digital-in", "digital-out", "rgb-led", "mic-in", "wm8960-in", "chorus", "delay", "reverb-light"];
+const DUAL_PAGE_TYPES = ["midi-filter", "midi-out", "annotation", "knob", "button", "up-down-button", "switch", "multiplexer", "output-switch", "output-multiplexer", "debug", "voltmeter", "lfo", "wavetable", "vu-meter", "vu-meter-horizontal", "oscilloscope", "spectrum", "gain", "filter", "curtis-filter", "comb-filter", "mixer", "esp-eq", "graphic-eq", ...LINKED_INPUT_TYPES, ...LINKED_OUTPUT_TYPES, "counter", "monoflop", "sample-hold", "quantizer", "random", "chaos", "slew", "burst-generator", "cv-in", "cv-out", "digital-in", "digital-out", "rgb-led", "mic-in", "wm8960-in", "chorus", "delay", "reverb-light"];
 
 
 
@@ -5450,6 +5470,7 @@ function createWidget(type, label, x, y, forcedId) {
   }
 
   if (modulatorNodes.isModulator(type)) modulatorNodes.create(id, type, el);
+  if (type === "midi-out") midiOutNodes.create(id, el);
 
   if (type === "sample-hold") {
     const state = { threshold: CV_MAX_VOLTS / 2 };
@@ -7737,6 +7758,7 @@ function removeWidget(id, force = false) {
   panStates.delete(id);
   sampleHoldStates.delete(id);
   modulatorNodes.remove(id);
+  midiOutNodes.remove(id);
   monoflopStates.delete(id);
   effectCvStates.delete(id);
   stepArpStopInternalClock(id);
@@ -12254,7 +12276,10 @@ function refreshControlGraph() {
     });
   });
   upDownButtonStates.forEach((state, id) => push(id, "value", upDownButtonCurrentOutput(state)));
-  clockStates.forEach((_, id) => push(id, "frequency", masterClockBpm));
+  clockStates.forEach((_, id) => {
+    push(id, "frequency", clockTempo());
+    push(id, "run", midiClock.state.running ? GATE_ON_VOLTS : GATE_OFF_VOLTS);
+  });
   sources.forEach(({ widgetId, portId, value }) => propagate(widgetId, portId, value));
 
   // Source values are replayed above. Re-apply direct control-source voltage
@@ -13711,23 +13736,42 @@ let masterClockRoundBpm = false;
 let masterClockCc = null;
 let masterClockChannel = null;
 
+// Play/Stop and the incoming MIDI clock (midi-clock.js). masterClockBpm stays the preset's own tempo.
+const midiClock = createMidiClock({
+  showToast,
+  send: (run) => sendLiveParamUpdate("@transport", { run }),
+  onChange: () => {
+    updateMasterClockBadge();
+    restartAllClockTimers();
+  },
+});
+const clockTempo = () => midiClock.tempo(masterClockBpm);
+
 // Header BPM meter + its slider popover (same look/behaviour as the VOL meter).
 function updateMasterClockBadge() {
-  const bpmText = formatNumber(masterClockBpm);
+  const { external, clockPresent } = midiClock.state;
+  const tempo = clockTempo();
+  const bpmText = external ? tempo.toFixed(1) : formatNumber(tempo);
   const label = document.getElementById("masterClockBpmLabel");
   if (label) label.textContent = bpmText;
   const fill = document.getElementById("masterClockMeterFill");
-  if (fill) fill.style.width = `${Math.min(100, (masterClockBpm / Math.max(1, masterClockMaxBpm)) * 100)}%`;
+  if (fill) fill.style.width = `${Math.min(100, (tempo / Math.max(1, masterClockMaxBpm)) * 100)}%`;
   const input = document.getElementById("masterClockPopoverInput");
   if (input) {
     input.max = String(masterClockMaxBpm);
     input.step = masterClockRoundBpm ? "1" : "0.1";
-    input.value = String(masterClockBpm);
+    input.value = String(tempo);
+    input.disabled = external;
   }
   const value = document.getElementById("masterClockPopoverValue");
   if (value) value.textContent = bpmText;
   const hint = document.getElementById("masterClockPopoverHint");
-  if (hint) hint.hidden = masterClockCc === null;
+  if (hint) {
+    hint.hidden = !external && masterClockCc === null;
+    hint.textContent = !external ? "MIDI CC" : clockPresent ? "MIDI clock" : "No clock";
+  }
+  const noClock = document.getElementById("masterClockNoClock");
+  if (noClock) noClock.hidden = !external || clockPresent;
 }
 
 function updateMasterClockLearnUi() {
@@ -13782,10 +13826,11 @@ controlStrideSelect.addEventListener("change", () => {
 });
 
 // Mirrors the periodic "masterClock" WS broadcast (synth_web_api.hpp's
-// broadcast_status_tick()) - keeps this tab (and every other open tab) in
+// broadcast_clock_tick()) - keeps this tab (and every other open tab) in
 // sync with the firmware's authoritative state, including a Learn/Save done
 // from a different tab.
 function applyMasterClockBroadcast(data) {
+  midiClock.apply(data);
   if (pendingPresetName !== null) return; // Running graph still belongs to the previous selection.
   masterClockMaxBpm = Number(data.maxBpm) || 240;
   masterClockRoundBpm = data.round === true;
@@ -13832,6 +13877,7 @@ function closeMasterClockSettings() {
 // with a learned CC - the UI value is sent to the firmware and the knob takes over on its next move.
 // "live" while dragging = RAM only on the firmware; the release ("change") persists it.
 function sendMasterClockBpm(bpm, live) {
+  if (midiClock.state.external) return; // the tempo comes from outside
   setMasterClockBpm(bpm);
   sendLiveParamUpdate("@masterClock", live ? { bpm: masterClockBpm, live: true } : { bpm: masterClockBpm });
 }
@@ -14132,22 +14178,23 @@ function updateClockVisual(widgetId) {
   const el = document.getElementById(widgetId);
   if (!state || !el) return;
   const bpmLabel = el.querySelector('[data-role="clock-bpm-label"]');
-  if (bpmLabel) bpmLabel.textContent = `${formatNumber(masterClockBpm)} BPM`;
+  if (bpmLabel) bpmLabel.textContent = `${formatNumber(clockTempo())} BPM`;
 }
 
 // Keep the legacy port ID; its value is the current tempo directly in BPM.
 function propagateClockFrequency(widgetId) {
-  propagate(widgetId, "frequency", masterClockBpm);
+  propagate(widgetId, "frequency", clockTempo());
+  propagate(widgetId, "run", midiClock.state.running ? GATE_ON_VOLTS : GATE_OFF_VOLTS);
 }
 
 function fireClockPulse(widgetId) {
   const state = clockStates.get(widgetId);
-  if (!state || masterClockBpm <= 0) return;
+  if (!state || clockTempo() <= 0) return;
 
   propagate(widgetId, "pulse", GATE_ON_VOLTS);
   const el = document.getElementById(widgetId);
   const dot = el?.querySelector('.port-dot[data-port-id="pulse"][data-port-dir="out"]');
-  const intervalMs = 15000 / masterClockBpm;
+  const intervalMs = 15000 / clockTempo();
   const wired = connections.some((c) => c.from.widgetId === widgetId && c.from.portId === "pulse");
   if (state.blinkTimer) clearTimeout(state.blinkTimer);
   setLedActive(dot, wired, 0);
@@ -14172,9 +14219,9 @@ function restartClockTimer(widgetId) {
   stopClockTimer(widgetId);
   updateClockVisual(widgetId);
   propagateClockFrequency(widgetId);
-  if (masterClockBpm <= 0) return;
+  if (clockTempo() <= 0) return;
 
-  const intervalMs = 15000 / masterClockBpm;
+  const intervalMs = 15000 / clockTempo();
   state.tickTimer = setInterval(() => fireClockPulse(widgetId), intervalMs);
 }
 
@@ -17961,7 +18008,7 @@ function stepArpRateBpm(widgetId) {
   const state = stepArpStates.get(widgetId);
   if (!state) return 0;
   const wired = connections.some((c) => c.to.widgetId === widgetId && c.to.portId === "rate");
-  const bpm = wired ? state.bpmInput ?? 0 : masterClockBpm;
+  const bpm = wired ? state.bpmInput ?? 0 : clockTempo();
   return bpm;
 }
 
@@ -18787,7 +18834,7 @@ function drumSequencerPulseMs(value, fallback = 50) {
 
 function drumSequencerBpm(state, widgetId) {
   const wired = connections.some((c) => c.to.widgetId === widgetId && c.to.portId === "rate");
-  const bpm = wired ? state.bpmInput ?? 0 : masterClockBpm;
+  const bpm = wired ? state.bpmInput ?? 0 : clockTempo();
   return bpm;
 }
 
@@ -25009,6 +25056,7 @@ const WIDGET_ENGINES = {
       updateBurstGeneratorVisual(id);
     },
   },
+  "midi-out": { getParams: midiOutNodes.getParams, applyParams: midiOutNodes.applyParams },
   ...Object.fromEntries(["quantizer", "random", "chaos", "slew"].map((type) => [type, {
     getParams: (id) => modulatorNodes.getParams(id),
     applyParams: (id, params) => modulatorNodes.applyParams(id, params),
@@ -26426,6 +26474,8 @@ function connectWs() {
       refreshPresetMenu(); // saved, renamed or deleted on the device or in another browser
     } else if (data.type === "masterClock") {
       applyMasterClockBroadcast(data);
+    } else if (data.type === "midiSettings") {
+      if (!settingsOverlay.classList.contains("hidden")) midiClock.load(); // changed on the display
     } else if (data.type === "deviceSettings") {
       // Changed on the device's touch screen: Autosave or the Global MIDI Controls.
       if ("prevCc" in data) applyGlobalMidiDeviceSettings(data);

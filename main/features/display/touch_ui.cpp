@@ -48,9 +48,10 @@ struct Ui {
     lv_obj_t *name_page, *name_heading, *name_title, *name_field, *name_message, *name_keys; // enter a preset name
     lv_obj_t *save;             // saves the Knob/Button changes
     lv_obj_t *play;             // sidebar button of the play page
+    lv_obj_t *transport;        // Play/Stop
     lv_obj_t *bpm, *volume, *midi, *ip, *voices, *underruns, *psram, *sysram;
     lv_obj_t *core_label[2], *core_bar[2];
-    lv_obj_t *autosave, *wifi, *wifi_status, *midi_page, *ssid, *password, *keyboard;
+    lv_obj_t *autosave, *wifi, *wifi_status, *midi_page, *clock_page, *ssid, *password, *keyboard;
 } ui{};
 
 int32_t content_width() { return ui.width - kSidebarWidth - 1; } // window minus its right frame line
@@ -211,6 +212,8 @@ void data_worker(void *)
 }
 
 void release_notes() { NoteInput::get().locked([](NotePlayer &player) { player.releaseAll(); }); }
+
+void action_transport(lv_event_t *) { ui_transport_run(!lv_obj_has_state(ui.transport, LV_STATE_CHECKED)); }
 
 void action_panic(lv_event_t *)
 {
@@ -877,7 +880,12 @@ void update_runtime_labels()
     if (const int page = cached_page_index(s_page_id); page >= 0) set_label_text(ui.page, s_tab_list->titles[page]);
     set_label_fmt(ui.voices, "Voices: %u / %u", synth.active_voices, synth.maximum_voices);
     set_label_fmt(ui.underruns, "Underruns: %lu", static_cast<unsigned long>(synth.underruns));
-    set_label_fmt(ui.bpm, "%.2f BPM", static_cast<double>(synth.master_clock_bpm));
+    if (synth.clock_missing) set_label_text(ui.bpm, "no clock");
+    else set_label_fmt(ui.bpm, "%.2f BPM", static_cast<double>(synth.master_clock_bpm));
+    if (lv_obj_has_state(ui.transport, LV_STATE_CHECKED) != synth.transport_running) {
+        lv_obj_set_state(ui.transport, LV_STATE_CHECKED, synth.transport_running);
+        lv_label_set_text(lv_obj_get_child(ui.transport, 0), synth.transport_running ? LV_SYMBOL_STOP : LV_SYMBOL_PLAY);
+    }
     lv_bar_set_value(ui.volume, static_cast<int32_t>(synth.master_volume * 100.0f + 0.5f), LV_ANIM_OFF);
 
     // Refresh CPU labels and bars together, averaging Core 0 over the elapsed interval. Every
@@ -1213,6 +1221,37 @@ void midi_tick()
     set_label_fmt(s_midi_volume_value, "%d%%", static_cast<int>(percent));
 }
 
+// ---- MIDI & Clock page ----
+
+lv_obj_t *s_midi_switches[UI_MIDI_SWITCHES] = {};
+lv_obj_t *s_restart = nullptr;
+
+bool port_unchanged() { return ((ui_midi_switches() >> UI_MIDI_COMPUTER_PORT) & 1) == ui_midi_computer_port_active(); }
+
+// Also follows changes made in the browser.
+void clock_tick()
+{
+    if (ui.clock_page == nullptr || lv_screen_active() != ui.clock_page) return;
+    const uint8_t switches = ui_midi_switches();
+    for (int i = 0; i < UI_MIDI_SWITCHES; ++i) {
+        lv_obj_t *control = s_midi_switches[i];
+        const bool on = ((switches >> i) & 1) != 0;
+        if (control != nullptr && lv_obj_has_state(control, LV_STATE_CHECKED) != on) lv_obj_set_state(control, LV_STATE_CHECKED, on);
+    }
+    const bool flashing = port_unchanged();
+    const bool hidden = flashing && !ui_midi_computer_port_active();
+    if (lv_obj_has_flag(s_restart, LV_OBJ_FLAG_HIDDEN) != hidden) lv_obj_set_flag(s_restart, LV_OBJ_FLAG_HIDDEN, hidden);
+    set_label_text(lv_obj_get_child(s_restart, 0), lv_obj_has_state(s_restart, LV_STATE_CHECKED) ? "Tap again to restart"
+                                                   : flashing                                  ? "Restart for flashing"
+                                                                                               : "Restart now");
+}
+
+void action_open_clock(lv_event_t *)
+{
+    ui_screen_load(ui.clock_page);
+    clock_tick();
+}
+
 void action_open_midi(lv_event_t *)
 {
     ui_screen_load(ui.midi_page);
@@ -1299,6 +1338,7 @@ void timer_callback(lv_timer_t *)
     settings_tick();
     wifi_tick();
     midi_tick();
+    clock_tick();
     NoteSurfaceView::tick();
     ui_popup_tick();
 }
@@ -1449,7 +1489,7 @@ void build_main_screen()
     lv_obj_set_ext_click_area(brand, 8);
     lv_obj_add_event_cb(brand, action_open_info, LV_EVENT_CLICKED, nullptr);
 
-    // Sidebar at the right edge: previous/next preset, pages/save, play page/settings; Panic at the bottom.
+    // Sidebar at the right edge: previous/next preset, pages/save, play page/settings, Play/Stop; Panic at the bottom.
     lv_obj_t *sidebar = ui_flex(ui.main, LV_FLEX_FLOW_ROW_WRAP, 4, LV_FLEX_ALIGN_START);
     lv_obj_set_pos(sidebar, ui.width - kSidebarWidth, kHeaderHeight);
     lv_obj_set_size(sidebar, kSidebarWidth, middle_height);
@@ -1461,6 +1501,8 @@ void build_main_screen()
     ui.play = side_button(sidebar, "", action_toggle_play);
     draw_piano(ui.play);
     side_button(sidebar, LV_SYMBOL_SETTINGS, action_open_settings);
+    ui.transport = side_button(sidebar, LV_SYMBOL_PLAY, action_transport);
+    lv_obj_set_width(ui.transport, LV_PCT(100));
     lv_obj_t *panic = side_button(sidebar, "", action_panic);
     lv_obj_set_width(panic, LV_PCT(100));
     lv_obj_add_flag(panic, LV_OBJ_FLAG_IGNORE_LAYOUT);
@@ -1719,6 +1761,59 @@ void build_midi_screen()
     s_midi_volume_value = ui_line(volume, &lv_font_montserrat_18, 60);
 }
 
+void build_clock_screen()
+{
+    lv_obj_t *body = settings_screen(ui.clock_page, "MIDI & Clock", [](lv_event_t *) { ui_screen_load(ui.settings); },
+                                     ui.height - kTitleBarHeight);
+    lv_obj_add_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+    struct Line {
+        UiMidiSwitch which;
+        const char *caption, *hint;
+    };
+    static constexpr Line kLines[] = {
+        {UI_MIDI_EXTERNAL_CLOCK, "External clock", "Tempo, start and stop come from incoming MIDI clock"},
+        {UI_MIDI_SEND_CLOCK, "Send clock", "MIDI clock with start and stop to everything connected"},
+        {UI_MIDI_SEND_PLAYED, "Send played notes", "From the Play page, the pads and the browser keyboard"},
+        {UI_MIDI_THRU, "MIDI thru", "Incoming notes go on to the other connections"},
+        {UI_MIDI_CC_FEEDBACK, "CC feedback", "Learned values back to the controllers. Some keyboards crash from it"},
+        {UI_MIDI_COMPUTER_PORT, "USB port as MIDI", "For a computer, instead of console and flashing. After a restart"},
+    };
+    for (const Line &line : kLines) {
+        if (line.which == UI_MIDI_COMPUTER_PORT && !ui_midi_has_computer_port()) continue;
+        lv_obj_t *row = ui_flex(body, LV_FLEX_FLOW_ROW, 16);
+        lv_obj_set_size(row, LV_PCT(100), 48);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_t *control = lv_switch_create(row);
+        lv_obj_set_size(control, 60, 30);
+        lv_obj_set_ext_click_area(control, 9);
+        s_midi_switches[line.which] = control;
+        lv_obj_add_event_cb(control, [](lv_event_t *e) {
+            const auto which = static_cast<UiMidiSwitch>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
+            ui_midi_switch_set(which, lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED));
+            clock_tick();
+        }, LV_EVENT_VALUE_CHANGED, reinterpret_cast<void *>(static_cast<uintptr_t>(line.which)));
+        lv_obj_set_width(ui_label(row, line.caption, &lv_font_montserrat_18), 190);
+        lv_obj_t *hint = ui_line(row, &lv_font_montserrat_14, 0);
+        lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
+        lv_obj_set_height(hint, LV_SIZE_CONTENT);
+        lv_obj_set_flex_grow(hint, 1);
+        lv_obj_set_style_text_color(hint, UI_C_DIM, 0);
+        lv_label_set_text(hint, line.hint);
+    }
+    s_restart = ui_button(body, "", &lv_font_montserrat_18);
+    lv_obj_set_size(s_restart, 300, 48);
+    lv_obj_add_event_cb(s_restart, [](lv_event_t *) {
+        // The second tap within three seconds does it.
+        if (lv_obj_has_state(s_restart, LV_STATE_CHECKED)) {
+            ui_restart(port_unchanged());
+            return;
+        }
+        lv_obj_add_state(s_restart, LV_STATE_CHECKED);
+        lv_timer_t *timer = lv_timer_create([](lv_timer_t *) { lv_obj_remove_state(s_restart, LV_STATE_CHECKED); }, 3000, nullptr);
+        lv_timer_set_repeat_count(timer, 1);
+    }, LV_EVENT_CLICKED, nullptr);
+}
+
 // Overview: what is set with one tap, then a button for every topic of its own.
 void build_settings_screen()
 {
@@ -1744,6 +1839,8 @@ void build_settings_screen()
     if (UiGlobalMidi midi; ui_global_midi_state(&midi)) {
         build_midi_screen();
         topic(LV_SYMBOL_AUDIO "  MIDI Controls", action_open_midi);
+        build_clock_screen();
+        topic(LV_SYMBOL_LOOP "  MIDI & Clock", action_open_clock);
     }
 }
 

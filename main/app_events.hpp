@@ -1,6 +1,8 @@
 #pragma once
 
 #include "app_core.hpp"
+#include "features/midi/midi_router.hpp"
+#include "esp_timer.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -29,10 +31,6 @@
 
 #if defined(CONFIG_APP_ENABLE_BLUETOOTH) && defined(CONFIG_BLE_ENABLE_MIDI_HOST)
     #include "features/ble/ble_midi_host.hpp"
-#endif
-
-#if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_CDC)
-    #include "features/usb/device/usb_device_cdc.hpp"
 #endif
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_MIDI)
@@ -108,6 +106,19 @@ void update_mouse_cursor_visibility(bool /*connected*/) {
 }
 #endif
 
+// A MIDI message from any connection.
+void on_midi_input(Feature::Midi::Port port, uint8_t status, uint8_t data1, uint8_t data2) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    const bool for_synth = Feature::Midi::received(port, status, data1, data2, esp_timer_get_time(),
+        [](uint8_t clock, int64_t us) { Feature::Synth::engine().postClock(clock, us); });
+    if (!for_synth) return;
+    Feature::Synth::dispatch_midi(status, data1, data2);
+#if defined(CONFIG_APP_ENABLE_WEBSERVER)
+    Feature::Synth::broadcast_midi_event(status, data1, data2);
+#endif
+#endif
+}
+
 #if defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_HID)
 
 #if defined(CONFIG_USB_HOST_CLASS_MIDI)
@@ -171,14 +182,7 @@ void on_mouse_event(const Feature::Mouse::Event& event) {
 
 #if defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_MIDI)
 void on_midi_event(const Feature::MIDI::Event& event) {
-    // ESP_LOGI(TAG, "MIDI in: status=0x%02x data=%u,%u channel=%u",
-    //          event.status, event.data1, event.data2, event.channel + 1);
-#if defined(CONFIG_APP_ENABLE_SYNTH)
-    Feature::Synth::dispatch_midi(event.status, event.data1, event.data2);
-#if defined(CONFIG_APP_ENABLE_WEBSERVER)
-    Feature::Synth::broadcast_midi_event(event.status, event.data1, event.data2);
-#endif
-#endif
+    on_midi_input(Feature::Midi::kUsbHost, event.status, event.data1, event.data2);
 }
 #endif
 
@@ -212,46 +216,13 @@ void on_ble_hid_report(const Feature::BLE::HID::Event& event) {
 
 #if defined(CONFIG_APP_ENABLE_BLUETOOTH) && defined(CONFIG_BLE_ENABLE_MIDI_HOST)
 void on_ble_midi_event(const Feature::BLE::MIDI::Event& event) {
-    // ESP_LOGI(TAG, "BLE-MIDI in: conn=%u status=0x%02x data=%u,%u channel=%u",
-    //          event.conn_handle, event.status, event.data1, event.data2, event.channel + 1);
-#if defined(CONFIG_APP_ENABLE_SYNTH)
-    Feature::Synth::dispatch_midi(event.status, event.data1, event.data2);
-#if defined(CONFIG_APP_ENABLE_WEBSERVER)
-    Feature::Synth::broadcast_midi_event(event.status, event.data1, event.data2);
-#endif
-#endif
-}
-#endif
-
-#if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_CDC)
-// Demo: echo whatever the host sends back to it, so a terminal on the PC side can verify
-// the CDC-ACM link is alive.
-void on_device_cdc_event(const Feature::USBDevice::CDC::Event& event) {
-    ESP_LOGI(TAG, "USB Device CDC: %u bytes received, echoing back", (unsigned)event.length);
-    Feature::USBDevice::CDC::send(event.data, event.length);
+    on_midi_input(Feature::Midi::kBluetooth, event.status, event.data1, event.data2);
 }
 #endif
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_MIDI)
 void on_device_midi_event(const Feature::USBDevice::MIDI::Event& event) {
-    if (event.channel == 0xff) {
-        // ESP_LOGI(TAG, "USB Device MIDI in: cable=%u cin=0x%x bytes=%u status=0x%02x data=%u,%u",
-        //          event.cable, event.cin, event.length, event.status, event.data1, event.data2);
-    } else {
-        // ESP_LOGI(TAG, "USB Device MIDI in: cable=%u cin=0x%x bytes=%u status=0x%02x data=%u,%u channel=%u",
-        //          event.cable, event.cin, event.length, event.status, event.data1, event.data2, event.channel + 1);
-    }
-    const uint8_t message[3] = {event.status, event.data1, event.data2};
-    const esp_err_t result = Feature::USBDevice::MIDI::send(message, event.length);
-    if (result != ESP_OK) {
-        ESP_LOGW(TAG, "USB Device MIDI echo failed: %s", esp_err_to_name(result));
-    }
-#if defined(CONFIG_APP_ENABLE_SYNTH)
-    Feature::Synth::dispatch_midi(event.status, event.data1, event.data2);
-#if defined(CONFIG_APP_ENABLE_WEBSERVER)
-    Feature::Synth::broadcast_midi_event(event.status, event.data1, event.data2);
-#endif
-#endif
+    on_midi_input(Feature::Midi::kComputer, event.status, event.data1, event.data2);
 }
 #endif
 
@@ -410,10 +381,6 @@ inline void register_callbacks() {
 
 #if defined(CONFIG_APP_ENABLE_BLUETOOTH) && defined(CONFIG_BLE_ENABLE_MIDI_HOST)
     Feature::BLE::MIDI::set_callback(on_ble_midi_event);
-#endif
-
-#if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_CDC)
-    Feature::USBDevice::CDC::set_callback(on_device_cdc_event);
 #endif
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_MIDI)

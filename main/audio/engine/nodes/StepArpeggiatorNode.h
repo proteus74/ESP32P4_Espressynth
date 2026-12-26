@@ -12,6 +12,7 @@
 #include "../NodeInstance.h"
 #include "../PresetParser.h"
 #include "../SynthConfig.h"
+#include "ClockNode.h"
 
 // Monophonic 8/16-step CV sequencer with arpeggiator-style direction modes.
 // External analog clock/gate drive playback (no MIDI, no voicing - this
@@ -143,6 +144,7 @@ struct StepArpState
     float internalClockMaxBpm = 120.0f;
     bool internalClockRoundBpm = false;
     float internalPhaseSec = 0.0f;
+    bool skipLine = false; // see nodes::clock::stepDue()
 };
 
 // Advances `current` to the following step per `dir`, given `stepCount`
@@ -387,8 +389,7 @@ inline void render(NodeInstance &inst, size_t frames)
 
     // BPM accepts the connected tempo directly; Master Clock is the fallback.
     const bool rateWired = ((inst.audioConnectedPortMask | inst.controlConnectedPortMask) & synth::portBit(kRatePort)) != 0;
-    const auto &mc = synth::masterClock();
-    const float tempo = rateWired ? portSample(inst, kRatePort, 0) : (mc.roundBpm ? roundf(mc.bpm) : mc.bpm);
+    const float tempo = rateWired ? portSample(inst, kRatePort, 0) : synth::masterTempo();
     float internalBpm = std::isfinite(tempo) ? fmaxf(0.0f, tempo) : 0.0f;
     // A step is a 16th note (4 steps per beat), matching the drum sequencer.
     const float internalPeriodSec = internalBpm > 0.0f ? 15.0f / internalBpm : 0.0f;
@@ -430,6 +431,7 @@ inline void render(NodeInstance &inst, size_t frames)
             // cable is later unplugged, the fallback generator starts
             // clean instead of resuming mid-cycle from a stale phase.
             s.internalPhaseSec = 0.0f;
+            s.skipLine = nodes::clock::startedBeforeLine(i);
             triggerStep(inst, s, i, sampleRate, retriggerGapSamples);
             triggeredByGate = true;
         }
@@ -464,7 +466,9 @@ inline void render(NodeInstance &inst, size_t frames)
             // reset to 0 on every Gate rising edge above instead of a
             // separate "sync" input.
             clockRising = false;
-            if (internalPeriodSec > 0.0f)
+            if (!rateWired)
+                clockRising = nodes::clock::stepDue(s.internalPhaseSec, s.skipLine, internalPeriodSec, dtSec, i);
+            else if (internalPeriodSec > 0.0f) // a tempo of its own stays independent of the transport
             {
                 s.internalPhaseSec += dtSec;
                 if (s.internalPhaseSec >= internalPeriodSec)

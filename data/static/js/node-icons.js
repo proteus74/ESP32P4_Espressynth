@@ -60,6 +60,7 @@ export const NODE_ICONS = {
   },
   monoflop: { color: "#3b82f6", svg: svg(path("M8,82 L28,82 L28,24 L68,24 L68,82 L92,82") + path("M28,94 L28,90", 'stroke-width="6"')) },
   "sample-hold": { color: "#a855f7", svg: svg(path("M8,50 Q22,14 40,46 T70,62 T92,40", `stroke-width="5" ${faint}`) + path("M8,56 L26,56 L26,30 L46,30 L46,58 L66,58 L66,64 L80,64 L80,40 L92,40")) },
+  "midi-out": { color: "#3b82f6", svg: svg(`<rect x="8" y="22" width="50" height="56" rx="4"/>` + path("M25,22 L25,56 M41,22 L41,56") + path("M52,66 L92,66 M78,52 L92,66 L78,80")) },
   quantizer: { color: "#22d3ee", svg: svg(path("M8,84 L92,14", `stroke-width="5" ${faint}`) + path("M8,84 L26,84 L26,66 L46,66 L46,48 L66,48 L66,30 L92,30")) },
   random: { color: "#f59e0b", svg: svg(path("M6,62 L20,62 L20,24 L36,24 L36,78 L52,78 L52,42 L68,42 L68,14 L82,14 L82,56 L94,56")) },
   chaos: { color: "#e879f9", svg: svg(path("M50,52 C36,16 8,20 10,48 C12,78 40,76 50,52 C60,24 90,22 90,50 C90,80 62,82 50,52 C44,34 24,32 24,48 C24,62 40,62 50,52 C58,40 76,38 76,50 C76,64 60,64 50,52", 'stroke-width="5"')) },

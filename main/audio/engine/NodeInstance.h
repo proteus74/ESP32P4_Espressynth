@@ -280,6 +280,7 @@ struct NodeInstance
         QuantizerState quantizer;
         ChaosState chaos;
         SlewState slew;
+        MidiOutState midiOut;
         OutputSwitchState outputSwitch;
         CvInState cvIn;
         CvOutState cvOut;
@@ -470,6 +471,9 @@ struct NodeInstance
             break;
         case NodeType::Slew:
             new (&slew) SlewState();
+            break;
+        case NodeType::MidiOut:
+            new (&midiOut) MidiOutState();
             break;
         case NodeType::OutputSwitch:
             new (&outputSwitch) OutputSwitchState();
