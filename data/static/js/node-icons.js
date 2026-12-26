@@ -111,6 +111,8 @@ export const NODE_ICONS = {
   // Audio link pair (chain links + direction arrow)
   "audio-input-link": { color: "#10b981", svg: svg(`<rect x="34" y="18" width="40" height="26" rx="13" transform="rotate(-35 54 31)"/><rect x="48" y="50" width="40" height="26" rx="13" transform="rotate(-35 68 63)"/>` + path("M6,70 L30,70 M20,60 L30,70 L20,80", 'stroke-width="7"')) },
   "audio-output-link": { color: "#f59e0b", svg: svg(`<rect x="10" y="22" width="40" height="26" rx="13" transform="rotate(-35 30 35)"/><rect x="24" y="54" width="40" height="26" rx="13" transform="rotate(-35 44 67)"/>` + path("M70,30 L94,30 M84,20 L94,30 L84,40", 'stroke-width="7"')) },
+  "linked-input-2": { color: "#14b8a6", svg: linkLines(2, "in") },
+  "linked-output-2": { color: "#f97316", svg: linkLines(2, "out") },
   "linked-input-4": { color: "#0ea5e9", svg: linkLines(4, "in") },
   "linked-output-4": { color: "#f43f5e", svg: linkLines(4, "out") },
   "linked-input-8": { color: "#3b82f6", svg: linkLines(8, "in") },
@@ -147,8 +149,10 @@ export const NODE_ICONS = {
 };
 
 const speaker = "M12,40 L28,40 L50,20 L50,80 L28,60 L12,60 Z";
+const sheet = "M20,10 L62,10 L82,30 L82,90 L20,90 Z M62,10 L62,30 L82,30"; // document with a folded corner
+const tray = "M12,62 L12,88 L88,88 L88,62";
 
-// Header/status-bar icons (index.html's data-ui-icon placeholders), same tile style.
+// Header, status-bar and menu icons (index.html's data-ui-icon placeholders), same tile style.
 export const UI_ICONS = {
   volume: NODE_ICONS["master-volume"],
   tempo: { color: "#eab308", svg: svg(path("M34,88 L66,88 L56,12 L44,12 Z") + path("M50,72 L76,24", 'stroke-width="7"') + dot(76, 24, 8)) },
@@ -157,6 +161,31 @@ export const UI_ICONS = {
   memory: { color: "#a855f7", svg: svg(`<rect x="8" y="26" width="84" height="38" rx="5"/>` + path("M24,38 L24,52 M42,38 L42,52 M58,38 L58,52 M76,38 L76,52", 'stroke-width="7"') + path("M18,64 L18,78 M34,64 L34,78 M50,64 L50,78 M66,64 L66,78 M82,64 L82,78", 'stroke-width="5"')) },
   cpu: { color: "#0ea5e9", svg: chip(`<rect x="38" y="38" width="24" height="24" rx="3" fill="currentColor" stroke="none"/>`) },
   battery: { color: "#22c55e", svg: svg(`<rect x="8" y="28" width="74" height="44" rx="7"/>` + path("M90,42 L90,58", 'stroke-width="9"') + `<rect x="18" y="38" width="38" height="24" rx="2" fill="currentColor" stroke="none"/>`) },
+  // ---- Menu bar entries ----
+  new: { color: "#22c55e", svg: svg(path(sheet) + path("M37,60 L65,60 M51,46 L51,74", 'stroke-width="7"')) },
+  "new-template": { color: "#14b8a6", svg: svg(path(sheet) + `<rect x="34" y="42" width="34" height="14" rx="2" fill="currentColor" stroke="none"/>` + path("M34,72 L46,72 M56,72 L68,72", 'stroke-width="7"')) },
+  save: { color: "#3b82f6", svg: svg(path("M12,12 L70,12 L88,30 L88,88 L12,88 Z M32,12 L32,36 L62,36 L62,12 M28,88 L28,58 L72,58 L72,88")) },
+  "save-as": { color: "#0ea5e9", svg: svg(path("M40,70 L8,70 L8,8 L54,8 L70,24 L70,36 M24,8 L24,28 L48,28 L48,8") + path("M52,92 L56,74 L80,50 L94,64 L70,88 Z", 'stroke-width="7"')) },
+  rename: { color: "#eab308", svg: svg(path("M14,86 L20,62 L66,16 L84,34 L38,80 Z M54,28 L72,46")) },
+  delete: { color: "#ef4444", svg: svg(path("M14,24 L86,24 M38,24 L38,10 L62,10 L62,24 M24,24 L30,90 L70,90 L76,24")) },
+  export: { color: "#f97316", svg: svg(path(tray) + path("M50,66 L50,10 M30,30 L50,10 L70,30")) },
+  import: { color: "#10b981", svg: svg(path(tray) + path("M50,8 L50,64 M30,44 L50,64 L70,44")) },
+  files: { color: "#f59e0b", svg: svg(path("M8,22 L38,22 L48,36 L92,36 L92,82 L8,82 Z")) },
+  settings: { color: "#94a3b8", svg: svg(ring(50, 50, 24) + dot(50, 50, 8) + path("M50,6 L50,22 M50,78 L50,94 M6,50 L22,50 M78,50 L94,50 M19,19 L30,30 M70,70 L81,81 M81,19 L70,30 M30,70 L19,81")) },
+  layout: { color: "#ff8c1a", svg: svg(`<rect x="8" y="14" width="84" height="62" rx="6"/><rect x="20" y="26" width="22" height="38" rx="2" fill="currentColor" stroke="none"/><rect x="52" y="26" width="28" height="15" rx="2" fill="currentColor" stroke="none"/><rect x="52" y="49" width="28" height="15" rx="2" fill="currentColor" stroke="none"/>` + path("M34,90 L66,90")) },
+  "add-page": { color: "#22c55e", svg: svg(path("M10,84 L10,16 L46,16 L46,32 L90,32 L90,84 Z") + path("M50,45 L50,71 M37,58 L63,58", 'stroke-width="7"')) },
+  "copy-page": { color: "#06b6d4", svg: svg(path("M30,90 L30,38 L56,38 L56,50 L92,50 L92,90 Z") + path("M10,68 L10,10 L38,10 L38,22 L72,22 L72,32", faint)) },
+  "paste-page": { color: "#a855f7", svg: svg(`<rect x="18" y="18" width="64" height="74" rx="6"/><rect x="34" y="8" width="32" height="20" rx="4" fill="currentColor" stroke="none"/>` + path("M34,50 L66,50 M34,68 L56,68", 'stroke-width="6"')) },
+  undo: { color: "#eab308", svg: svg(path("M34,14 L12,36 L34,58 M12,36 L60,36 A24,24 0 0 1 60,84 L36,84")) },
+  copy: { color: "#06b6d4", svg: svg(`<rect x="34" y="30" width="54" height="60" rx="6"/>` + path("M66,16 L66,10 L12,10 L12,70 L20,70")) },
+  annotation: NODE_ICONS.annotation,
+  log: { color: "#84cc16", svg: svg(`<rect x="8" y="14" width="84" height="72" rx="8"/>` + path("M24,36 L40,50 L24,64 M50,66 L72,66", 'stroke-width="7"')) },
+  cables: { color: "#ec4899", svg: svg(path("M16,24 Q22,96 84,70") + dot(16, 24, 9) + dot(84, 70, 9)) },
+  snap: { color: "#ef4444", svg: svg(path("M20,12 L20,50 A30,30 0 0 0 80,50 L80,12 M8,30 L32,30 M68,30 L92,30")) },
+  dots: { color: "#94a3b8", svg: svg([22, 50, 78].map((y) => [22, 50, 78].map((x) => dot(x, y, 7)).join("")).join("")) },
+  oscilloscope: NODE_ICONS.oscilloscope,
+  opacity: { color: "#a855f7", svg: svg(ring(50, 50, 38) + path("M50,12 A38,38 0 0 1 50,88 Z", 'fill="currentColor" stroke="none"')) },
+  thickness: { color: "#f59e0b", svg: svg(path("M12,20 L88,20", 'stroke-width="4"') + path("M12,46 L88,46", 'stroke-width="9"') + path("M14,76 L86,76", 'stroke-width="16"')) },
 };
 
 const tile = (icon, extraClass = "") =>

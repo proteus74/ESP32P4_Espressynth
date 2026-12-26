@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ESPRESSYNTH</title>
 <link rel="icon" type="image/png" href="/static/img/FavLogo.png?v=20260910-64px">
-<link rel="stylesheet" href="/static/css/style.css?v=20261117-infologo-2">
+<link rel="stylesheet" href="/static/css/style.css?v=20261226-menu-2">
 </head>
 <body>
 
@@ -14,35 +14,36 @@
   <div class="menu-item">
     <span>File</span>
     <div class="dropdown">
-      <button id="menuNew">New</button>
-      <button id="menuNewWithTemplate">New with default template</button>
-      <button id="menuSave">Save</button>
-      <button id="menuSaveAs">Save As</button>
-      <button id="menuRenamePreset">Rename Preset</button>
-      <button id="menuDeletePreset">Delete Preset</button>
-      <button id="menuExport">Export</button>
-      <button id="menuImport">Import</button>
-      <button id="menuFileExplorer">File Explorer</button>
-      <button id="menuSettings">Settings</button>
+      <button id="menuNew"><span data-ui-icon="new"></span>New</button>
+      <button id="menuNewWithTemplate"><span data-ui-icon="new-template"></span>New with default template</button>
+      <button id="menuSave"><span data-ui-icon="save"></span>Save</button>
+      <button id="menuSaveAs"><span data-ui-icon="save-as"></span>Save As</button>
+      <button id="menuRenamePreset"><span data-ui-icon="rename"></span>Rename Preset</button>
+      <button id="menuDeletePreset"><span data-ui-icon="delete"></span>Delete Preset</button>
+      <button id="menuExport"><span data-ui-icon="export"></span>Export</button>
+      <button id="menuImport"><span data-ui-icon="import"></span>Import</button>
+      <button id="menuFileExplorer"><span data-ui-icon="files"></span>File Explorer</button>
+      <button id="menuSettings"><span data-ui-icon="settings"></span>Settings</button>
     </div>
   </div>
   <div class="menu-item">
     <span>Edit</span>
     <div class="dropdown">
-      <button id="menuAddPage">Add Page</button>
-      <button id="menuCopyPage" title="Copy the current sound page">Copy Page</button>
-      <button id="menuPastePage" disabled>Paste Page</button>
-      <button>Undo</button>
-      <button>Copy</button>
-      <button id="menuPresetDescription">Preset Description</button>
+      <button id="menuEditLcdLayout" title="Arrange the current page on the touch display"><span data-ui-icon="layout"></span>Edit UI Layout</button>
+      <button id="menuAddPage"><span data-ui-icon="add-page"></span>Add Page</button>
+      <button id="menuCopyPage" title="Copy the current sound page"><span data-ui-icon="copy-page"></span>Copy Page</button>
+      <button id="menuPastePage" disabled><span data-ui-icon="paste-page"></span>Paste Page</button>
+      <button><span data-ui-icon="undo"></span>Undo</button>
+      <button><span data-ui-icon="copy"></span>Copy</button>
+      <button id="menuPresetDescription"><span data-ui-icon="annotation"></span>Preset Description</button>
     </div>
   </div>
   <div class="menu-item">
     <span>View</span>
     <div class="dropdown">
-      <button id="menuShowLog">Show Log Window</button>
+      <button id="menuShowLog"><span data-ui-icon="log"></span>Show Log Window</button>
       <label class="dropdown-select" for="menuCableStyle">
-        <span>Cables</span>
+        <span class="menu-text"><span data-ui-icon="cables"></span>Cables</span>
         <select id="menuCableStyle">
           <option value="normal">Normal</option>
           <option value="sag">Sag Mode</option>
@@ -52,30 +53,30 @@
       </label>
       <label class="dropdown-check">
         <input type="checkbox" id="menuGridSnap">
-        <span>Snap to Grid</span>
+        <span class="menu-text"><span data-ui-icon="snap"></span>Snap to Grid</span>
       </label>
       <label class="dropdown-check">
         <input type="checkbox" id="menuBackgroundDots">
-        <span>Background Dots</span>
+        <span class="menu-text"><span data-ui-icon="dots"></span>Background Dots</span>
       </label>
       <label class="dropdown-check">
         <input type="checkbox" id="menuToggleNodeCpu">
-        <span>Show Node CPU %</span>
+        <span class="menu-text"><span data-ui-icon="cpu"></span>Show Node CPU %</span>
       </label>
       <label class="dropdown-check">
         <input type="checkbox" id="menuShowOscilloscopes">
-        <span>Show Oscilloscopes</span>
+        <span class="menu-text"><span data-ui-icon="oscilloscope"></span>Show Oscilloscopes</span>
       </label>
       <label class="dropdown-range" for="menuWidgetOpacity">
         <span class="dropdown-range-label">
-          <span>Widget Opacity</span>
+          <span class="menu-text"><span data-ui-icon="opacity"></span>Widget Opacity</span>
           <output id="menuWidgetOpacityValue">100%</output>
         </span>
         <input id="menuWidgetOpacity" type="range" min="50" max="100" step="1" value="100">
       </label>
       <label class="dropdown-range" for="menuConnectionWidth">
         <span class="dropdown-range-label">
-          <span>Cable Thickness</span>
+          <span class="menu-text"><span data-ui-icon="thickness"></span>Cable Thickness</span>
           <output id="menuConnectionWidthValue">5 px</output>
         </span>
         <input id="menuConnectionWidth" type="range" min="2" max="10" step="1" value="5">
@@ -87,6 +88,8 @@
     <select id="presetSelect"></select>
     <button id="paramAutosaveBtn" type="button" class="param-autosave-btn" aria-pressed="false"
             title="Autosave: when on, every change (parameters, MIDI CC, touch screen, widget positions) is saved into the current preset automatically. A new preset is left alone until it has been saved once.">Autosave: Off</button>
+    <button id="lcdLayoutBtn" type="button" class="param-autosave-btn layout-btn" aria-label="Edit UI Layout"
+            title="Edit UI Layout: arrange the current page on the touch display"><span data-ui-icon="layout"></span></button>
   </div>
 
   <span class="app-title">ESPRESSYNTH</span>
@@ -344,9 +347,13 @@
 <div id="addonSettingsOverlay" class="modal-overlay hidden">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addonSettingsTitle">
     <h3 id="addonSettingsTitle">Audio &amp; I²C Hardware</h3>
-    <p class="modal-hint">Switch on what you have wired to the board and select its pins. Changes take effect after a restart.</p>
+    <p class="modal-hint">Switch on what you have wired to the board and select its pins. Pins take effect after a restart, codec controls at once.</p>
     <p id="addonNotice" class="modal-field-hint" role="status"></p>
     <div id="addonDeviceList"></div>
+    <div class="addon-scan">
+      <button id="addonScan" type="button" class="btn-secondary">Scan I²C</button>
+      <p id="addonScanResult" class="modal-field-hint" role="status"></p>
+    </div>
     <p id="addonError" class="addon-error" role="alert" hidden></p>
     <div class="modal-actions">
       <button id="addonRestart" type="button" class="btn-secondary" hidden>Restart now</button>
@@ -1193,29 +1200,6 @@
   </div>
 </div>
 
-<div id="wm8960InSettingsOverlay" class="modal-overlay hidden">
-  <div class="modal">
-    <h3>WM8960-In Settings</h3>
-    <label class="modal-field"><span>Input gain / PGA (-17.25 to 30 dB)</span><input type="number" id="wm8960InPgaInput" min="-17.25" max="30" step="0.75" value="24"></label>
-    <label class="modal-field">
-      <span>Mic boost</span>
-      <select id="wm8960InBoostSelect">
-        <option value="0">0 dB</option>
-        <option value="13">+13 dB</option>
-        <option value="20">+20 dB</option>
-        <option value="29">+29 dB</option>
-      </select>
-    </label>
-    <label class="modal-field"><span>ADC volume (-97 to 30 dB)</span><input type="number" id="wm8960InAdcInput" min="-97" max="30" step="0.5" value="0"></label>
-    <label class="modal-field"><span>Mic bias (electret mics)</span><input type="checkbox" id="wm8960InBiasCheck" checked></label>
-    <p class="modal-hint">Sent to the WM8960 over I2C whenever the preset is loaded or saved. Total gain is the sum of mic boost, input gain and ADC volume.</p>
-    <div class="modal-actions">
-      <button id="wm8960InSettingsCancel" class="btn-secondary">Cancel</button>
-      <button id="wm8960InSettingsSave">Save</button>
-    </div>
-  </div>
-</div>
-
 <div id="cvOutSettingsOverlay" class="modal-overlay hidden">
   <div class="modal">
     <h3>CV Out Settings</h3>
@@ -1488,6 +1472,6 @@
   <div class="log-window-body" id="logWindowBody"></div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261117-safe-1"></script>
+<script type="module" src="/static/js/main.js?v=20261226-menu-2"></script>
 </body>
 </html>

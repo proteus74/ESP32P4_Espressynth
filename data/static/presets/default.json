@@ -234,20 +234,6 @@
           }
         },
         {
-          "id": "widget-8",
-          "type": "wm8960-out",
-          "label": "WM8960-Out",
-          "ui": {
-            "x": -800,
-            "y": -420,
-            "pageId": "fx"
-          },
-          "params": {
-            "muted": false,
-            "gain": 10
-          }
-        },
-        {
           "id": "widget-11",
           "type": "usb-out",
           "label": "USB-Out",
@@ -264,7 +250,7 @@
         {
           "id": "widget-65",
           "type": "ns4168-out",
-          "label": "I2S-Out",
+          "label": "Speaker-Out",
           "ui": {
             "x": -800,
             "y": -600,
@@ -297,30 +283,6 @@
           },
           "to": {
             "widgetId": "widget-11",
-            "portId": "right"
-          },
-          "color": "#f87171"
-        },
-        {
-          "id": "conn-38",
-          "from": {
-            "widgetId": "widget-2",
-            "portId": "out1"
-          },
-          "to": {
-            "widgetId": "widget-8",
-            "portId": "left"
-          },
-          "color": "#f87171"
-        },
-        {
-          "id": "conn-39",
-          "from": {
-            "widgetId": "widget-2",
-            "portId": "out1"
-          },
-          "to": {
-            "widgetId": "widget-8",
             "portId": "right"
           },
           "color": "#f87171"

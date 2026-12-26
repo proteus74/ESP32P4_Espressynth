@@ -1,16 +1,17 @@
 import { COMB_FILTER_PORTS, COMB_FILTER_DEFAULTS, combFilterCv } from "./comb-filter-core.js?v=20260927-drum-pulse-1";
 import { OVERDRIVE_PORTS, OVERDRIVE_DEFAULTS, OVERDRIVE_MODE_NAMES, overdriveCv, overdriveModeIndex, overdriveDriveFactor, overdriveToneHz } from "./overdrive-core.js?v=20261003-od-3";
 import { createMidiFilterState, acceptsMidiFilter, midiFilterCriterion } from "./midi-filter-core.js?v=20260927-drum-pulse-1";
-import { AudioEngine } from "./audio-engine.js?v=20261023-wifi-settings-1";
+import { AudioEngine } from "./audio-engine.js?v=20261225-link2-1";
 import { getPresetName, getMaxBank } from "./sf2-engine.js";
 import { createDefaultBank, decodeBank, encodeBank, sampleBank } from "./wavetable-core.js?v=20260926-knob-2";
 import { openWavetableEditor, drawWavetablePreview } from "./wavetable-editor.js?v=20260926-knob-2";
+import { openLcdLayoutEditor } from "./lcd-layout-editor.js?v=20261225-lcd-10";
 import { openSamplerEditor } from "./sampler-editor.js?v=20261021-sampler-3";
 import { createMcpHost } from "./mcp-tools.js?v=20261117-mcp-3";
-import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261023-wifi-settings-1";
+import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-menu-2";
 import { defaultFm8Keys, handleFm8Midi, isFm8BindingKey, openFm8Dialog, renderFm8Summary } from "./fm8.js?v=20261015-fm8-21";
 
-// Header/status-bar icons: index.html marks them with data-ui-icon, swapped for the SVG tiles here.
+// Header, status-bar and menu icons: index.html marks them with data-ui-icon, swapped for the SVG tiles here.
 document.querySelectorAll("[data-ui-icon]").forEach((el) => {
   el.outerHTML = uiIconHtml(el.dataset.uiIcon);
 });
@@ -148,31 +149,36 @@ function showSafeStartNotice({ reason, skipped }) {
 }
 
 // Hide hardware output widgets whose chip this firmware doesn't drive (flags from /api/version).
-// Older firmware has no "es8311"/"ns4168" flags: es8311 then defaults to present, ns4168 to absent.
+// Flag names of older firmware: "ns4168" (speaker), "wm8960" (externalOut), "wm8960In" (externalIn).
+let hasOnboardSpeaker = false; // CrowPanel; elsewhere "ns4168-out" plays through the external chip
 async function applyOutputAvailability() {
-  let flags = { es8311: true, ns4168: false, wm8960: false };
+  let flags = { "es8311-out": true, "ns4168-out": false, "wm8960-out": false, "wm8960-in": false };
   let pdmMic = false;
-  let wm8960In = false;
   let battery = false;
   try {
     const res = await fetch("/api/version");
     const data = await res.json();
     flags = {
-      es8311: data.es8311 !== false,
-      ns4168: data.ns4168 === true,
-      wm8960: data.wm8960 === true,
+      "es8311-out": data.es8311 !== false,
+      "ns4168-out": (data.speaker ?? data.ns4168) === true,
+      "wm8960-out": (data.externalOut ?? data.wm8960) === true,
+      "wm8960-in": (data.externalIn ?? data.wm8960In) === true,
     };
     pdmMic = data.pdmMic === true;
-    wm8960In = data.wm8960In === true;
     battery = data.battery === true;
     if (data.safeStart) showSafeStartNotice(data.safeStart);
   } catch (err) {
     // keep defaults
   }
+  hasOnboardSpeaker = flags["ns4168-out"];
+  if (!hasOnboardSpeaker) WIDGET_TYPES["ns4168-out"].label = WIDGET_TYPES["wm8960-out"].label;
+  document.querySelectorAll('.widget-instance[data-widget-type="ns4168-out"] .widget-instance-label').forEach((el) => {
+    el.textContent = currentWidgetLabel("ns4168-out", el.textContent); // a preset loaded before this answer
+  });
   const cat = WIDGET_CATEGORIES.find((c) => c.label === "External Audio");
-  for (const [chip, enabled] of Object.entries(flags)) {
+  for (const [type, enabled] of Object.entries(flags)) {
     if (!enabled && cat) {
-      const idx = cat.types.indexOf(`${chip}-out`);
+      const idx = cat.types.indexOf(type);
       if (idx >= 0) cat.types.splice(idx, 1);
     }
   }
@@ -180,14 +186,7 @@ async function applyOutputAvailability() {
     const idx = cat.types.indexOf("mic-in");
     if (idx >= 0) cat.types.splice(idx, 1);
   }
-  if (!wm8960In && cat) {
-    const idx = cat.types.indexOf("wm8960-in");
-    if (idx >= 0) cat.types.splice(idx, 1);
-  }
   if (battery) startBatteryIndicator();
-  globalThis.__es8311Enabled = flags.es8311;
-  globalThis.__ns4168Enabled = flags.ns4168;
-  globalThis.__wm8960Enabled = flags.wm8960;
 }
 
 // Populated by applyCvIoAvailability() below - the Settings dialog's GPIO section reuses
@@ -887,12 +886,20 @@ gpioSettingsOverlay.addEventListener("click", (e) => {
 
 // Add-on hardware (Settings -> Audio & I2C): /api/settings/hardware, hardware_settings.hpp. The
 // firmware checks everything again on save; this dialog only keeps obviously taken pins out of reach.
-const ADDON_DEVICES = [
-  { key: "i2sOut", label: "I2S DAC / amplifier", hint: "PCM5102, MAX98357A, NS4168 or any other I2S output without a control bus. Played by the I2S-Out widget. PCM5102: connect SCK to GND.",
+const ADDON_I2C_BUS = ["i2cPort", "I²C bus", [[0, "I2C0 (board)"], [1, "I2C1"]]];
+const ADDON_AUDIO_CHIPS = {
+  none: { label: "None", hint: "Select the DAC, amplifier or codec you have wired to the board." },
+  i2s: { label: "I2S DAC / amplifier (PCM5102, MAX98357A, NS4168)",
+    hint: "Any I2S output without a control bus. PCM5102: connect SCK to GND.",
     pins: [["bclk", "BCLK"], ["lrck", "LRCLK / WS"], ["dout", "DOUT (to DIN)"], ["enable", "Enable / unmute", true]] },
-  { key: "wm8960", label: "WM8960 codec", hint: "Audio in and out, controlled over I²C. DIN is only needed for the input.",
-    pins: [["bclk", "BCLK"], ["lrck", "LRCLK / WS"], ["dout", "DOUT (to DAC)"], ["din", "DIN (from ADC)", true], ["button", "Button", true]],
-    choices: [["i2cPort", "I²C bus", [[0, "I2C0 (board)"], [1, "I2C1"]]]] },
+  wm8960: { label: "WM8960 codec", hint: "Audio in and out. DIN is only needed for the input. Leave MCLK unconnected for a module with its own 24 MHz oscillator, such as the Waveshare HAT.",
+    pins: [["bclk", "BCLK"], ["lrck", "LRCLK / WS"], ["dout", "DOUT (to DAC)"], ["din", "DIN (from ADC)", true], ["mclk", "MCLK", true], ["button", "Button", true]],
+    choices: [ADDON_I2C_BUS] },
+  es8388: { label: "ES8388 codec", hint: "Audio in and out. DIN is only needed for the input. The chip needs MCLK.",
+    pins: [["bclk", "BCLK / SCLK"], ["lrck", "LRCLK / WS"], ["dout", "DOUT (to DSDIN)"], ["din", "DIN (from ASDOUT)", true], ["mclk", "MCLK"], ["enable", "Amplifier enable", true]],
+    choices: [ADDON_I2C_BUS, ["address", "I²C address", [[0x10, "0x10"], [0x11, "0x11"]]]] },
+};
+const ADDON_DEVICES = [
   { key: "pdmMic", label: "PDM microphone", hint: "Source of the Mic-In widget.",
     pins: [["clk", "CLK"], ["din", "DATA"]],
     choices: [["gain", "Gain", [1, 2, 4, 8, 16, 32, 64].map((g) => [g, `x${g}`])]] },
@@ -909,6 +916,7 @@ const addonRestartBtn = document.getElementById("addonRestart");
 const addonSaveBtn = document.getElementById("addonSettingsSave");
 let addonInfo = null; // last GET, null = firmware without this endpoint
 let addonDraft = null;
+let codecInfo = null; // last GET /api/settings/codec: live settings of the running audio chip
 
 const addonEnabled = (settings, dev) => (dev.pins ? settings[dev.key].enabled : settings[dev.key]) === true;
 
@@ -922,6 +930,8 @@ async function loadAddonSettings() {
   }
   if (!addonInfo) return;
   const names = ADDON_DEVICES.filter((d) => addonEnabled(addonInfo.saved, d)).map((d) => d.label);
+  const chip = addonInfo.saved.audioChip.type;
+  if (chip !== "none") names.unshift(ADDON_AUDIO_CHIPS[chip].label);
   document.getElementById("addonSummaryText").textContent =
     (names.join(" · ") || "No add-on hardware") + (addonInfo.restartRequired ? " (restart required)" : "");
 }
@@ -929,12 +939,14 @@ async function loadAddonSettings() {
 // Pin -> who uses it: other parts of the firmware plus the devices switched on in this dialog.
 function addonPinOwners() {
   const owners = new Map(addonInfo.pins.filter((p) => p.owner).map((p) => [p.pin, p.owner]));
-  for (const dev of ADDON_DEVICES) {
-    if (!dev.pins || !addonDraft[dev.key].enabled) continue;
-    for (const [field, label] of dev.pins) {
-      const pin = addonDraft[dev.key][field];
-      if (pin >= 0 && !owners.has(pin)) owners.set(pin, `${dev.label}: ${label}`);
+  const claim = (name, pins, values) => {
+    for (const [field, label] of pins || []) {
+      if (values[field] >= 0 && !owners.has(values[field])) owners.set(values[field], `${name}: ${label}`);
     }
+  };
+  claim("Audio chip", ADDON_AUDIO_CHIPS[addonDraft.audioChip.type].pins, addonDraft.audioChip);
+  for (const dev of ADDON_DEVICES) {
+    if (dev.pins && addonDraft[dev.key].enabled) claim(dev.label, dev.pins, addonDraft[dev.key]);
   }
   return owners;
 }
@@ -959,9 +971,162 @@ function addonSelect(label, options, value, onChange, disabled) {
   return wrap;
 }
 
+// Pin selectors and options of one device, writing into `values`.
+function addonPinGrid(dev, values, owners, fixed) {
+  const grid = document.createElement("div");
+  grid.className = "addon-pin-grid";
+  for (const [field, label, optional] of dev.pins) {
+    const own = values[field];
+    const options = [[-1, optional ? "Not connected" : "Select…"]];
+    for (const { pin } of addonInfo.pins) {
+      const owner = pin === own ? null : owners.get(pin);
+      options.push([pin, owner ? `GPIO${pin} (${owner})` : `GPIO${pin}`, !!owner]);
+    }
+    grid.appendChild(addonSelect(label, options, own, (pin) => {
+      values[field] = pin;
+      renderAddonDevices();
+    }, fixed));
+  }
+  for (const [field, label, options] of dev.choices || []) {
+    const usable = field === "i2cPort" && !addonInfo.i2c0 ? options.filter(([v]) => v !== 0) : options;
+    grid.appendChild(addonSelect(label, usable, values[field], (v) => { values[field] = v; }, fixed));
+  }
+  return grid;
+}
+
+// esp_err_t names mean nothing to most users; keep them for bug reports.
+function addonStateText(key) {
+  const state = addonInfo.status[key]?.replace(/^(ESP_.*|ERROR)$/, "not working, check the wiring ($1)");
+  return state && state !== "off" ? ` – ${state}` : "";
+}
+
+function addonHint(text) {
+  const hint = document.createElement("p");
+  hint.className = "modal-field-hint";
+  hint.textContent = text;
+  return hint;
+}
+
+function renderAudioChip(owners) {
+  const values = addonDraft.audioChip;
+  const chip = ADDON_AUDIO_CHIPS[values.type];
+  const box = document.createElement("fieldset");
+  box.className = "settings-section addon-device";
+  const wrap = document.createElement("label");
+  wrap.className = "modal-field";
+  const name = document.createElement("span");
+  name.textContent = `Audio chip${addonInfo.activeChip === values.type ? addonStateText("audioChip") : ""}`;
+  const select = document.createElement("select");
+  select.id = "addon-audioChip";
+  for (const [type, { label }] of Object.entries(ADDON_AUDIO_CHIPS)) select.add(new Option(label, type));
+  select.value = values.type;
+  select.addEventListener("change", () => {
+    values.type = select.value;
+    renderAddonDevices(select.id);
+  });
+  wrap.append(name, select);
+  box.append(wrap, addonHint(chip.hint));
+  if (chip.pins) box.append(addonPinGrid(chip, values, owners, false));
+  if (chip.choices) box.append(renderCodecControls(values.type));
+  if (addonInfo.fixed.speaker) box.append(addonHint(`This board also has a speaker of its own${addonStateText("speaker")}. It is played by the Speaker-Out widget.`));
+  return box;
+}
+
+// Changes go to the chip at once. A dragged slider sends at most one request at a time.
+let codecPending = null;
+let codecSending = false;
+async function sendCodecControl(key, value) {
+  codecPending = { ...codecPending, [key]: value };
+  if (codecSending) return;
+  codecSending = true;
+  try {
+    while (codecPending) {
+      const body = JSON.stringify(codecPending);
+      codecPending = null;
+      const res = await fetch("/api/settings/codec", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body,
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+    }
+    addonError.hidden = true;
+  } catch (err) {
+    codecPending = null;
+    addonError.textContent = `Codec control not changed: ${err.message}`;
+    addonError.hidden = false;
+  } finally {
+    codecSending = false;
+  }
+}
+
+function renderCodecControls(selectedChip) {
+  const section = document.createElement("div");
+  section.id = "codecControls";
+  section.className = "codec-controls";
+  const title = document.createElement("h4");
+  title.textContent = "Codec controls";
+  section.append(title);
+  if (!codecInfo?.available || codecInfo.chip !== selectedChip) {
+    section.append(addonHint("Input, gain and output levels can be set here once this chip is running (save and restart first)."));
+    return section;
+  }
+  section.append(addonHint("Work at once and are kept on the device, for all presets. " +
+    (codecInfo.controls.some((c) => c.key === "input") ? "Input 1 is the onboard microphones on the Waveshare HAT." : "")));
+  if (codecInfo.writeFailed) section.append(addonHint("The chip did not accept the last change. Check the I²C wiring."));
+  const input = codecInfo.controls.find((c) => c.key === "input")?.value;
+  for (const c of codecInfo.controls) {
+    if (c.inputs && !c.inputs.includes(input)) continue;
+    const change = (value) => {
+      c.value = value;
+      sendCodecControl(c.key, value);
+    };
+    const row = document.createElement("label");
+    row.className = "codec-control";
+    const name = document.createElement("span");
+    name.textContent = c.label;
+    row.append(name);
+    if (c.kind === "choice") {
+      const select = document.createElement("select");
+      select.id = `codec-${c.key}`;
+      for (const v of c.choices) select.add(new Option(c.unit ? `${v} ${c.unit}` : `${c.label} ${v}`, v));
+      select.value = String(c.value);
+      select.addEventListener("change", () => {
+        change(Number(select.value));
+        if (c.key !== "input") return;
+        section.replaceWith(renderCodecControls(selectedChip)); // other gains apply now
+        document.getElementById(select.id)?.focus();
+      });
+      row.append(select);
+    } else if (c.kind === "switch") {
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = c.value === 1;
+      check.addEventListener("change", () => change(check.checked ? 1 : 0));
+      row.append(check);
+    } else {
+      const slider = document.createElement("input");
+      slider.type = "range";
+      slider.min = c.min;
+      slider.max = c.max;
+      slider.step = c.step;
+      slider.value = c.value;
+      const readout = document.createElement("output");
+      const show = () => { readout.textContent = `${Number(slider.value)} ${c.unit}`; };
+      show();
+      slider.addEventListener("input", () => {
+        show();
+        change(Number(slider.value));
+      });
+      row.append(slider, readout);
+    }
+    section.append(row);
+  }
+  return section;
+}
+
 function renderAddonDevices(focusId) {
   const owners = addonPinOwners();
   addonDeviceList.innerHTML = "";
+  addonDeviceList.append(renderAudioChip(owners));
   for (const dev of ADDON_DEVICES) {
     const fixed = addonInfo.fixed[dev.key] === true;
     const enabled = addonEnabled(addonDraft, dev);
@@ -980,36 +1145,10 @@ function renderAddonDevices(focusId) {
       renderAddonDevices(check.id);
     });
     const name = document.createElement("span");
-    // esp_err_t names mean nothing to most users; keep them for bug reports.
-    const state = addonInfo.status[dev.key]?.replace(/^(ESP_.*|ERROR)$/, "not working, check the wiring ($1)");
-    name.textContent = dev.label + (fixed ? " (built into this board)" : "") + (state && state !== "off" ? ` – ${state}` : "");
+    name.textContent = dev.label + (fixed ? " (built into this board)" : "") + addonStateText(dev.key);
     toggle.append(check, name);
-    const hint = document.createElement("p");
-    hint.className = "modal-field-hint";
-    hint.textContent = dev.hint;
-    box.append(toggle, hint);
-    if (enabled && dev.pins) {
-      const grid = document.createElement("div");
-      grid.className = "addon-pin-grid";
-      const values = addonDraft[dev.key];
-      for (const [field, label, optional] of dev.pins) {
-        const own = values[field];
-        const options = [[-1, optional ? "Not connected" : "Select…"]];
-        for (const { pin } of addonInfo.pins) {
-          const owner = pin === own ? null : owners.get(pin);
-          options.push([pin, owner ? `GPIO${pin} (${owner})` : `GPIO${pin}`, !!owner]);
-        }
-        grid.appendChild(addonSelect(label, options, own, (pin) => {
-          values[field] = pin;
-          renderAddonDevices();
-        }, fixed));
-      }
-      for (const [field, label, options] of dev.choices || []) {
-        const usable = dev.key === "wm8960" && field === "i2cPort" && !addonInfo.i2c0 ? options.filter(([v]) => v !== 0) : options;
-        grid.appendChild(addonSelect(label, usable, values[field], (v) => { values[field] = v; }, fixed));
-      }
-      box.appendChild(grid);
-    }
+    box.append(toggle, addonHint(dev.hint));
+    if (enabled && dev.pins) box.append(addonPinGrid(dev, addonDraft[dev.key], owners, fixed));
     addonDeviceList.appendChild(box);
   }
   if (focusId) document.getElementById(focusId)?.focus();
@@ -1018,7 +1157,7 @@ function renderAddonDevices(focusId) {
 function renderAddonSettings(justSaved = false) {
   addonDraft = structuredClone(addonInfo.saved);
   // Without a board bus the codec can only sit on I2C1.
-  if (!addonInfo.i2c0) addonDraft.wm8960.i2cPort = 1;
+  if (!addonInfo.i2c0) addonDraft.audioChip.i2cPort = 1;
   addonError.hidden = true;
   addonRestartBtn.hidden = !addonInfo.restartRequired;
   document.getElementById("addonNotice").textContent = addonInfo.skipped && !justSaved
@@ -1027,10 +1166,45 @@ function renderAddonSettings(justSaved = false) {
   renderAddonDevices();
 }
 
-document.getElementById("openAddonSettings").addEventListener("click", () => {
+async function openAddonSettings() {
   if (!addonInfo) return;
+  try {
+    const res = await fetch("/api/settings/codec");
+    codecInfo = res.ok ? await res.json() : null;
+  } catch (err) {
+    codecInfo = null;
+  }
+  addonScanResult.textContent = "";
   renderAddonSettings();
   addonSettingsOverlay.classList.remove("hidden");
+}
+document.getElementById("openAddonSettings").addEventListener("click", openAddonSettings);
+
+// From the External I2S-In widget: its input and gains are device settings.
+async function openCodecControls() {
+  await loadAddonSettings();
+  await openAddonSettings();
+  document.getElementById("codecControls")?.scrollIntoView({ block: "center" });
+}
+
+const addonScanBtn = document.getElementById("addonScan");
+const addonScanResult = document.getElementById("addonScanResult");
+addonScanBtn.addEventListener("click", async () => {
+  addonScanBtn.disabled = true;
+  addonScanResult.textContent = "Scanning…";
+  try {
+    const res = await fetch("/api/system/i2c-scan");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { buses } = await res.json();
+    addonScanResult.textContent = buses.map(({ port, devices, stuck }) => {
+      const list = devices.map((d) => `0x${d.address.toString(16).toUpperCase().padStart(2, "0")}${d.name ? ` (${d.name}?)` : ""}`);
+      return `I2C${port}: ${stuck ? "bus blocked, SDA or SCL is held low" : list.join(", ") || "nothing answers"}`;
+    }).join("\n") || "No I²C bus is running.";
+  } catch (err) {
+    addonScanResult.textContent = `Scan failed: ${err.message}`;
+  } finally {
+    addonScanBtn.disabled = false;
+  }
 });
 
 const closeAddonSettings = () => addonSettingsOverlay.classList.add("hidden");
@@ -1607,12 +1781,12 @@ async function restoreSystemFromFile(file) {
 
 
 
-const LINKED_INPUT_TYPES = new Set(["linked-input", "linked-input-4", "linked-input-8"]);
-const LINKED_OUTPUT_TYPES = new Set(["linked-output", "linked-output-4", "linked-output-8"]);
+const LINKED_INPUT_TYPES = new Set(["linked-input", "linked-input-2", "linked-input-4", "linked-input-8"]);
+const LINKED_OUTPUT_TYPES = new Set(["linked-output", "linked-output-2", "linked-output-4", "linked-output-8"]);
 const isLinkedInputType = (type) => LINKED_INPUT_TYPES.has(type);
 const isLinkedOutputType = (type) => LINKED_OUTPUT_TYPES.has(type);
 const isLinkedIoType = (type) => isLinkedInputType(type) || isLinkedOutputType(type);
-const linkedIoCountForType = (type) => type.endsWith("-8") ? 8 : (type.endsWith("-4") ? 4 : 1);
+const linkedIoCountForType = (type) => type.endsWith("-8") ? 8 : (type.endsWith("-4") ? 4 : (type.endsWith("-2") ? 2 : 1));
 const linkedIoPortId = (direction, index, count) => count === 1 ? direction : `${direction}${index + 1}`;
 
 const WIDGET_TYPES = {
@@ -2060,7 +2234,7 @@ const WIDGET_TYPES = {
     outputs: [],
   },
   "wm8960-out": {
-    label: "WM8960-Out",
+    label: "External I2S-Out",
     icon: "🔊",
     inputs: [
       { id: "left", label: "In L" },
@@ -2079,7 +2253,7 @@ const WIDGET_TYPES = {
     outputs: [{ id: "out", label: "Out" }],
   },
   "wm8960-in": {
-    label: "WM8960-In",
+    label: "External I2S-In",
     icon: "🎤",
     // WM8960 codec ADC (HAT microphones / line input), stereo. The browser preview substitutes
     // the page's own microphone on both channels (see audio-engine.js "wm8960-in").
@@ -2090,7 +2264,7 @@ const WIDGET_TYPES = {
     ],
   },
   "ns4168-out": {
-    label: "I2S-Out",
+    label: "Speaker-Out",
     icon: "🔊",
     inputs: [
       { id: "left", label: "In L" },
@@ -2424,6 +2598,18 @@ const WIDGET_TYPES = {
     inputs: [],
     outputs: [{ id: "out", label: "Out" }],
   },
+  "linked-input-2": {
+    label: "Link In 2×",
+    icon: "📥",
+    inputs: Array.from({ length: 2 }, (_, index) => ({ id: `in${index + 1}`, label: String(index + 1) })),
+    outputs: [],
+  },
+  "linked-output-2": {
+    label: "Link Out 2×",
+    icon: "📤",
+    inputs: [],
+    outputs: Array.from({ length: 2 }, (_, index) => ({ id: `out${index + 1}`, label: String(index + 1) })),
+  },
   "linked-input-4": {
     label: "Link In 4×",
     icon: "📥",
@@ -2530,7 +2716,7 @@ const WIDGET_CATEGORIES = [
   { label: "Control", types: ["knob", "button", "up-down-button", "switch", "multiplexer", "output-switch", "output-multiplexer", "const", "master-volume"] },
   { label: "Math", types: ["adder", "divide", "frequency-divider", "counter", "multiplier", "abs", "value-mapper", "logic-and", "logic-or", "logic-xor", "logic-not"] },
   { label: "Effects", types: ["reverb-light", "chorus", "delay", "bitcrusher", "wave-folder", "overdrive", "envelope-follower", "pan"] },
-  { label: "Mixing/Output", types: ["gain", "mixer", "linked-input", "linked-output", "linked-input-4", "linked-output-4", "linked-input-8", "linked-output-8"] },
+  { label: "Mixing/Output", types: ["gain", "mixer", "linked-input", "linked-output", "linked-input-2", "linked-output-2", "linked-input-4", "linked-output-4", "linked-input-8", "linked-output-8"] },
   { label: "External Audio", types: ["audio-out", "usb-out", "es8311-out", "wm8960-out", "ns4168-out", "mic-in", "wm8960-in"] },
   { label: "Misc", types: ["annotation", "debug", "voltmeter", "vu-meter", "vu-meter-horizontal", "oscilloscope", "spectrum"] },
   { label: "External Hardware", types: ["cv-in", "cv-out", "digital-in", "digital-out", "rgb-led"] },
@@ -2667,6 +2853,8 @@ const AUDIO_PORTS = {
   },
   "linked-input": { in: ["in"] },
   "linked-output": { out: ["out"] },
+  "linked-input-2": { in: ["in1", "in2"] },
+  "linked-output-2": { out: ["out1", "out2"] },
   "linked-input-4": { in: Array.from({ length: 4 }, (_, index) => `in${index + 1}`) },
   "linked-output-4": { out: Array.from({ length: 4 }, (_, index) => `out${index + 1}`) },
   "linked-input-8": { in: Array.from({ length: 8 }, (_, index) => `in${index + 1}`) },
@@ -3341,6 +3529,132 @@ function startPageRename(name) {
   });
 }
 
+// The page's Knob/Button controls (active layer) as the touch display lists them, see
+// ui_list_page_controls() in main/main.cpp.
+function pageLcdControls(name) {
+  const widgets = Array.from(pages[name].canvasContentEl.querySelectorAll(".widget-instance"))
+    .filter((el) => ["knob", "button", "up-down-button", "vu-meter", "vu-meter-horizontal", "drum-sequencer", "step-arpeggiator", "adsr", "dx-envelope"].includes(el.dataset.widgetType))
+    .map((el) => ({ el, x: parseInt(el.style.left, 10) || 0, y: parseInt(el.style.top, 10) || 0 }))
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+  return widgets.flatMap(({ el }) => {
+    const t = el.dataset.widgetType;
+    const widgetLabel = el.querySelector(".widget-instance-label")?.textContent || el.id;
+    if (t === "up-down-button") {
+      const state = upDownButtonStates.get(el.id);
+      return [{ t: "updown", id: el.id, i: 0, name: widgetLabel, raw: 0, value: String(roundFloat(upDownButtonCurrentOutput(state))) }];
+    }
+    if (t.startsWith("vu-meter")) return [{ t: "vu", id: el.id, i: 0, name: widgetLabel, wide: t === "vu-meter-horizontal" }];
+    const wired = (portId) => connections.some((c) => c.to.widgetId === el.id && c.to.portId === portId);
+    if (t === "drum-sequencer") {
+      const { stepCount, trackCount, ...sequencer } = drumSequencerStates.get(el.id);
+      const { active, velocities } = drumSequencerActivePattern(sequencer);
+      return [{ t: "grid", id: el.id, i: 0, name: widgetLabel, steps: stepCount, tracks: trackCount, active: [...active], volts: [...velocities] }];
+    }
+    if (t === "step-arpeggiator") {
+      const { stepCount, steps, skipOnC0, maxSemitoneOffset } = stepArpStates.get(el.id);
+      const volts = steps.slice(0, stepCount).map((value) => quantizeStepArpValue(el.id, value));
+      const pitchWired = wired("pitch");
+      return [{
+        t: "steps", id: el.id, i: 0, name: widgetLabel, steps: stepCount, volts, pitchWired,
+        notes: volts.map((value) => {
+          const offset = Math.round(((value - CV_MAX_VOLTS / 2) / (CV_MAX_VOLTS / 2)) * maxSemitoneOffset);
+          return pitchWired ? `${offset > 0 ? "+" : ""}${offset}` : pitchCvToNoteName(value);
+        }),
+        skipped: volts.map((value) => skipOnC0 === true && value <= 0),
+        wired: volts.map((_, i) => wired(`step${i + 1}`)),
+      }];
+    }
+    if (t === "adsr") {
+      const state = adsrStates.get(el.id);
+      return [{
+        t: "env", id: el.id, i: 0, name: widgetLabel, start: 0,
+        times: ["attack", "decay", "release"].map((key) => state[key] / state[`${key}MaxSeconds`]),
+        levels: [1, state.sustain, 0],
+        wired: [wired("att"), wired("dec") || wired("sus"), wired("rel")],
+      }];
+    }
+    if (t === "dx-envelope") {
+      const state = dxEnvelopeStates.get(el.id);
+      const numbers = [1, 2, 3, 4];
+      return [{
+        t: "env", id: el.id, i: 0, name: widgetLabel, start: state.level4 / CV_MAX_VOLTS,
+        times: numbers.map((n) => state[`time${n}`] / state[`time${n}MaxSeconds`]),
+        levels: numbers.map((n) => state[`level${n}`] / CV_MAX_VOLTS),
+        wired: numbers.map((n) => wired(`level${n}`) || wired(`time${n}`)),
+      }];
+    }
+    const state = (t === "knob" ? knobStates : buttonStates).get(el.id);
+    const layer = t === "knob" ? knobLayer(state) : buttonLayer(state);
+    if (!layer) return [];
+    return layer.controls.slice(0, state.count).map((control, i) => ({
+      t,
+      id: el.id,
+      i,
+      name: layer.labels[i] || (state.count === 1 ? widgetLabel : `${widgetLabel} ${i + 1}`),
+      raw: t === "knob" ? Math.round(control.raw) : 0,
+      value: t === "knob" ? mapKnobValue(control).toFixed(2) : String(roundFloat(buttonCurrentOutput(control))),
+    }));
+  });
+}
+
+async function openPageLcdLayout(name) {
+  let display = null;
+  try {
+    display = (await (await fetch("/api/version")).json()).display || null;
+  } catch {
+    // Device not reachable: the editor offers the known display sizes.
+  }
+  if (!pages[name]) return;
+  const presetName = currentPresetName;
+  openLcdLayoutEditor({
+    title: pages[name].title,
+    pageId: name,
+    display,
+    controls: pageLcdControls(name),
+    pages: pageTabOrder().map((id) => ({ id, title: pages[id].title })),
+    layout: pages[name].lcdLayout,
+    onSave: async (layout) => {
+      // The preset can be reloaded behind the open editor (device restart, preset changed there).
+      const page = pages[name];
+      if (!page || currentPresetName !== presetName) return "Not saved: another preset was loaded meanwhile.";
+      const previous = page.lcdLayout;
+      pushHistorySnapshot();
+      page.lcdLayout = layout;
+      // The audio graph is unchanged: no reload, held notes keep sounding.
+      const saved = await postPresetToServer(currentPresetName, { reload: false, layout: true });
+      if (!saved) {
+        page.lcdLayout = previous;
+        undoStack.pop();
+      }
+      return saved ? "" : "Could not save the layout.";
+    },
+  });
+}
+
+// Preset field "lcdLayouts": one entry per page with a layout, see lcd-layout-editor.js.
+function restoreLcdLayouts(layouts, pageIdMap) {
+  Object.values(pages).forEach((page) => { page.lcdLayout = undefined; });
+  const pageId = (id) => (id === "fx" ? "fx" : pageIdMap.get(id));
+  (Array.isArray(layouts) ? layouts : []).forEach((entry) => {
+    const page = pages[pageId(entry?.page)];
+    if (!page || !Array.isArray(entry.items)) return;
+    page.lcdLayout = {
+      w: Number(entry.w) || 0,
+      h: Number(entry.h) || 0,
+      items: entry.items
+        .filter((item) => ["knob", "button", "updown", "vu", "grid", "steps", "env", "label", "nav", "box"].includes(item?.t))
+        .map((item) => {
+          if (item.t === "box") return { ...item };
+          const restored = { ...item, font: Number(item.font) || 16 };
+          if (["knob", "button", "updown", "steps"].includes(item.t)) restored.valueFont = Number(item.valueFont) || 24;
+          else if (["label", "nav"].includes(item.t)) restored.text = String(item.text ?? "");
+          if (item.t === "nav") restored.target = pageId(item.target) || String(item.target ?? "");
+          return restored;
+        }),
+    };
+  });
+}
+
 function closePageTabContextMenu() {
   pageTabContextMenu.classList.add("hidden");
   contextPageName = null;
@@ -3505,6 +3819,13 @@ document.getElementById("menuPastePage").addEventListener("click", (event) => {
   pastePage();
 });
 
+// Edit menu entry and the icon button next to Autosave.
+["menuEditLcdLayout", "lcdLayoutBtn"].forEach((id) => document.getElementById(id).addEventListener("click", (event) => {
+  event.stopPropagation();
+  menuItems.forEach((item) => item.classList.remove("open"));
+  openPageLcdLayout(currentPageName);
+}));
+
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
@@ -3611,6 +3932,16 @@ function openLfoSettings(widgetId) {
   lfoSettingsOverlay.classList.remove("hidden");
 }
 
+// Default names these widgets had before; presets keep the name they were saved with.
+const FORMER_WIDGET_LABELS = {
+  "ns4168-out": ["NS4168-Out", "I2S-Out", "External I2S-Out", "Speaker-Out"],
+  "wm8960-out": ["WM8960-Out"],
+  "wm8960-in": ["WM8960-In"],
+};
+function currentWidgetLabel(type, label) {
+  return FORMER_WIDGET_LABELS[type]?.includes(label) ? WIDGET_TYPES[type].label : label;
+}
+
 function uniqueWidgetLabel(requestedLabel) {
   const base = String(requestedLabel || "Widget").trim() || "Widget";
   const used = new Set(
@@ -3640,8 +3971,12 @@ function createWidget(type, label, x, y, forcedId) {
   // The reverb was renamed; presets saved with the old default name follow along.
   if (type === "reverb-light" && label === "Reverb Light") label = "Reverb";
   if (type === "dx-envelope" && label === "DX Envelope") label = "Envelope";
+  label = currentWidgetLabel(type, label);
   if (!forcedId && OUTPUT_SINGLETON_TYPES.includes(type)) {
-    const existing = pages.fx.canvasContentEl.querySelector(`.widget-instance[data-widget-type="${type}"]`);
+    const existing = pages.fx.canvasContentEl.querySelector(`.widget-instance[data-widget-type="${type}"]`) ||
+      // Both mean the external chip on a board without a speaker of its own.
+      (type === "wm8960-out" && !hasOnboardSpeaker
+        ? pages.fx.canvasContentEl.querySelector('.widget-instance[data-widget-type="ns4168-out"]') : null);
     if (existing) {
       showToast(`Only one ${WIDGET_TYPES[type]?.label || label} is allowed`);
       return existing;
@@ -4932,11 +5267,10 @@ function createWidget(type, label, x, y, forcedId) {
 
   if (type === "wm8960-in") {
     audioEngine.createNode(id, "wm8960-in", {});
-    wm8960InStates.set(id, { pgaDb: 24, boostDb: 0, adcDb: 0, micBias: true });
     el.addEventListener("dblclick", (e) => {
       if (e.target.closest("button, canvas")) return;
       e.stopPropagation();
-      openWm8960InSettings(id);
+      openCodecControls();
     });
     const body = document.createElement("div");
     body.className = "widget-instance-body oscilloscope-only-body";
@@ -12672,7 +13006,6 @@ const clockStates = new Map();
 // modal from the live boot-time I2C scan (see openCvInSettings/openCvOutSettings below).
 // port: -1 = never configured.
 const cvInStates = new Map();
-const wm8960InStates = new Map();
 const cvOutStates = new Map();
 
 // External Hardware (Digital In/Out) - which configured GPIO (Settings dialog -> GPIO) this
@@ -13135,45 +13468,6 @@ document.getElementById("cvInSettingsSave").addEventListener("click", () => {
   updateCvIoLabel(pendingCvInId);
   savePresetNow();
   closeCvInSettings();
-});
-
-const wm8960InSettingsOverlay = document.getElementById("wm8960InSettingsOverlay");
-const wm8960InPgaInput = document.getElementById("wm8960InPgaInput");
-const wm8960InBoostSelect = document.getElementById("wm8960InBoostSelect");
-const wm8960InAdcInput = document.getElementById("wm8960InAdcInput");
-const wm8960InBiasCheck = document.getElementById("wm8960InBiasCheck");
-let pendingWm8960InId = null;
-
-function openWm8960InSettings(widgetId) {
-  const state = wm8960InStates.get(widgetId);
-  if (!state) return;
-  pendingWm8960InId = widgetId;
-  wm8960InPgaInput.value = String(state.pgaDb);
-  wm8960InBoostSelect.value = String(state.boostDb);
-  wm8960InAdcInput.value = String(state.adcDb);
-  wm8960InBiasCheck.checked = state.micBias;
-  wm8960InSettingsOverlay.classList.remove("hidden");
-}
-
-function closeWm8960InSettings() {
-  wm8960InSettingsOverlay.classList.add("hidden");
-  pendingWm8960InId = null;
-}
-
-document.getElementById("wm8960InSettingsCancel").addEventListener("click", closeWm8960InSettings);
-
-document.getElementById("wm8960InSettingsSave").addEventListener("click", () => {
-  const state = pendingWm8960InId && wm8960InStates.get(pendingWm8960InId);
-  if (!state) return;
-  // The codec steps the PGA in 0.75 dB, the ADC volume in 0.5 dB (0.375 dB hardware steps).
-  const pga = parseFloat(wm8960InPgaInput.value);
-  const adc = parseFloat(wm8960InAdcInput.value);
-  state.pgaDb = Math.round(clamp(Number.isFinite(pga) ? pga : 24, -17.25, 30) / 0.75) * 0.75;
-  state.boostDb = parseInt(wm8960InBoostSelect.value, 10) || 0;
-  state.adcDb = Math.round(clamp(Number.isFinite(adc) ? adc : 0, -97, 30) * 2) / 2;
-  state.micBias = wm8960InBiasCheck.checked;
-  savePresetNow();
-  closeWm8960InSettings();
 });
 
 const cvOutSettingsOverlay = document.getElementById("cvOutSettingsOverlay");
@@ -23631,20 +23925,6 @@ const WIDGET_ENGINES = {
       restartClockTimer(id);
     },
   },
-  "wm8960-in": {
-    getParams: (id) => {
-      const state = wm8960InStates.get(id);
-      return state ? { pgaDb: state.pgaDb, boostDb: state.boostDb, adcDb: state.adcDb, micBias: state.micBias } : {};
-    },
-    applyParams: (id, params) => {
-      const state = wm8960InStates.get(id);
-      if (!state || !params) return;
-      state.pgaDb = Number.isFinite(params.pgaDb) ? clamp(params.pgaDb, -17.25, 30) : 24;
-      state.boostDb = [0, 13, 20, 29].includes(params.boostDb) ? params.boostDb : 0;
-      state.adcDb = Number.isFinite(params.adcDb) ? clamp(params.adcDb, -97, 30) : 0;
-      state.micBias = params.micBias !== false;
-    },
-  },
   "cv-in": {
     getParams: (id) => {
       const state = cvInStates.get(id);
@@ -24573,8 +24853,8 @@ const WIDGET_ENGINES = {
   "reverb-light": makeEffectCvEngine("reverb-light"),
 };
 
-["linked-input-4", "linked-input-8"].forEach((type) => { WIDGET_ENGINES[type] = WIDGET_ENGINES["linked-input"]; });
-["linked-output-4", "linked-output-8"].forEach((type) => { WIDGET_ENGINES[type] = WIDGET_ENGINES["linked-output"]; });
+["linked-input-2", "linked-input-4", "linked-input-8"].forEach((type) => { WIDGET_ENGINES[type] = WIDGET_ENGINES["linked-input"]; });
+["linked-output-2", "linked-output-4", "linked-output-8"].forEach((type) => { WIDGET_ENGINES[type] = WIDGET_ENGINES["linked-output"]; });
 
 function getWidgetParams(type, id) {
   const engine = WIDGET_ENGINES[type];
@@ -24654,6 +24934,13 @@ function serializePreset() {
         connections: connections.filter((c) => fxWidgetIds.has(c.from.widgetId)),
       },
     },
+    lcdLayouts: pageTabOrder().filter((name) => pages[name].lcdLayout).map((name) => ({
+      page: name,
+      ...pages[name].lcdLayout,
+      // Controls of widgets deleted since the layout was drawn are dropped.
+      items: pages[name].lcdLayout.items.filter((item) =>
+        ["label", "nav", "box"].includes(item.t) || pages[name].canvasContentEl.contains(document.getElementById(item.id))),
+    })),
   };
 }
 
@@ -24677,11 +24964,11 @@ async function saveToServer(name, options) {
   return saved;
 }
 
-async function postPresetToServer(name, { reload = true } = {}) {
+async function postPresetToServer(name, { reload = true, layout = false } = {}) {
   try {
     // reload=0: only parameter values changed - the device keeps its running graph instead of
     // rebuilding it (a rebuild drops every held note), see scheduleParamAutosave().
-    const query = [name ? `name=${encodeURIComponent(name)}` : "", reload ? "" : "reload=0"].filter(Boolean).join("&");
+    const query = [name ? `name=${encodeURIComponent(name)}` : "", reload ? "" : "reload=0", layout ? "layout=1" : ""].filter(Boolean).join("&");
     const url = query ? `/api/preset?${query}` : "/api/preset";
     const res = await fetch(url, {
       method: "POST",
@@ -25059,11 +25346,57 @@ function applyDeviceParamUpdate(widgetId, params) {
       if (typeof params.listIndex === "number") control.listIndex = params.listIndex;
       if (typeof params.wasAbove === "number") control.wasAbove = params.wasAbove !== 0;
       publishButtonValue(widgetId, buttonIndex);
-    } else {
+    } else if (upDownButtonStates.has(widgetId)) {
+      const state = upDownButtonStates.get(widgetId);
+      if (typeof params.listIndex === "number") state.listIndex = params.listIndex;
+      if (typeof params.currentValue === "number") state.currentValue = params.currentValue;
+      publishUpDownButtonValue(widgetId);
+    } else if (!applyDeviceEditorParam(widgetId, params)) {
       return;
     }
     markDirty();
   });
+}
+
+// The part of applyDeviceParamUpdate() for sequencer cells, steps and envelope points. Returns
+// whether the widget took anything over.
+function applyDeviceEditorParam(widgetId, params) {
+  const drum = drumSequencerStates.get(widgetId);
+  const arp = stepArpStates.get(widgetId);
+  const sequencer = drum || arp;
+  const envelope = adsrStates.get(widgetId) || dxEnvelopeStates.get(widgetId);
+  if (!sequencer && !envelope) return false;
+  const patternIndex = params.patternIndex ?? sequencer?.activePatternIndex;
+  const pattern = sequencer?.patterns[patternIndex];
+  const shown = patternIndex === sequencer?.activePatternIndex;
+  const adsrPorts = { attack: "att", decay: "dec", release: "rel" };
+  let applied = false;
+  Object.entries(params).forEach(([key, value]) => {
+    const number = Number(key.match(/\d+$/)?.[0]);
+    if (typeof value !== "number" || key === "patternIndex" || (sequencer && !pattern)) return;
+    if (drum && key.startsWith("cell") && number < pattern.active.length) {
+      const active = value >= 0;
+      const velocity = clamp(active ? value : -value - 1, 0, CV_MAX_VOLTS);
+      if (shown) setDrumSequencerCell(widgetId, number, active, velocity);
+      else {
+        pattern.active[number] = active;
+        pattern.velocities[number] = velocity;
+      }
+    } else if (arp && key.startsWith("step") && number >= 1 && number <= STEP_ARP_MAX_STEPS) {
+      if (shown) setStepArpValue(widgetId, number - 1, value);
+      else pattern.steps[number - 1] = clamp(value, 0, CV_MAX_VOLTS);
+    } else if (envelope && key === "sustain") {
+      deliverToWidget(widgetId, "sus", value * CV_MAX_VOLTS);
+    } else if (envelope && adsrPorts[key]) {
+      deliverToWidget(widgetId, adsrPorts[key], secondsToCv(value, envelope[`${key}MaxSeconds`], envelope[`${key}Curve`]));
+    } else if (envelope && /^level[1-4]$/.test(key)) {
+      deliverToWidget(widgetId, key, value);
+    } else if (envelope && /^time[1-4]$/.test(key)) {
+      deliverToWidget(widgetId, key, secondsToCv(value, envelope[`${key}MaxSeconds`], envelope[`${key}Curve`]));
+    } else return;
+    applied = true;
+  });
+  return applied;
 }
 
 function sendLiveParamUpdate(widgetId, params) {
@@ -25278,6 +25611,7 @@ async function applyPresetData(data, { fitToView = false } = {}) {
   const pageData = normalizePresetData(data);
   const hasUiPages = Array.isArray(data.uiPages);
   const pageIdMap = restoreGeneratorPageStructure(data.uiPages);
+  restoreLcdLayouts(data.lcdLayouts, pageIdMap);
   restorePageTabOrder(data.uiTabOrder);
   let removedAudioToValueWidgets = false;
   ["generator", "fx"].forEach((name) => {
@@ -25879,8 +26213,9 @@ function connectWs() {
     } else if (data.type === "masterClock") {
       applyMasterClockBroadcast(data);
     } else if (data.type === "deviceSettings") {
-      // Autosave switched on the device's touch screen.
-      if (typeof data.paramAutosave === "boolean") setParamAutosaveUi(data.paramAutosave);
+      // Changed on the device's touch screen: Autosave or the Global MIDI Controls.
+      if ("prevCc" in data) applyGlobalMidiDeviceSettings(data);
+      else if (typeof data.paramAutosave === "boolean") setParamAutosaveUi(data.paramAutosave);
     } else if (data.type === "deviceParamUpdate") {
       followDeviceMessage();
       applyDeviceParamUpdate(data.widgetId, data.params || {});

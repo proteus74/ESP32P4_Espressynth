@@ -2877,6 +2877,8 @@ export class AudioEngine {
       }
       case "linked-input":
       case "linked-output":
+      case "linked-input-2":
+      case "linked-output-2":
       case "linked-input-4":
       case "linked-output-4":
       case "linked-input-8":
@@ -2884,7 +2886,7 @@ export class AudioEngine {
         // Transparent, fixed-unity passthrough - the actual fan-out wiring
         // between matching linkId/sourceLinkId pairs happens in
         // _wireLinkedIO(), not here (see createNode()/_removeEntry()).
-        const linkCount = params.linkCount || (type.endsWith("-8") ? 8 : (type.endsWith("-4") ? 4 : 1));
+        const linkCount = params.linkCount || (type.endsWith("-8") ? 8 : (type.endsWith("-4") ? 4 : (type.endsWith("-2") ? 2 : 1)));
         const gainNodes = Array.from({ length: linkCount }, () => {
           const gainNode = ctx.createGain();
           gainNode.gain.value = 1;
@@ -5340,12 +5342,14 @@ export class AudioEngine {
         break;
       }
       case "linked-input":
+      case "linked-input-2":
       case "linked-input-4":
       case "linked-input-8":
         if (paramName === "linkId") entry.linkId = value;
         else if (paramName === "linkName") entry.linkName = value;
         break;
       case "linked-output":
+      case "linked-output-2":
       case "linked-output-4":
       case "linked-output-8":
         if (paramName === "sourceLinkId") entry.sourceLinkId = value;

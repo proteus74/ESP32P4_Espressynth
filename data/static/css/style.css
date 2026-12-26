@@ -124,6 +124,19 @@ button:hover {
   opacity: 0.75;
 }
 
+/* Icon-only button next to Autosave: opens the UI layout editor for the current page. */
+.layout-btn {
+  display: inline-flex;
+  padding: 0.2rem 0.3rem;
+  opacity: 1;
+}
+
+.layout-btn .ui-icon {
+  border: none;
+  background: none;
+  box-shadow: none;
+}
+
 .param-autosave-btn:hover {
   opacity: 1;
   border-color: var(--accent);
@@ -265,6 +278,13 @@ button:hover {
   display: flex;
 }
 
+.dropdown button,
+.menu-text {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
 .dropdown button {
   background: none;
   color: var(--text);
@@ -295,8 +315,10 @@ button:hover {
   background: rgba(255, 255, 255, 0.08);
 }
 
+/* Checkbox at the right edge, so the icons of all entries form one column. */
 .dropdown-check input {
-  margin: 0;
+  order: 1;
+  margin: 0 0 0 auto;
   accent-color: var(--accent);
 }
 
@@ -4608,6 +4630,50 @@ body.show-oscilloscopes .oscilloscope-only-body {
   gap: 0.65rem;
 }
 
+.codec-controls {
+  margin-top: 1rem;
+}
+
+.codec-controls h4 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.codec-control {
+  display: grid;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) 4.5rem;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 2.25rem;
+  font-size: 0.9rem;
+}
+
+.codec-control input[type="checkbox"],
+.codec-control select {
+  justify-self: start;
+}
+
+.codec-control select {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--card-border);
+  border-radius: 0.375rem;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.codec-control input[type="range"] {
+  width: 100%;
+}
+
+.codec-control output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.addon-scan .modal-field-hint {
+  white-space: pre-line;
+}
+
 .addon-error {
   margin: 0.5rem 0 0;
   color: #f87171;
@@ -6672,4 +6738,382 @@ input[type="range"].port-slider + .port-value {
   font-size: 0.78rem;
   resize: none;
   margin: 0.3rem 0 0.6rem;
+}
+
+/* ---- Page layout editor for the touch display (lcd-layout-editor.js) ---- */
+.page-tab-context-menu button[hidden] {
+  display: none;
+}
+
+.lcd-layout-modal {
+  color-scheme: dark;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: 96vw;
+  max-width: 1500px;
+  height: 92vh;
+  max-height: 92vh;
+  padding: 1rem 1.25rem;
+  overflow: hidden;
+}
+
+.lcd-layout-header,
+.lcd-layout-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+}
+
+.lcd-layout-header h3 {
+  margin: 0;
+}
+
+.lcd-layout-toolbar,
+.lcd-layout-panel,
+.lcd-layout-viewport {
+  background: var(--bg);
+  border: 1px solid var(--card-border);
+  border-radius: 0.5rem;
+}
+
+.lcd-layout-toolbar {
+  padding: 0.4rem 0.6rem;
+}
+
+.lcd-layout-modal svg {
+  flex: none;
+  width: 1.15em;
+  height: 1.15em;
+}
+
+.lcd-layout-modal button:has(> svg) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+}
+
+.lcd-layout-icon {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+}
+
+.lcd-layout-close {
+  margin-left: auto;
+}
+
+.lcd-layout-separator {
+  width: 1px;
+  height: 1.5rem;
+  background: var(--card-border);
+}
+
+.lcd-layout-zoom {
+  min-width: 3.2em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.lcd-layout-toolbar button:disabled,
+.lcd-layout-footer button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.lcd-layout-check {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.lcd-layout-modal select,
+.lcd-layout-properties input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--card-border);
+  border-radius: 0.3rem;
+  padding: 0.25rem 0.4rem;
+  font: inherit;
+}
+
+.lcd-layout-note {
+  margin: 0;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
+.lcd-layout-warning {
+  color: #fbbf24;
+  font-size: 0.85rem;
+}
+
+.lcd-layout-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) 260px;
+  gap: 0.75rem;
+}
+
+.lcd-layout-palette,
+.lcd-layout-tree,
+.lcd-layout-properties {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-height: 0;
+  padding: 0 0.6rem 0.6rem;
+  overflow-y: auto;
+}
+
+.lcd-layout-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 0;
+}
+
+.lcd-layout-side > * {
+  flex: 1 1 0;
+}
+
+.lcd-layout-panel h4 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  margin: 0 -0.6rem 0.25rem;
+  padding: 0.45rem 0.6rem;
+  background: var(--card);
+  border-bottom: 1px solid var(--card-border);
+}
+
+.lcd-layout-entry {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.5rem;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--card-border);
+  font-weight: normal;
+  text-align: left;
+  touch-action: none;
+}
+
+.lcd-layout-entry.placed,
+.lcd-layout-entry:disabled {
+  opacity: 0.45;
+}
+
+.lcd-layout-tree .lcd-layout-entry {
+  padding: 0.2rem 0.45rem;
+  touch-action: auto;
+}
+
+.lcd-layout-tree .lcd-layout-entry.selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.lcd-layout-hover {
+  position: absolute;
+  outline: calc(2px / var(--zoom)) dashed #fbbf24;
+  pointer-events: none;
+}
+
+.lcd-layout-entry-icon {
+  flex: none;
+  display: flex;
+  font-size: 1.1em;
+  color: #ff8c1a;
+}
+
+.lcd-layout-swatch {
+  box-sizing: border-box;
+  width: 1.15em;
+  height: 0.95em;
+  border: 2px solid;
+  border-radius: 3px;
+}
+
+.lcd-layout-entry-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lcd-layout-ghost {
+  position: fixed;
+  z-index: 1;
+  padding: 0.3rem 0.6rem;
+  background: #282c33;
+  color: #e6e8eb;
+  border: 1px solid #ff8c1a;
+  border-radius: 0.3rem;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.lcd-layout-viewport {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.lcd-layout-viewport {
+  background: #070b14;
+}
+
+.lcd-layout-stage-box {
+  flex: none;
+  box-sizing: content-box;
+  margin: auto; /* centred, but scrollable to all edges when larger than the window */
+}
+
+.lcd-layout-stage {
+  position: relative;
+  transform-origin: 0 0;
+  background-color: #0b0d10;
+  font-family: Montserrat, system-ui, sans-serif;
+}
+
+.lcd-layout-stage.with-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+}
+
+/* Page edge; dims the elements where they hang over it. */
+.lcd-layout-frame {
+  position: absolute;
+  inset: 0;
+  outline: calc(1px / var(--zoom)) solid #64748b;
+  box-shadow: 0 0 0 9999px rgba(7, 11, 20, 0.7);
+  pointer-events: none;
+}
+
+.lcd-layout-marquee {
+  position: absolute;
+  background: rgba(56, 189, 248, 0.12);
+  outline: calc(1px / var(--zoom)) dashed var(--accent);
+  pointer-events: none;
+}
+
+.lcd-layout-item {
+  position: absolute;
+  box-sizing: border-box;
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+
+.lcd-layout-card {
+  background: #15181c;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px #2c323b;
+}
+
+.lcd-layout-card.plain {
+  background: none;
+  box-shadow: none;
+}
+
+.lcd-layout-nav {
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px #434a55;
+}
+
+.lcd-layout-nav.target-missing {
+  box-shadow: inset 0 0 0 2px #f32121;
+}
+
+.lcd-layout-properties select.target-missing {
+  border-color: #f32121;
+  color: #f87171;
+}
+
+.lcd-layout-selection {
+  position: absolute;
+  pointer-events: none;
+  outline: calc(2px / var(--zoom)) solid var(--accent);
+}
+
+.lcd-layout-shape {
+  position: absolute;
+}
+
+.lcd-layout-raised {
+  box-shadow: inset 0 0 0 1px #434a55;
+}
+
+.lcd-layout-text {
+  position: absolute;
+  overflow: hidden;
+  white-space: pre;
+  pointer-events: none;
+}
+
+.lcd-layout-handle {
+  position: absolute;
+  right: calc(-6px / var(--zoom));
+  bottom: calc(-6px / var(--zoom));
+  width: calc(14px / var(--zoom)); /* same size on screen at every zoom */
+  height: calc(14px / var(--zoom));
+  background: var(--accent);
+  border: calc(2px / var(--zoom)) solid #0b0d10;
+  border-radius: 3px;
+  cursor: nwse-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.lcd-layout-property {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.lcd-layout-property input,
+.lcd-layout-property select {
+  width: 100%;
+  min-width: 0;
+}
+
+.lcd-layout-color {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.lcd-layout-color input {
+  height: 2rem;
+  padding: 0.1rem;
+}
+
+.lcd-layout-color button {
+  padding: 0.2rem 0.5rem;
+}
+
+.lcd-layout-footer {
+  align-items: center;
+}
+
+.lcd-layout-property input[type="checkbox"] {
+  justify-self: start;
+  width: auto;
+}
+
+.lcd-layout-message {
+  font-size: 0.85rem;
+}
+
+.lcd-layout-footer .lcd-layout-message {
+  margin: 0 auto 0 0;
 }
