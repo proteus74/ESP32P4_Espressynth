@@ -20,10 +20,14 @@ Espressynth deploy script: builds complete merged flash images.
 
 Each build/EspressiveSynths-<image>.bin contains:
   - bootloader (0x2000) and partition table (0x8000)
-  - factory app firmware
+  - app firmware (first of the two firmware slots) and the data that selects it
   - coprocessor firmware (slave_fw partition, built once, shared by all boards)
-  - www partition (web server static files)
+  - packed web files that belong to the first slot
   - littlefs partition (seed data)
+
+build/espressynth-<image>-<version>.update is the same firmware for the browser update
+(Settings > Update): app, web files and coprocessor firmware, see
+main/features/update/update_manager.hpp for the format.
 """
 
 import hashlib
@@ -31,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from decimal import Decimal
@@ -54,17 +59,22 @@ NOT_IN_ALL = {"BOARD_CUSTOM_P4"}
 # ESP Web Tools only matches the chip family, so each generation needs its own image and manifest.
 CHIP_REVS = {"v1": "APP_P4_CHIP_REV_V1", "v3": "APP_P4_CHIP_REV_V3"}
 
-# Partition offsets and sizes (from partitions.csv)
-PARTITIONS = {
-    'bootloader': (0x2000, 0x6000),
-    'partition_table': (0x8000, 0x1000),
-    'nvs': (0x9000, 0x6000),
-    'phy_init': (0xf000, 0x1000),
-    'factory': (0x10000, 0x300000),
-    'slave_fw': (0x310000, 0x200000),
-    'www': (0x510000, 0x380000),
-    'littlefs': (0x890000, 0x770000),
-}
+def read_partitions():
+    """{name: (offset, size)} from partitions.csv, plus the two areas in front of the table."""
+    partitions = {'bootloader': (0x2000, 0x6000), 'partition_table': (0x8000, 0x1000)}
+    for line in (PROJECT_ROOT / "partitions.csv").read_text().splitlines():
+        fields = [f.strip() for f in line.split("#")[0].split(",")]
+        if len(fields) >= 5:
+            partitions[fields[0]] = (int(fields[3], 0), int(fields[4], 0))
+    return partitions
+
+PARTITIONS = read_partitions()
+
+# AppInfo in main/features/update/app_info.h: magic, version, board, chip, hosted. It follows the
+# image header (24 bytes), the first segment header (8) and esp_app_desc_t (256).
+APP_INFO = struct.Struct("8s16s32s8s16s")
+APP_INFO_OFFSET = 24 + 8 + 256
+APP_INFO_MAGIC = b"ESYNAPP1"
 
 def run_command(cmd, description, fatal=True):
     """Run command and report progress. Returns True on success."""
@@ -148,15 +158,8 @@ def bump_version(version):
     print(f"✓ FIRMWARE_VERSION {version} -> {new} ({VERSION_H.relative_to(PROJECT_ROOT)})")
 
 def find_app_bin(build_dir):
-    """Find the app .bin in a build dir, ignoring bootloader/partition-table/littlefs/www/stale images."""
-    exclude = {"www.bin", "littlefs.bin", "ota_data_initial.bin"}
-    candidates = [
-        p for p in build_dir.glob("*.bin")
-        if p.name not in exclude and "_flashed" not in p.name
-    ]
-    if len(candidates) != 1:
-        raise ValueError(f"expected exactly one app .bin in {build_dir}, found: {[p.name for p in candidates]}")
-    return candidates[0]
+    """The app .bin of a build dir."""
+    return build_dir / json.loads((build_dir / "project_description.json").read_text())["app_bin"]
 
 def build_coprocessor():
     """Build the ESP32-C6 coprocessor firmware (board independent) and return its app .bin."""
@@ -183,7 +186,7 @@ def build_menuconfig_board(boards):
         print("✗ No board from 'choice BOARD_TARGET' is selected in sdkconfig")
         sys.exit(1)
     ensure_build_dir(BUILD_DIR)
-    run_command("idf.py build littlefs_www_bin littlefs_littlefs_bin",
+    run_command("idf.py build littlefs_www_0_bin littlefs_littlefs_bin",
                 f"Building {name} from sdkconfig (firmware, www, littlefs)")
     return name, BUILD_DIR
 
@@ -209,7 +212,7 @@ def build_board(name, symbol, rev=None):
 
     defaults = f"{(PROJECT_ROOT / 'sdkconfig.defaults').as_posix()};{board_defaults.as_posix()}"
     cmd = (f'idf.py -B "{build_dir}" -DSDKCONFIG="{sdkconfig.as_posix()}" '
-           f'-DSDKCONFIG_DEFAULTS="{defaults}" build littlefs_www_bin littlefs_littlefs_bin')
+           f'-DSDKCONFIG_DEFAULTS="{defaults}" build littlefs_www_0_bin littlefs_littlefs_bin')
     if not run_command(cmd, f"Building {name} (firmware, www, littlefs)", fatal=False):
         return None
     stamp.write_text(inputs)  # only after success: a failed run regenerates the config next time
@@ -243,9 +246,10 @@ def board_parts(build_dir, coprocessor_bin):
     return [
         ('bootloader', build_dir / "bootloader" / "bootloader.bin"),
         ('partition_table', build_dir / "partition_table" / "partition-table.bin"),
-        ('factory', find_app_bin(build_dir)),
+        ('ota_0', find_app_bin(build_dir)),
+        ('otadata', build_dir / "ota_data_initial.bin"),
         ('slave_fw', coprocessor_bin),
-        ('www', build_dir / "www.bin"),
+        ('www_0', build_dir / "www_0.bin"),
         ('littlefs', build_dir / "littlefs.bin"),
     ]
 
@@ -258,19 +262,52 @@ def merge_binaries(parts, output):
     output.write_bytes(merged)
     print(f"✓ {output.name} ({len(merged) / (1024 * 1024):.1f} MB)")
 
+def write_update(parts, image, board):
+    """Write the update file for the browser. Returns (path, header)."""
+    files = dict(parts)
+    app = files['ota_0'].read_bytes()
+    info = [f.split(b"\0")[0].decode() for f in APP_INFO.unpack_from(app, APP_INFO_OFFSET)]
+    if info[0] != APP_INFO_MAGIC.decode():
+        raise ValueError(f"{files['ota_0'].name} has no AppInfo block (main/features/update/app_info.h)")
+    _, version, app_board, chip, hosted = info
+    if app_board != board:
+        raise ValueError(f"CONFIG_APP_BOARD_ID is '{app_board}', expected '{board}' (main/Kconfig.projbuild)")
+    contents = [
+        ('app', app, 'ota_0'),
+        ('www', files['www_0'].read_bytes().rstrip(b"\xff"), 'www_0'),  # the device erases the rest
+        ('c6', files['slave_fw'].read_bytes(), 'slave_fw'),
+    ]
+    for name, data, partition in contents:
+        if len(data) > PARTITIONS[partition][1]:
+            raise ValueError(f"{name} ({len(data)} bytes) exceeds its slot ({PARTITIONS[partition][1]} bytes)")
+    header = {
+        "board": board, "chip": chip, "version": version, "hosted": hosted,
+        "parts": [{"name": n, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()} for n, d, _ in contents],
+    }
+    packed = json.dumps(header).encode()
+    output = BUILD_DIR / f"espressynth-{image}-{version}.update"
+    output.write_bytes(b"ESYNUPD1" + struct.pack("<I", len(packed)) + packed + b"".join(d for _, d, _ in contents))
+    print(f"✓ {output.name} ({output.stat().st_size / (1024 * 1024):.1f} MB)")
+    return output, header
+
 def publish_web(published, version):
     """Replace the website's firmware dir with the partition binaries of every image plus one ESP Web
     Tools manifest each: <board>/, or <board>/<rev>/ for a board with one image per chip revision
     (the flash page offers the revisions it finds there). Separate parts instead of the merged image:
-    the 16 MB image is mostly 0xFF padding the browser would have to download and flash."""
+    the 16 MB image is mostly 0xFF padding the browser would have to download and flash.
+    updates.json lists the update files for "Check jolabi.de" in the web editor."""
     print(f"→ Publishing {version} to {WEB_FIRMWARE_DIR}...")
     if WEB_FIRMWARE_DIR.exists():
         shutil.rmtree(WEB_FIRMWARE_DIR)  # boards removed from the Kconfig disappear from the site
-    for name, (board, symbol, rev, parts) in published.items():
+    updates = []
+    for name, (board, symbol, rev, parts, (update, header)) in published.items():
         board_dir = WEB_FIRMWARE_DIR / board / (rev or "")
         board_dir.mkdir(parents=True)
         for part, path in parts:
             shutil.copyfile(path, board_dir / f"{part}.bin")
+        shutil.copyfile(update, board_dir / update.name)
+        updates.append({key: header[key] for key in ("board", "chip", "version", "hosted")} |
+                       {"file": (board_dir / update.name).relative_to(WEB_FIRMWARE_DIR).as_posix()})
         manifest = {
             "name": f"Espressynth – {board_label(symbol)}" + (f" · ESP32-P4 {rev}.x" if rev else ""),
             "version": version,
@@ -283,6 +320,7 @@ def publish_web(published, version):
         (board_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
                                                  encoding="utf-8")
         print(f"  ✓ {name}")
+    (WEB_FIRMWARE_DIR / "updates.json").write_text(json.dumps(updates, indent=2) + "\n", encoding="utf-8")
 
 def main():
     sys.stdout.reconfigure(line_buffering=True)  # keep our lines in order with idf.py output when piped
@@ -318,7 +356,7 @@ def main():
         builds.append((name, name, None, build_dir))
 
     results = {}
-    published = {}  # image name -> (board, symbol, chip rev or None, parts)
+    published = {}  # image name -> (board, symbol, chip rev or None, parts, update file)
     for name, board, rev, build_dir in builds:
         if build_dir is None:
             results[name] = None
@@ -327,9 +365,10 @@ def main():
         try:
             parts = board_parts(build_dir, coprocessor_bin)
             merge_binaries(parts, output)
+            update = write_update(parts, name, board)
             results[name] = output
-            published[name] = (board, boards[board], rev, parts)
-        except (OSError, ValueError) as e:
+            published[name] = (board, boards[board], rev, parts, update)
+        except (OSError, ValueError, struct.error) as e:
             print(f"✗ Merging {name} failed: {e}")
             results[name] = None
 

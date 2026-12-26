@@ -6,6 +6,8 @@
 #include "lwip/ip4_addr.h"
 #include "cJSON.h"
 #include "features/synth/SafeStart.h"
+#include "features/update/app_info.h"
+#include "version.h"
 #include "esp_heap_caps.h"
 
 #include <algorithm>
@@ -14,6 +16,29 @@
 #include <cstring>
 #include <dirent.h>
 #include <vector>
+
+#if defined(CONFIG_APP_ENABLE_COPROCESSOR_OTA)
+    #include "eh_common_fw_version.h"
+    #define APP_STRINGIFY_(x) #x
+    #define APP_STRINGIFY(x) APP_STRINGIFY_(x)
+    #define APP_HOSTED_VERSION \
+        APP_STRINGIFY(PROJECT_VERSION_MAJOR_1) "." APP_STRINGIFY(PROJECT_VERSION_MINOR_1) "." APP_STRINGIFY(PROJECT_VERSION_PATCH_1)
+#else
+    #define APP_HOSTED_VERSION ""
+#endif
+
+// At a fixed place in the image, see app_info.h.
+extern const AppInfo kAppInfo __attribute__((used, section(".rodata_custom_desc"))) = {
+    {'E', 'S', 'Y', 'N', 'A', 'P', 'P', '1'},
+    FIRMWARE_VERSION,
+    CONFIG_APP_BOARD_ID,
+#if defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
+    "v1",
+#else
+    "v3",
+#endif
+    APP_HOSTED_VERSION,
+};
 
 #if defined(CONFIG_APP_ENABLE_SYNTH)
 namespace {
@@ -982,6 +1007,14 @@ extern "C" bool ui_synth_load_preset(const char *name) {
 #else
     (void)name;
     return false;
+#endif
+}
+
+extern "C" int ui_update_progress(void) {
+#if defined(CONFIG_APP_ENABLE_SYNTH) && defined(CONFIG_APP_ENABLE_WEBSERVER)
+    return Feature::Update::g_progress.load();
+#else
+    return -1;
 #endif
 }
 

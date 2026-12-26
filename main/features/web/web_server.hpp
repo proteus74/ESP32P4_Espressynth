@@ -6,6 +6,7 @@
 #include "esp_http_server.h"
 #include "esp_littlefs.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "lwip/sockets.h"
 #include <cstdio>
 #include <cstring>
@@ -14,12 +15,16 @@
     #include "features/wifi/wifi_manager.hpp"
 #endif
 
-// Static-file HTTP server, served from its own dedicated "www" LittleFS partition (see
+// Static-file HTTP server, served from its own dedicated LittleFS partition (see
 // ../../../partitions.csv), separate from the general-purpose "littlefs" data partition
 // (features/filesystem/littlefs_manager.hpp). That keeps the web assets image small and
 // independently buildable/flashable: populate the project's data/ directory, then run
-// `idf.py www-flash` (see the root CMakeLists.txt) to rebuild and flash just that
-// partition -- no app rebuild or full reflash required to update served files.
+// flashweb.py to rebuild and flash just the web files -- no app rebuild or full reflash
+// required to update served files. There is one such partition per firmware slot, so that web
+// files and firmware always belong together (features/update/update_manager.hpp).
+//
+// Text files are stored packed (tools/pack_www.py): "<file>.gz" is sent with
+// "Content-Encoding: gzip".
 //
 // esp_http_server listens on INADDR_ANY by default, so once started it is reachable over
 // whichever network interface(s) are actually up -- Wi-Fi, Ethernet, or both at once --
@@ -27,7 +32,11 @@
 namespace Feature::Web {
 
 constexpr const char* MOUNT_POINT = "/www";
-constexpr const char* PARTITION_LABEL = "www";
+
+/** @brief The web files that belong to the running firmware: "www_0" for ota_0, "www_1" for ota_1. */
+inline const char* partition_label() {
+    return esp_ota_get_running_partition()->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1 ? "www_1" : "www_0";
+}
 
 namespace {
 
@@ -62,7 +71,7 @@ const char* content_type_for(const char* path) {
     return "text/plain";
 }
 
-// Catch-all GET handler: maps the request URI onto a file under the "www" LittleFS
+// Catch-all GET handler: maps the request URI onto a file under the /www LittleFS
 // mount and streams it back in chunks. "/" serves "/index.html".
 esp_err_t static_file_handler(httpd_req_t* req) {
     char uri_path[CONFIG_HTTPD_MAX_URI_LEN + 1] = {};
@@ -84,7 +93,11 @@ esp_err_t static_file_handler(httpd_req_t* req) {
         std::snprintf(file_path, sizeof(file_path), "%s%s", MOUNT_POINT, uri_path);
     }
 
-    FILE* file = std::fopen(file_path, "rb");
+    char packed_path[sizeof(file_path) + 3];
+    std::snprintf(packed_path, sizeof(packed_path), "%s.gz", file_path);
+    FILE* file = std::fopen(packed_path, "rb");
+    const bool packed = file != nullptr;
+    if (!packed) file = std::fopen(file_path, "rb");
     if (file == nullptr) {
 #if defined(CONFIG_APP_ENABLE_WIFI_CAPTIVE_PORTAL)
         // While acting as a captive portal, send every unknown path to "/" instead of a
@@ -115,6 +128,7 @@ esp_err_t static_file_handler(httpd_req_t* req) {
     }
 
     httpd_resp_set_type(req, content_type_for(file_path));
+    if (packed) httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
 
     esp_err_t result = ESP_OK;
     size_t bytes_read;
@@ -146,7 +160,7 @@ inline httpd_handle_t handle() {
 }
 
 /**
- * @brief Mount the "www" LittleFS partition and start the HTTP server on port 80. Does NOT
+ * @brief Mount the web files and start the HTTP server on port 80. Does NOT
  *        register the catch-all static-file route yet -- call register_catch_all() only after
  *        every other feature module that wants to add routes (e.g. Feature::Synth's WS/REST
  *        API) has registered them on handle(). esp_http_server tries registered handlers in
@@ -156,7 +170,7 @@ inline httpd_handle_t handle() {
  *        partition out from under a pending flash.
  */
 /**
- * @brief Mount the "www" LittleFS partition at /www (idempotent). Called early by app_startup
+ * @brief Mount the web files at /www (idempotent). Called early by app_startup
  *        so the boot splash (display_lvgl.hpp, /www/static/img/splash.jpg) can read it before
  *        LVGL comes up; begin() calls it again and reuses the mount.
  */
@@ -166,7 +180,7 @@ inline esp_err_t mount() {
 
     esp_vfs_littlefs_conf_t fs_conf = {};
     fs_conf.base_path = MOUNT_POINT;
-    fs_conf.partition_label = PARTITION_LABEL;
+    fs_conf.partition_label = partition_label();
     fs_conf.format_if_mount_failed = false;
     fs_conf.dont_mount = false;
 
@@ -174,7 +188,7 @@ inline esp_err_t mount() {
     if (s_mount_result != ESP_OK) {
         ESP_LOGE(TAG, "Failed to mount '%s' partition: %s (has the web assets image been "
                       "built and flashed? see main/features/web/web_server.hpp)",
-                 PARTITION_LABEL, esp_err_to_name(s_mount_result));
+                 partition_label(), esp_err_to_name(s_mount_result));
     }
     return s_mount_result;
 }
@@ -203,7 +217,7 @@ inline esp_err_t begin() {
     // match (see sdkconfig.defaults) - httpd's own socket count is capped by that ceiling.
     // Harmless overhead when the synth feature is disabled - just a few more socket slots.
     config.max_open_sockets = 12;
-    config.max_uri_handlers = 48; // ws, preset get/post/list, wavetable, samples/soundfonts, files
+    config.max_uri_handlers = 52; // ws, preset get/post/list, wavetable, samples/soundfonts, files
                                   // list/upload/delete/rename, midi devices, version, memory
                                   // diagnostics, static "/*"
     config.stack_size = 8192; // measured uploads/reloads leave >4 KiB free; default (4096) is too tight for the file-explorer handlers'
@@ -217,7 +231,7 @@ inline esp_err_t begin() {
     }
 
     ESP_LOGI(TAG, "Web server listening on port %u, serving %s (partition '%s')",
-             config.server_port, MOUNT_POINT, PARTITION_LABEL);
+             config.server_port, MOUNT_POINT, partition_label());
     return ESP_OK;
 }
 

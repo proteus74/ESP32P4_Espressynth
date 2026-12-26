@@ -41,12 +41,15 @@ CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y
 
 # --- Flash layout: all supported boards ship 16 MB of flash; the default single-app table only
-# used 2 MB (and left the app 96% full). Custom table adds "slave_fw", a staging
-# partition for the ESP32-C6 co-processor image pushed by Feature::Hosted::OTA
-# (see main/partitions.csv, main/features/hosted/hosted_ota.hpp, coprocessor_fw/). ---
+# used 2 MB (and left the app 96% full). The custom table has two firmware slots with their web
+# files and "slave_fw", a staging partition for the ESP32-C6 co-processor image pushed by
+# Feature::Hosted::OTA (see partitions.csv, main/features/hosted/hosted_ota.hpp, coprocessor_fw/). ---
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# A firmware written by the browser update must report a healthy start (SafeStart.cpp), otherwise
+# the next reset starts the previous one again.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # --- ESP-Hosted: Wi-Fi + Bluetooth LE co-processor link (ESP32-P4 -> ESP32-C6 over
 # the on-board SDIO bus). Used by JC8012P4A1, JC1060P470C and the Waveshare dev kit - all three

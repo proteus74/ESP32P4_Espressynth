@@ -4,6 +4,11 @@ Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokument
 
 ## [Unreleased]
 
+- Update über den Browser: Settings > Update installiert eine `.update`-Datei oder sucht auf Klick bei jolabi.de. Firmware und Web-Dateien kommen in den unbenutzten von zwei Plätzen, danach startet das Gerät neu. Startet die neue Version nicht richtig, kehrt es von selbst zur alten zurück; „Back to …“ geht von Hand. Das Touch-Display zeigt den Fortschritt.
+  - Neue Flash-Aufteilung (`partitions.csv`): einmal per Kabel nötig. `tools/migrate_partitions.py` stellt ein Gerät um, behält Presets, Samples und Einstellungen und sichert vorher den ganzen Flash. Der Datenbereich schrumpft von 7,4 auf 3,9 MB.
+  - Web-Dateien liegen gepackt im Flash und werden gepackt gesendet; der Editor lädt schneller.
+  - `tools/deploy.py` erzeugt zu jedem Image eine Update-Datei, bei `--all` auch `updates.json` für die Homepage.
+  - Dieselbe Co-Prozessor-Firmware wird beim Start nur noch einmal übertragen. Bisher konnte eine abweichende Version eine Neustart-Schleife auslösen.
 - Layout-Editor für das Touch-Display: Edit > „Edit UI Layout“ für den aktiven Tab. Slider, Buttons, Up/Down, VU-Meter, Labels und Navigationsbuttons frei platzieren, mit Raster, Ausrichten, Farben und den einkompilierten Schriftgrößen. Das Layout liegt im Preset (`lcdLayouts`) und wird beim Speichern sofort auf dem Display übernommen, ohne dass gehaltene Noten abreißen. Seiten ohne Layout werden wie bisher automatisch angeordnet.
   - Zoom (25–400 %), Undo/Redo, Icons in Toolbar und Palette. „Save“ lässt den Editor offen, geschlossen wird mit X oder Esc.
   - Toolbar, Palette, Seitenfläche und Properties sind als eigene Bereiche abgesetzt.

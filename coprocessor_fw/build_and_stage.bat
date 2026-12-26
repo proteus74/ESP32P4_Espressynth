@@ -7,9 +7,9 @@ rem host's CLI "coprocessor-update" command). See README.md for background.
 rem
 rem Usage: build_and_stage.bat <p4-serial-port>   (e.g. COM16)
 
-rem Offset of the "slave_fw" partition in main\partitions.csv on the P4 host. Keep in
+rem Offset of the "slave_fw" partition in partitions.csv on the P4 host. Keep in
 rem sync if that partition table changes.
-set SLAVE_FW_OFFSET=0x310000
+set SLAVE_FW_OFFSET=0x800000
 
 if "%~1"=="" (
     echo Usage: %~nx0 ^<p4-serial-port^>  ^(e.g. COM16^)

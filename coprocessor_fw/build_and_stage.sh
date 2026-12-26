@@ -7,9 +7,9 @@
 
 set -e
 
-# Offset of the "slave_fw" partition in main/partitions.csv on the P4 host. Keep in sync
+# Offset of the "slave_fw" partition in partitions.csv on the P4 host. Keep in sync
 # if that partition table changes.
-SLAVE_FW_OFFSET=0x310000
+SLAVE_FW_OFFSET=0x800000
 
 if [ -z "$1" ]; then
     echo "Usage: $0 <p4-serial-port>  (e.g. /dev/ttyUSB0, /dev/ttyACM0)"

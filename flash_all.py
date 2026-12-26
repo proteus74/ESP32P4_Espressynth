@@ -9,7 +9,8 @@ LittleFS data (presets, FM8 banks) from littlefs_data/.
 
 WARNING: this REPLACES the whole LittleFS partition. Presets, samples and SoundFonts saved on the
 board are lost unless they are also in littlefs_data/. Settings (NVS) are kept. To update a board
-without touching its data, use `idf.py flash` and flashweb.py.
+without touching its data, use `idf.py flash` and flashweb.py. A board with an older partition table
+needs tools/migrate_partitions.py once.
 
 The C6 is not connected to the PC: its image is written to the P4's "slave_fw" partition and the P4
 pushes it over SDIO. At boot it only does so if the ESP-Hosted versions differ, so if the image
@@ -126,14 +127,24 @@ def main():
         sys.exit(subprocess.run(["pwsh", "-NoProfile", "-Command", cmd]).returncode)
 
     port, board_id = find_port(args.port)  # before the build: fail early
+    flash_board(port, board_id, build())
 
+
+def build():
+    """Build everything. Returns (build dir, C6 image)."""
     c6_bin = deploy.build_coprocessor()
     _, build_dir = deploy.build_menuconfig_board(deploy.read_boards())
+    return build_dir, c6_bin
 
+
+def flash_board(port, board_id, built, littlefs=None):
+    """Write everything to the board; `littlefs` replaces the image made from littlefs_data/."""
+    build_dir, c6_bin = built
     flash_files = json.loads((build_dir / "flasher_args.json").read_text())["flash_files"]
     parts = [(int(offset, 16), build_dir / name) for offset, name in flash_files.items()]
-    parts.append((deploy.PARTITIONS["www"][0], build_dir / "www.bin"))
-    parts.append((deploy.PARTITIONS["littlefs"][0], build_dir / "littlefs.bin"))
+    for www in ("www_0", "www_1"):
+        parts.append((deploy.PARTITIONS[www][0], build_dir / "www_0.bin"))
+    parts.append((deploy.PARTITIONS["littlefs"][0], littlefs or build_dir / "littlefs.bin"))
     c6_offset, c6_size = deploy.PARTITIONS["slave_fw"]
     if c6_bin.stat().st_size > c6_size:
         sys.exit(f"✗ {c6_bin.name} does not fit slave_fw ({c6_size} bytes)")

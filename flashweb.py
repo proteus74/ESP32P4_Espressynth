@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """
-Flash only the "www" partition (web server static files from data/, see partitions.csv).
+Flash only the web files (from data/, see partitions.csv).
 
   python flashweb.py           port auto-detected by esptool
   python flashweb.py COM5      explicit port
 
-Builds build/www.bin from data/ with `idf.py littlefs_www_bin` and writes it with esptool;
-app, coprocessor firmware and the littlefs user data partition stay untouched.
-esptool is called directly instead of via `idf.py www-flash`: behind ninja its output is no
+Builds build/www_0.bin from data/ with `idf.py littlefs_www_0_bin` and writes it with esptool to
+both web partitions, so it does not matter which firmware slot is running; app, coprocessor
+firmware and the littlefs user data partition stay untouched.
+esptool is called directly instead of via `idf.py www_0-flash`: behind ninja its output is no
 terminal, so it shows no progress bar. Fast reflashing is kept (--diff-with www_flashed.bin,
-only changed sectors are written; a full image takes ~20 s at 460800 baud). esptool erases its
-progress bar at the end of each write stage, so for a few changed sectors it is only briefly
-visible. If the flash content differs from www_flashed.bin (e.g. another board was connected),
-esptool's post-flash hash check fails and it rewrites the whole image by itself.
+only changed sectors are written). esptool erases its progress bar at the end of each write
+stage, so for a few changed sectors it is only briefly visible. If the flash content differs
+from www_flashed.bin (e.g. another board was connected), esptool's post-flash hash check fails
+and it rewrites the whole image by itself.
 """
 
 import json
@@ -36,10 +37,10 @@ def main():
         sys.exit(subprocess.run(["pwsh", "-NoProfile", "-Command", cmd]).returncode)
     # The venv/path mismatch error ("fullclean needed") is fixed up front, same as deploy.py.
     ensure_build_dir(BUILD_DIR)
-    if subprocess.run("idf.py littlefs_www_bin", shell=True).returncode:
+    if subprocess.run("idf.py littlefs_www_0_bin", shell=True).returncode:
         sys.exit(1)
 
-    # Same esptool arguments `idf.py www-flash` would use (incl. its default baud rate).
+    # Same esptool arguments `idf.py www_0-flash` would use (incl. its default baud rate).
     flasher = json.loads((BUILD_DIR / "flasher_args.json").read_text())
     tool, flash = flasher["extra_esptool_args"], flasher["flash_settings"]
     cmd = [sys.executable, "-m", "esptool", "--chip", tool["chip"],
@@ -48,13 +49,14 @@ def main():
         cmd += ["-p", sys.argv[1]]
     cmd += [f"--before={tool['before']}", f"--after={tool['after']}", "write-flash",
             "--flash-mode", flash["flash_mode"], "--flash-freq", flash["flash_freq"],
-            "--flash-size", flash["flash_size"], hex(PARTITIONS['www'][0]), "www.bin"]
-    if (BUILD_DIR / "www_flashed.bin").exists():
-        cmd += ["--diff-with", "www_flashed.bin"]
+            "--flash-size", flash["flash_size"],
+            hex(PARTITIONS['www_0'][0]), "www_0.bin", hex(PARTITIONS['www_1'][0]), "www_0.bin"]
+    flashed = BUILD_DIR / "www_flashed.bin"
+    if flashed.exists() and flashed.stat().st_size == PARTITIONS['www_0'][1]:
+        cmd += ["--diff-with", "www_flashed.bin", "www_flashed.bin"]
     if subprocess.run(cmd, cwd=BUILD_DIR).returncode:
         sys.exit(1)
-    # Keeps a later `idf.py www-flash` fast reflash in sync with what is now in flash.
-    shutil.copyfile(BUILD_DIR / "www.bin", BUILD_DIR / "www_flashed.bin")
+    shutil.copyfile(BUILD_DIR / "www_0.bin", flashed)
 
 
 if __name__ == '__main__':

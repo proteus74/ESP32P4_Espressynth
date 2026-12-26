@@ -92,3 +92,6 @@ documentation/voice-samples/
 
 # Creative Labs GM soundfont: not redistributable, keep local only
 littlefs_data_optional/soundfonts/Creative Labs 4M GM.sf2
+
+# tools/migrate_partitions.py: flash dumps with the Wi-Fi password
+espressynth-backup-*/

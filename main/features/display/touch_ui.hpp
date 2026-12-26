@@ -139,6 +139,7 @@ void ui_network_ip(char *out, size_t out_size);
 bool ui_list_presets(UiPresetList *list);
 bool ui_synth_load_preset(const char *name);
 void ui_synth_panic(void);
+int ui_update_progress(void); // firmware update from the browser: -1 = none, 0..100 %, above = restarting
 void ui_synth_step_preset(int direction);
 
 // Settings page and Save button (800x480 layout). Autosave is DeviceSettings.h's paramAutosave.

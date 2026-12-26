@@ -42,11 +42,11 @@ itself from firmware sitting on the *other* chip's flash, using the link
 that's already wired up.
 
 Stage the image by writing this project's `.bin` directly into the P4's
-`slave_fw` partition (offset `0x310000`, see `../partitions.csv`) with esptool,
+`slave_fw` partition (offset `0x800000`, see `../partitions.csv`) with esptool,
 over the P4's own USB/UART port:
 
 ```
-python -m esptool --chip esp32p4 -p <p4_port> write_flash --force 0x310000 build/esp32p4_template_coprocessor.bin
+python -m esptool --chip esp32p4 -p <p4_port> write_flash --force 0x800000 build/esp32p4_template_coprocessor.bin
 ```
 
 `--force` is required: this `.bin` is built for `esp32c6`, so esptool's chip-mismatch

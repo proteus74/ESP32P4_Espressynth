@@ -2,7 +2,7 @@
 
 // "df" command: shows LittleFS space usage, Linux-df-style, for every mounted LittleFS
 // partition -- the general-purpose "littlefs" data partition (CONFIG_APP_ENABLE_LITTLEFS,
-// main/features/filesystem/littlefs_manager.hpp) and the web server's "www" assets
+// main/features/filesystem/littlefs_manager.hpp) and the web server's assets
 // partition (CONFIG_APP_ENABLE_WEBSERVER, main/features/web/web_server.hpp), whichever
 // of those are enabled.
 
@@ -68,7 +68,7 @@ inline int cli_cmd_df(int argc, char** argv) {
     print_row(Feature::LittleFS::PARTITION_LABEL, Feature::LittleFS::MOUNT_POINT);
 #endif
 #if defined(CONFIG_APP_ENABLE_WEBSERVER)
-    print_row(Feature::Web::PARTITION_LABEL, Feature::Web::MOUNT_POINT);
+    print_row(Feature::Web::partition_label(), Feature::Web::MOUNT_POINT);
 #endif
     return 0;
 }

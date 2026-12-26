@@ -70,21 +70,28 @@ if("jonlidgard__wm8960" IN_LIST build_components)
     target_compile_options(${wm8960_lib} PRIVATE -Wno-error=stringop-overread -Wno-error=array-bounds)
 endif()
 
-# Web server static assets ("www" partition, see partitions.csv and
-# main/features/web/web_server.hpp): built from data/ into build/www.bin by the
-# "littlefs_www_bin" target (`idf.py littlefs_www_bin` builds just the image).
-# Deliberately NOT FLASH_IN_PROJECT -- these assets are meant to be rebuilt/reflashed
-# independently of the app via `idf.py www-flash`, not on every `idf.py flash`.
-littlefs_create_partition_image(www "${CMAKE_CURRENT_LIST_DIR}/data")
+# Web server static assets (partitions "www_0" and "www_1", see partitions.csv and
+# main/features/web/web_server.hpp): tools/pack_www.py packs data/ into build/www/, from which the
+# "littlefs_www_0_bin" target builds build/www_0.bin (`idf.py littlefs_www_0_bin` builds just the
+# image). Both partitions have the same size, so www_1 gets the same image.
+# Deliberately NOT FLASH_IN_PROJECT -- these assets are rebuilt/reflashed independently of the app
+# with flashweb.py, not on every `idf.py flash`.
+idf_build_get_property(app_python PYTHON)
+add_custom_target(pack_www
+    COMMAND ${app_python} "${CMAKE_CURRENT_LIST_DIR}/tools/pack_www.py"
+            "${CMAKE_CURRENT_LIST_DIR}/data" "${CMAKE_BINARY_DIR}/www"
+    VERBATIM)
+littlefs_create_partition_image(www_0 "${CMAKE_BINARY_DIR}/www")
+add_dependencies(littlefs_www_0_bin pack_www)
 
 # Default/seed content for the "littlefs" partition (see partitions.csv and
 # main/features/filesystem/littlefs_manager.hpp). (The boot splash is no longer here: it ships
 # in the www image as data/static/img/splash.jpg, see display_lvgl.hpp.) Same mechanism
-# as "www" above: built from littlefs_data/ into build/littlefs.bin by the
+# as "www_0" above: built from littlefs_data/ into build/littlefs.bin by the
 # "littlefs_littlefs_bin" target, reflashed independently via `idf.py littlefs-flash`, not on
 # every `idf.py flash` (deliberately not FLASH_IN_PROJECT).
 #
-# WARNING, unlike "www": this is the SAME partition the running firmware writes user data to
+# WARNING, unlike "www_0": this is the SAME partition the running firmware writes user data to
 # at runtime (saved presets/samples/soundfonts - see synth_manager.hpp's
 # ensure_storage_directories(), synth_web_api.hpp's upload/save routes). `idf.py
 # littlefs-flash` REPLACES THE ENTIRE PARTITION with only what's currently in littlefs_data/ -

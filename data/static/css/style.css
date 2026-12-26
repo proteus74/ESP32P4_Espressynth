@@ -4627,6 +4627,12 @@ body.show-oscilloscopes .oscilloscope-only-body {
   justify-content: flex-start;
 }
 
+/* Settings > Update (update.js); without a value the bar runs back and forth. */
+.update-progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
 .settings-hardware-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));

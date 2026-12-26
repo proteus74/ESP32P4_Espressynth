@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ESPRESSYNTH</title>
 <link rel="icon" type="image/png" href="/static/img/FavLogo.png?v=20260910-64px">
-<link rel="stylesheet" href="/static/css/style.css?v=20261226-edit-1">
+<link rel="stylesheet" href="/static/css/style.css?v=20261226-update-1">
 </head>
 <body>
 
@@ -296,6 +296,19 @@
         </div>
       </fieldset>
 
+      <fieldset id="settingsUpdateSection" class="settings-section settings-section-full" hidden>
+        <legend>Update</legend>
+        <p id="updateVersion" class="modal-field-readout">–</p>
+        <div class="modal-actions modal-inline-actions">
+          <button type="button" id="updateCheck" class="btn-secondary">Check jolabi.de</button>
+          <button type="button" id="updateInstallRelease" hidden></button>
+          <button type="button" id="updateChooseFile" class="btn-secondary">Choose File…</button>
+          <button type="button" id="updatePrevious" class="btn-secondary" hidden></button>
+          <input type="file" id="updateFileInput" accept=".update" hidden>
+        </div>
+        <p id="updateHint" class="modal-field-hint" role="status" hidden></p>
+      </fieldset>
+
       <fieldset class="settings-section settings-section-full">
         <legend>Backup &amp; Restore</legend>
         <div class="modal-actions modal-inline-actions">
@@ -308,6 +321,15 @@
       <button id="settingsCancel" class="btn-secondary">Cancel</button>
       <button id="settingsSave">Save</button>
     </div>
+  </div>
+</div>
+
+<div id="updateOverlay" class="modal-overlay hidden">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="updateOverlayTitle">
+    <h3 id="updateOverlayTitle">Update</h3>
+    <p id="updateProgressText" role="status"></p>
+    <progress id="updateProgressBar" class="update-progress" max="100"></progress>
+    <p class="modal-field-hint">Do not switch the device off and keep this page open.</p>
   </div>
 </div>
 
@@ -1481,6 +1503,6 @@
   <div class="log-window-body" id="logWindowBody"></div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261226-edit-1"></script>
+<script type="module" src="/static/js/main.js?v=20261226-update-1"></script>
 </body>
 </html>

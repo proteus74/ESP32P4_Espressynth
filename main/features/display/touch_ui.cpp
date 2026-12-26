@@ -884,8 +884,39 @@ void wifi_tick()
     set_label_text(ui.wifi_status, status);
 }
 
+// A firmware update from the browser covers the screen until the device restarts. Created on the
+// first use; if the update fails, the main screen comes back.
+void update_tick()
+{
+    static lv_obj_t *screen = nullptr, *text = nullptr, *bar = nullptr;
+    static int shown = -1;
+    const int progress = ui_update_progress();
+    if (progress == shown) return;
+    if (progress < 0) {
+        ui_screen_load(ui.main);
+    } else {
+        if (screen == nullptr) {
+            screen = lv_obj_create(nullptr);
+            lv_obj_set_style_bg_color(screen, lv_color_hex(0x181b1f), 0);
+            lv_obj_set_flex_flow(screen, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_flex_align(screen, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_row(screen, 24, 0);
+            text = ui_label(screen, "", &lv_font_montserrat_24);
+            bar = lv_bar_create(screen);
+            lv_obj_set_size(bar, popup_width(), 16);
+            ui_label(screen, "Do not switch the device off.", &lv_font_montserrat_16);
+        }
+        if (progress > 100) lv_label_set_text(text, "Update complete, restarting...");
+        else lv_label_set_text_fmt(text, "Updating the firmware: %d %%", progress);
+        lv_bar_set_value(bar, std::min(progress, 100), LV_ANIM_OFF);
+        if (shown < 0) ui_screen_load(screen);
+    }
+    shown = progress;
+}
+
 void timer_callback(lv_timer_t *)
 {
+    update_tick();
     update_runtime_labels();
     settings_tick();
     wifi_tick();

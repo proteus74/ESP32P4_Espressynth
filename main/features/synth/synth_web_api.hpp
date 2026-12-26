@@ -44,6 +44,7 @@
 #include "features/io/led_strip_manager.hpp"
 #include "features/io/i2c_device_registry.h"
 #include "features/sd_card/sd_card_manager.hpp"
+#include "features/update/update_manager.hpp"
 #include "features/web/web_server.hpp"
 #if defined(CONFIG_APP_ENABLE_WIFI)
     #include "features/wifi/wifi_manager.hpp"
@@ -2548,17 +2549,78 @@ esp_err_t i2c_scan_handler(httpd_req_t *req) {
 }
 #endif
 
-esp_err_t restart_handler(httpd_req_t *req) {
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_sendstr(req, "{\"restarting\":true}");
-    // From a task of its own, so that the response still leaves the device.
+// From a task of its own, so that the response still leaves the device.
+void restart_soon() {
     const auto restart = [](void *) {
         vTaskDelay(pdMS_TO_TICKS(500));
         save_pending_state();
         esp_restart();
     };
     if (xTaskCreatePinnedToCore(restart, "web_restart", 6144, nullptr, 3, nullptr, 0) != pdPASS) esp_restart();
+}
+
+esp_err_t restart_handler(httpd_req_t *req) {
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"restarting\":true}");
+    restart_soon();
     return ESP_OK;
+}
+
+// ---- /api/update (features/update/update_manager.hpp) ----
+
+esp_err_t update_get_handler(httpd_req_t *req) {
+    cJSON *root = cJSON_CreateObject();
+    char hosted[16];
+    Feature::Update::c6_version(hosted, sizeof(hosted));
+    cJSON_AddStringToObject(root, "version", kAppInfo.version);
+    cJSON_AddStringToObject(root, "gitVersion", esp_app_get_description()->version);
+    cJSON_AddStringToObject(root, "board", kAppInfo.board);
+    cJSON_AddStringToObject(root, "chip", kAppInfo.chip);
+    cJSON_AddStringToObject(root, "hosted", hosted);
+    cJSON_AddStringToObject(root, "slot", esp_ota_get_running_partition()->label);
+    cJSON_AddBoolToObject(root, "starting", Feature::Update::pending_verify());
+    const bool failed = Feature::Update::other_failed();
+    cJSON_AddBoolToObject(root, "otherFailed", failed); // the last update did not start properly
+    AppInfo previous;
+    if (!failed && Feature::Update::other_info(&previous))
+        cJSON_AddStringToObject(root, "previous", previous.version);
+    else
+        cJSON_AddNullToObject(root, "previous");
+    return send_json_object(req, root);
+}
+
+// Answers and, without an error, restarts into the selected version.
+esp_err_t finish_update(httpd_req_t *req, const char *error) {
+    httpd_resp_set_type(req, "application/json");
+    if (error == nullptr) {
+        httpd_resp_sendstr(req, "{\"restarting\":true}");
+        restart_soon();
+        return ESP_OK;
+    }
+    char json[160];
+    snprintf(json, sizeof(json), "{\"error\":\"%s\"}", error);
+    httpd_resp_set_status(req, "400 Bad Request");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK; // the server then reads what is left of the file, so the browser gets the answer
+}
+
+esp_err_t update_post_handler(httpd_req_t *req) {
+    if (!Feature::Update::same_origin(req)) return finish_update(req, "only the device's own page may update it");
+    save_pending_state();
+    engine().setOutputMuted(true); // flash writes stall the audio, and it would restart anyway
+    // Erasing and writing flash keeps core 0 busy; the display with the progress goes first (LVGL
+    // task: priority 4).
+    const UBaseType_t priority = uxTaskPriorityGet(nullptr);
+    vTaskPrioritySet(nullptr, 2);
+    const char *error = Feature::Update::receive_update(req);
+    vTaskPrioritySet(nullptr, priority);
+    if (error != nullptr) engine().setOutputMuted(false);
+    return finish_update(req, error);
+}
+
+esp_err_t update_previous_handler(httpd_req_t *req) {
+    if (!Feature::Update::same_origin(req)) return finish_update(req, "only the device's own page may update it");
+    return finish_update(req, Feature::Update::select_previous());
 }
 
 // ---- /api/system/gpio, /api/settings/gpio ----
@@ -3134,6 +3196,21 @@ inline void register_web_routes() {
         .uri = "/api/system/restart", .method = HTTP_POST, .handler = &restart_handler, .user_ctx = nullptr,
         .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
     httpd_register_uri_handler(server, &restart_uri);
+
+    static const httpd_uri_t update_get_uri = {
+        .uri = "/api/update", .method = HTTP_GET, .handler = &update_get_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &update_get_uri);
+
+    static const httpd_uri_t update_post_uri = {
+        .uri = "/api/update", .method = HTTP_POST, .handler = &update_post_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &update_post_uri);
+
+    static const httpd_uri_t update_previous_uri = {
+        .uri = "/api/update/previous", .method = HTTP_POST, .handler = &update_previous_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &update_previous_uri);
 
     static const httpd_uri_t gpio_info_uri = {
         .uri = "/api/system/gpio", .method = HTTP_GET, .handler = &gpio_info_handler, .user_ctx = nullptr,

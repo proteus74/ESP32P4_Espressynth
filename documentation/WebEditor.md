@@ -132,7 +132,7 @@ Tap **ESPRESSYNTH** at the top right of the display for the firmware version, th
 | Save / Save As | Stores the preset on the device. Save asks for a name if the patch has none yet |
 | Export / Import | Downloads the preset as JSON, or loads a JSON file from your computer |
 | File Explorer | Browses the device's flash and SD card |
-| Settings | Device name, MIDI controls, network, Bluetooth and backup |
+| Settings | Device name, MIDI controls, network, Bluetooth, update and backup |
 
 Both start presets are plain preset files in `data/static/presets/` (`empty.json`, `default.json`); replace them to change what New loads.
 
@@ -159,6 +159,7 @@ The View menu changes only how the editor looks in this browser:
 - **Global MIDI Controls**: learn controller mappings for preset navigation, tempo and volume. On a touch display, **Settings > MIDI Controls** does the same without a browser: **Learn**, **Clear** and the master volume.
 - **Network**: Wi-Fi credentials. Without a saved network, the device opens a setup hotspot.
 - **Bluetooth LE**: scan for and pair BLE MIDI and HID devices. On a touch display, **Settings > Bluetooth** does the same: it searches when opened, lists known devices first, and has **Connect**/**Disconnect** and **Auto** (reconnect whenever the device is nearby). Unknown devices that send neither a name nor a type are left out there; forgetting a device is only possible in the browser.
+- **Update**: install a new version without a cable, either an `.update` file from your computer (**Choose File**) or a release from jolabi.de (**Check jolabi.de**; the device's page asks there only when you click). The editor offers to save the preset first. During the update the sound is off, the progress shows here and on the touch display, and the device restarts on its own; then the page reloads and says which version runs. Do not switch the device off meanwhile. If the new version does not start properly, the device returns to the old one. **Back to …** switches to the previous version by hand. Presets, samples and settings are kept.
 - **Backup & Restore**: create a full system backup, or restore one.
 
 ## File Explorer

@@ -11,10 +11,12 @@
 #include "esp_hosted.h"
 #include "esp_hosted_ota.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 
 // Pushes the ESP32-C6 co-processor firmware (see coprocessor_fw/) to the co-processor
 // over the existing ESP-Hosted link, from a raw flash partition staged with that image
@@ -57,14 +59,34 @@ inline esp_err_t parse_image_size(const esp_partition_t* partition, size_t& firm
         total += sizeof(segment) + segment.data_len;
         offset += sizeof(segment) + segment.data_len;
     }
-    total += (16 - (total % 16)) % 16; // pad to 16 bytes
-    total += 1;                        // checksum byte
-    if (header.hash_appended) {
-        total += (16 - (total % 16)) % 16;
-        total += 32; // SHA-256
-    }
+    total = (total + 16) / 16 * 16;          // padding that ends with the checksum byte
+    if (header.hash_appended) total += 32; // SHA-256
     firmware_size = total;
     return ESP_OK;
+}
+
+// The SHA-256 that ends the staged image, compared with the image pushed last (kept in NVS). Without
+// this a C6 that keeps reporting another version than this firmware expects - for example after the
+// P4 went back to its previous firmware - would get the same image again at every start.
+constexpr const char* NVS_NAMESPACE = "hosted_ota";
+constexpr const char* NVS_PUSHED = "pushed";
+
+inline bool already_pushed(const uint8_t (&digest)[32]) {
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return false;
+    uint8_t stored[sizeof(digest)] = {};
+    size_t size = sizeof(stored);
+    const bool same = nvs_get_blob(nvs, NVS_PUSHED, stored, &size) == ESP_OK && size == sizeof(stored) &&
+                      std::memcmp(stored, digest, sizeof(stored)) == 0;
+    nvs_close(nvs);
+    return same;
+}
+
+inline void remember_pushed(const uint8_t (&digest)[32]) {
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return;
+    if (nvs_set_blob(nvs, NVS_PUSHED, digest, sizeof(digest)) == ESP_OK) nvs_commit(nvs);
+    nvs_close(nvs);
 }
 
 inline bool coprocessor_supports_activate(const esp_hosted_coprocessor_fwver_t& ver) {
@@ -78,7 +100,8 @@ inline bool coprocessor_supports_activate(const esp_hosted_coprocessor_fwver_t& 
  *        No-op (returns ESP_OK) unless `force` is set if the co-processor already
  *        reports this host's own ESP-Hosted protocol version (set `force` to push
  *        anyway, e.g. after only changing coprocessor_fw's own feature config, which
- *        doesn't change that protocol version). Call after Feature::WiFi::init() or
+ *        doesn't change that protocol version). Without `force` the same image is pushed
+ *        only once. Call after Feature::WiFi::init() or
  *        Feature::BLE::init() (either brings up the hosted transport the co-processor
  *        version is read over).
  */
@@ -127,6 +150,13 @@ inline esp_err_t update_coprocessor_if_needed(const char* partition_label = "sla
         ESP_LOGW(TAG, "Could not read current co-processor version, pushing update anyway");
     }
 
+    uint8_t digest[32] = {};
+    esp_partition_read(partition, firmware_size - sizeof(digest), digest, sizeof(digest));
+    if (!force && already_pushed(digest)) {
+        ESP_LOGW(TAG, "This image was already pushed and the versions still differ, not pushing it again");
+        return ESP_ERR_INVALID_STATE;
+    }
+
     if (esp_hosted_slave_ota_begin() != ESP_OK) {
         ESP_LOGE(TAG, "Failed to begin co-processor OTA");
         return ESP_FAIL;
@@ -150,6 +180,7 @@ inline esp_err_t update_coprocessor_if_needed(const char* partition_label = "sla
         return ESP_FAIL;
     }
     ESP_LOGI(TAG, "Co-processor OTA transfer complete (%u bytes)", static_cast<unsigned>(firmware_size));
+    remember_pushed(digest);
 
     // esp_hosted_slave_ota_activate() only exists on co-processor firmware v2.6.0+;
     // re-read the version (now stale/pre-OTA, but still what's actually running until
@@ -166,6 +197,13 @@ inline esp_err_t update_coprocessor_if_needed(const char* partition_label = "sla
     }
 
     ESP_LOGW(TAG, "Restarting host to resync with the co-processor...");
+    // Right after a browser update this restart is part of the update, not a failed start: give the
+    // firmware another try, otherwise the bootloader would go back to the previous one.
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) {
+        esp_ota_set_boot_partition(running);
+    }
     vTaskDelay(pdMS_TO_TICKS(2000));
     esp_restart();
 }

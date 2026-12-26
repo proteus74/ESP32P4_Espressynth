@@ -457,6 +457,9 @@ public:
     uint16_t voicesCapEffective() const { return voicesCapEffective_.load(std::memory_order_relaxed); }
     uint8_t voicesCapReason() const { return voicesCapReason_.load(std::memory_order_relaxed); }
 
+    // Silences every output (smoothed like a volume change), for a firmware update.
+    void setOutputMuted(bool muted) { outputMuted_.store(muted, std::memory_order_relaxed); }
+
     void requestPanic()
     {
         panicClearMidiRequested_.store(true, std::memory_order_relaxed);
@@ -1184,6 +1187,7 @@ private:
     uint8_t voicesCvOverride_ = 0;
     std::atomic<bool> cpuReloadPending_{false};
     std::atomic<uint16_t> cpuReloadCeiling_{0};
+    std::atomic<bool> outputMuted_{false};
     std::atomic<bool> panicClearMidiRequested_{false};
     std::atomic<bool> panicReloadRequested_{false};
 };
@@ -2096,7 +2100,7 @@ inline void SynthEngine::taskLoop()
         // outputFadeState_ declaration. Multiplied below with sink_[idx].gain
         // before converting to PCM - so the actual sink gain/mute path stays
         // unchanged and the fade only layers additively on top.
-        const float masterVolume = synth::deviceSettings().volume;
+        const float masterVolume = outputMuted_.load(std::memory_order_relaxed) ? 0.0f : synth::deviceSettings().volume;
         const float masterVolumeTarget = masterVolume * masterVolume;
         for (size_t i = 0; i < synth::kBlockSize; ++i)
         {
