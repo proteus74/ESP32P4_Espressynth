@@ -1,0 +1,14 @@
+<h2>Wofür es da ist</h2>
+<p>Sample &amp; Hold „friert“ den Wert ein, der genau in dem Moment an seinem Eingang anliegt, in dem
+ein Trigger eintrifft, und hält diesen eingefrorenen Wert bis zum nächsten Trigger konstant.
+Klassische Anwendung: Füttere es mit zufälligem Rauschen oder einem schnellen LFO und triggere es von
+einer Clock, um gestufte Sequenzen aus zufälliger Steuerspannung (CV) zu bekommen (blubbernde
+Sci-Fi-Arpeggios, zufällige Filterfahrten).</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">In</span> — das Signal, das abgetastet wird.</li>
+<li><span class="port-label">Trigger</span> — nimmt in dem Moment einen neuen Wert von In, in dem dieses Signal die Schwelle überschreitet. Verbinde hier den Pulse einer Clock für Schritte in gleichmäßigem Abstand.</li>
+<li><span class="port-label">Threshold</span> — der Trigger-Pegel, der als „Auslösen“ zählt.</li>
+</ul>
+<h2>Ausgang</h2>
+<p><span class="port-label">Out</span> — der gehaltene (eingefrorene) CV-Wert, konstant bis zum nächsten Trigger.</p>

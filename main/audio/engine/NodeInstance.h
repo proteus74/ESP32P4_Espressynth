@@ -142,6 +142,12 @@ struct NodeInstance
     // (non-cyclic) prefix of renderOrder.
     synth::PortMask viewPortMask = 0;
 
+    // Audio-input ports fed by at least one feedback cable (Edge::feedback: its source renders
+    // AFTER this instance). Graph::renderBlock clears such a port right after this instance
+    // rendered instead of at the start of the block, so what the late source adds is read one
+    // block later. Never a view port.
+    synth::PortMask feedbackPortMask = 0;
+
     // Voice 0 of this same widget (self-pointer when this instance IS voice
     // 0) - set once in GraphBuilder::build(), stable for the Graph's whole
     // lifetime (the instances array is never reallocated after build). Lets

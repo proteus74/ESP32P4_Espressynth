@@ -24,9 +24,11 @@
 #include "services/gap/ble_svc_gap.h"
 #include "esp_central.h"
 #include "ble_profile.hpp"
+#include "features/io/deferred_save.hpp"
 
 #if defined(CONFIG_BLE_ENABLE_MIDI_HOST)
     #include "ble_midi_host.hpp"
+    #include "ble_midi_peripheral.hpp"
 #endif
 #if defined(CONFIG_BLE_ENABLE_HID_HOST)
     #include "ble_hid_host.hpp"
@@ -98,6 +100,7 @@ inline int known_device_total = 0;
 // Guards known_devices: mutated from the CLI/httpd tasks, read by the NimBLE host task.
 inline SemaphoreHandle_t known_mutex = nullptr;
 inline StaticSemaphore_t known_mutex_buffer;
+inline std::atomic<bool> known_dirty{false};
 
 // True while an explicit scan() / start_scan() window runs; auto-connect stays off meanwhile
 // so it doesn't cancel the user's scan.
@@ -125,13 +128,24 @@ inline bool is_connected(const uint8_t val[6]) {
     return false;
 }
 
-// Caller holds KnownLock. Stores only the first known_device_total entries.
-inline void save_known() {
+// The list changed. It is written in the next pause of the sound (write_known): a flash write holds up the audio.
+inline void save_known() { known_dirty.store(true, std::memory_order_release); }
+
+// Stores the first known_device_total entries. Run by Feature::DeferredSave.
+inline void write_known() {
+    if (!known_dirty.exchange(false, std::memory_order_acq_rel)) return;
+    KnownLock lock;
     nvs_handle_t nvs;
-    if (nvs_open(KNOWN_NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return;
-    nvs_set_blob(nvs, KNOWN_NVS_KEY, known_devices, sizeof(KnownDevice) * known_device_total);
-    nvs_commit(nvs);
-    nvs_close(nvs);
+    esp_err_t err = nvs_open(KNOWN_NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(nvs, KNOWN_NVS_KEY, known_devices, sizeof(KnownDevice) * known_device_total);
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Known Bluetooth devices not stored: %s", esp_err_to_name(err));
+        known_dirty.store(true, std::memory_order_release); // next time
+    }
 }
 
 inline void load_known() {
@@ -168,6 +182,10 @@ inline void maybe_start_background_scan() {
     struct ble_gap_disc_params disc_params{};
     disc_params.passive = 1;
     disc_params.filter_duplicates = 1;
+    // Listening 30 ms out of 160 instead of all the time: the radio is the one Wi-Fi uses, and this scan can run
+    // for hours. A device that advertises every 100 ms or faster is still found within a second or two.
+    disc_params.itvl = BLE_GAP_SCAN_ITVL_MS(160);
+    disc_params.window = BLE_GAP_SCAN_WIN_MS(30);
     const int rc = ble_gap_disc(own_addr_type, BLE_HS_FOREVER, &disc_params, gap_event, nullptr);
     if (rc != 0) ESP_LOGW(TAG, "Failed to start auto-connect scan; rc=%d", rc);
 }
@@ -343,7 +361,9 @@ inline int gap_event(struct ble_gap_event* event, void* arg) {
         return 0;
 
     case BLE_GAP_EVENT_NOTIFY_RX: {
-        uint8_t buffer[64];
+        // As long as the longest packet both sides can agree on; only this task uses it. 64 bytes cut BLE-MIDI
+        // packets off in the middle of a message.
+        static uint8_t buffer[CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU];
         const uint16_t length = static_cast<uint16_t>(OS_MBUF_PKTLEN(event->notify_rx.om));
         const uint16_t copy_length = length > sizeof(buffer) ? static_cast<uint16_t>(sizeof(buffer)) : length;
         if (os_mbuf_copydata(event->notify_rx.om, 0, copy_length, buffer) != 0) return 0;
@@ -380,6 +400,9 @@ inline void on_sync() {
     // Only devices the user marked for auto-connect are looked for at boot; everything else
     // waits for an explicit scan()/connect_by_mac() (CLI "ble scan"/"ble connect", web UI).
     maybe_start_background_scan();
+#if defined(CONFIG_BLE_ENABLE_MIDI_HOST)
+    MidiPeripheral::on_sync();
+#endif
 }
 
 inline void host_task(void*) {
@@ -609,6 +632,7 @@ inline esp_err_t init() {
 
     known_mutex = xSemaphoreCreateMutexStatic(&known_mutex_buffer);
     load_known();
+    Feature::DeferredSave::add(write_known);
 
     if (esp_hosted_connect_to_slave() != 0) {
         ESP_LOGE(TAG, "Failed to connect to ESP-Hosted co-processor");
@@ -660,6 +684,7 @@ inline esp_err_t init() {
     // Let each enabled profile register its GAP/GATT hooks before scanning starts.
 #if defined(CONFIG_BLE_ENABLE_MIDI_HOST)
     ble_midi_host_start();
+    MidiPeripheral::init(); // its service has to be there before the host starts
 #endif
 #if defined(CONFIG_BLE_ENABLE_HID_HOST)
     ble_hid_host_start();

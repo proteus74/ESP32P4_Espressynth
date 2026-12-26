@@ -212,7 +212,13 @@ inline void init() {
 
     Feature::Crash::init();
     Feature::Midi::load();
-    ESP_ERROR_CHECK(Board::init());
+    // From here on nothing stops the start: every part that fails is reported (Feature::Hardware::status(), shown in
+    // the browser) and the rest carries on. A restart would not repair it, and it would hide the browser as well.
+    auto &board_status = Feature::Hardware::status();
+    board_status.i2c0 = Board::init();
+    if (board_status.i2c0 != ESP_OK) {
+        ESP_LOGE(TAG, "I2C0 unavailable (%s): the parts on it stay off", esp_err_to_name(board_status.i2c0));
+    }
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE)
 #if defined(CONFIG_USB_DEV_ENABLE_UAC2)
@@ -250,10 +256,14 @@ inline void init() {
 #if defined(CONFIG_APP_ENABLE_LVGL)
     ESP_LOGI(TAG, "Feature: LVGL enabled -> Initializing...");
     const esp_err_t lvgl_err = Feature::LVGL::init();
+    board_status.display = lvgl_err;
     if (lvgl_err == ESP_ERR_NOT_FOUND) {
         ESP_LOGW(TAG, "No display connected: running without display and UI tasks");
+    } else if (lvgl_err != ESP_OK) {
+        ESP_LOGE(TAG, "Display unavailable (%s): running without it", esp_err_to_name(lvgl_err));
     } else {
-        ESP_ERROR_CHECK(lvgl_err);
+        board_status.touch = Feature::LVGL::touch_status();
+        board_status.backlight = Feature::LVGL::backlight_status();
     }
 #endif
 
@@ -355,12 +365,16 @@ inline void init() {
 
 #if defined(CONFIG_APP_ENABLE_USB_HOST)
     ESP_LOGI(TAG, "Feature: TinyUSB Host enabled -> Initializing...");
-    ESP_ERROR_CHECK(Feature::USBHost::init());
+    board_status.usb_host = Feature::USBHost::init();
+    if (board_status.usb_host != ESP_OK) {
+        ESP_LOGE(TAG, "USB host unavailable: %s", esp_err_to_name(board_status.usb_host));
+    }
 #endif
 
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     ESP_LOGI(TAG, "Feature: ES8311 Audio Codec enabled -> Initializing...");
     const esp_err_t audio_err = Feature::Audio::ES8311::init();
+    board_status.onboard_codec = audio_err;
     if (audio_err != ESP_OK) {
         ESP_LOGW(TAG, "Audio codec unavailable: %s", esp_err_to_name(audio_err));
     }
@@ -385,6 +399,15 @@ inline void init() {
 
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     if (Feature::Midi::init() != ESP_OK) ESP_LOGE(TAG, "MIDI output unavailable");
+    {
+        // MIDI sockets wired by the user (add-on hardware; off in a safe start). NOT_SUPPORTED = switched off.
+        const auto &sockets = Feature::Hardware::active().uart_midi;
+        auto &status = Feature::Hardware::status();
+        status.uart_midi = sockets.enabled ? Feature::Midi::Uart::init(sockets.rx, sockets.tx) : ESP_ERR_NOT_SUPPORTED;
+        if (sockets.enabled && status.uart_midi != ESP_OK) {
+            ESP_LOGW(TAG, "MIDI sockets unavailable: %s", esp_err_to_name(status.uart_midi));
+        }
+    }
     // After the onboard codec(s) above (an open ES8311 handle and/or raw I2S TX
     // handles) and LittleFS earlier (needs /littlefs mounted for presets/samples/soundfonts).
     ESP_LOGI(TAG, "Feature: Synth Engine enabled -> Initializing...");
@@ -398,12 +421,16 @@ inline void init() {
 
 #if defined(CONFIG_APP_ENABLE_CLI)
     ESP_LOGI(TAG, "Feature: CLI enabled -> Initializing...");
+    board_status.console = ESP_OK;
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_CDC)
     if (tud_inited())
         Feature::USBDevice::Console::on_first_terminal([] { Feature::CLI::init(); });
     else
 #endif
-    ESP_ERROR_CHECK(Feature::CLI::init());
+    board_status.console = Feature::CLI::init();
+    if (board_status.console != ESP_OK) {
+        ESP_LOGE(TAG, "Console unavailable: %s", esp_err_to_name(board_status.console));
+    }
 #endif
 
 #if defined(CONFIG_APP_ENABLE_LVGL)

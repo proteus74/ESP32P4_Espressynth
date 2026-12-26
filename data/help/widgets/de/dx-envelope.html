@@ -1,0 +1,14 @@
+<h2>Wofür es da ist</h2>
+<p>Eine vierstufige Rate/Level-Hüllkurve — flexibler als eine normale ADSR-Hüllkurve, weil jedes ihrer
+vier Segmente seinen eigenen, unabhängigen Pegel und seine eigene Zeit hat. So baust du mehrstufige
+Verläufe (langsames Anschwellen, Attacks mit zwei Buckeln, Pads, die erst gezupft klingen und dann
+anschwellen), die eine einfache ADSR-Hüllkurve nicht schafft.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Gate</span> — startet die Hüllkurve; verbinde hier das Gate von Midi-In.</li>
+<li><span class="port-label">Velocity</span> — kann skalieren, wie stark die Hüllkurve auf die Anschlagstärke reagiert.</li>
+<li><span class="port-label">Rate Scale</span> — Rate Scaling im DX7-Stil: 5 V lassen die Zeiten wie eingestellt, je +2 V werden alle vier Segmente doppelt so schnell (−2 V: doppelt so langsam). Verbinde hier Pitch von Midi-In, damit hohe Noten eine schnellere Hüllkurve bekommen als tiefe.</li>
+<li><span class="port-label">Level 1–4 / Time 1–4</span> — vier Zielpegel und die Zeit, die es bis zu jedem davon dauert, der Reihe nach abgespielt. Stell es dir so vor, als würdest du die Form der Hüllkurve aus vier verbundenen Linienstücken zeichnen.</li>
+</ul>
+<h2>Ausgang</h2>
+<p><span class="port-label">Out</span> — die entstehende Hüllkurve als Steuerspannung (CV). Verbinde sie überall dort, wo auch ein ADSR hinpassen würde.</p>

@@ -784,7 +784,9 @@ struct WavePlayerState
 
     int rootNoteMidi = 60; // C4 (scientific pitch notation, A4=69)
 
-    float position = 0.0f; // fractional playback position, in source frames
+    // Playback position in source frames: whole frame + fraction (see SamplerState).
+    uint32_t index = 0;
+    float frac = 0.0f;
     bool gatePrev = false;
     bool playing = false; // true from gate rising-edge until frameCount is reached (one-shot)
 

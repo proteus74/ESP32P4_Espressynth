@@ -422,3 +422,121 @@ IRAM_ATTR inline void processNodeBlock(NodeInstance &inst, size_t frames)
         break;
     }
 }
+
+// Forgets the DSP memory of `inst` (filter states, delay lines, smoothers) and keeps every
+// setting - Graph::renderBlock's recovery for an instance that emitted Inf/NaN, whose memory
+// would otherwise stay non-finite forever. Types without such memory need nothing here.
+inline void resetNodeDspState(NodeInstance &inst)
+{
+    switch (inst.type)
+    {
+    case NodeType::Oscillator:
+        inst.osc.feedbackSample = 0.0f;
+        inst.osc.gainSmooth.reset();
+        break;
+    case NodeType::FmOscillator:
+        inst.fmOsc.feedbackSample = 0.0f;
+        inst.fmOsc.gainSmooth.reset();
+        break;
+    case NodeType::Hammond:
+        inst.hammond->gainSmooth.reset();
+        for (OnePoleLowpass &smooth : inst.hammond->drawbarSmooth) smooth.reset();
+        break;
+    case NodeType::Filter:
+        inst.filter->biquad.reset();
+        for (Biquad &section : inst.filter->sections) section.reset();
+        inst.filter->onePole.reset();
+        inst.filter->coeffsDirty = true;
+        inst.filter->audioCoeffsInitialized = false;
+        break;
+    case NodeType::CurtisFilter:
+        for (float &stage : inst.curtisFilter->stage) stage = 0.0f;
+        inst.curtisFilter->coeffsDirty = true;
+        inst.curtisFilter->audioCoeffsInitialized = false;
+        break;
+    case NodeType::CombFilter:
+        inst.combFilter->delay.clear();
+        inst.combFilter->dampingState = 0.0f;
+        inst.combFilter->initialized = false;
+        break;
+    case NodeType::Chorus:
+        inst.chorus->delay.clear();
+        break;
+    case NodeType::Delay:
+        nodes::delay::resetState(inst);
+        break;
+    case NodeType::ReverbLight:
+    {
+        auto &s = *inst.reverbLight;
+        for (DelayLine &line : s.inputAp) line.clear();
+        for (int side = 0; side < 2; ++side)
+        {
+            s.tankModAp[side].clear();
+            s.tankDelay1[side].clear();
+            s.tankAp2[side].clear();
+            s.tankDelay2[side].clear();
+            s.dampState[side] = 0.0f;
+        }
+        s.bandwidthState = 0.0f;
+        break;
+    }
+    case NodeType::Gain:
+        inst.gain.amountSmooth.reset();
+        inst.gain.curveSmooth.reset();
+        break;
+    case NodeType::Detune:
+        inst.detune.amountSmooth.snapTo(inst.detune.amountTarget);
+        break;
+    case NodeType::Overdrive:
+    {
+        auto &s = inst.overdrive;
+        s.prevIn = s.preLp = s.dcX1 = s.dcY1 = s.toneZ1 = s.inPow = s.wetPow = 0.0f;
+        s.cachedDriveCv = s.cachedToneCv = -1.0f;
+        break;
+    }
+    case NodeType::EnvelopeFollower:
+        inst.envelopeFollower.envelope = 0.0f;
+        inst.envelopeFollower.coeffsDirty = true;
+        break;
+    case NodeType::Slew:
+        inst.slew.current = 0.0f;
+        inst.slew.primed = false;
+        break;
+    case NodeType::Bitcrusher:
+        inst.bitcrusher.heldSample = 0.0f;
+        break;
+    case NodeType::SampleHold:
+        inst.sampleHold.heldValue = 0.0f;
+        break;
+    case NodeType::OutputSwitch:
+        inst.outputSwitch.held1 = inst.outputSwitch.held2 = 0.0f;
+        break;
+    case NodeType::OutputMultiplexer:
+        for (float &held : inst.outputMux->held) held = 0.0f;
+        break;
+    case NodeType::WavePlayer:
+        inst.wavePlayer.playing = false;
+        inst.wavePlayer.frac = 0.0f;
+        inst.wavePlayer.gainSmooth.reset();
+        break;
+    case NodeType::Sampler:
+        inst.sampler.playing = false;
+        inst.sampler.frac = inst.sampler.fadeFrac = 0.0f;
+        inst.sampler.fadeRemaining = 0;
+        inst.sampler.gainSmooth.reset();
+        break;
+    case NodeType::SoundFontPlayer:
+        inst.soundFontPlayer.gainSmooth.reset();
+        break;
+    case NodeType::AudioOut:
+    case NodeType::UsbOut:
+    case NodeType::Es8311Out:
+    case NodeType::Wm8960Out:
+    case NodeType::Ns4168Out:
+        inst.audioOut.limiter.reset();
+        if (!std::isfinite(inst.audioOut.muteSmoothed)) inst.audioOut.muteSmoothed = 0.0f; // fades back in
+        break;
+    default:
+        break;
+    }
+}

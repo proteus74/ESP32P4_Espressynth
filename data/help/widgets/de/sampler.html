@@ -1,0 +1,17 @@
+<h2>Wofür es da ist</h2>
+<p>Spielt einen Bereich einer Sample-/Wave-Datei ab; die Tonhöhe bestimmt eine Steuerspannung (CV)
+mit 1V/Oktave - wie bei einem klassischen Sampler. Mit einem Doppelklick auf den Node öffnest du den
+Editor: Wähle das Sample und seinen Grundton, sieh dir die Wellenform an und ziehe die Marker Start
+und End sowie die Loop-Marker.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Amplitude</span> - Lautstärke, 0-10 V (ein ADSR-Ausgang passt direkt). Nicht verbunden = voller Pegel.</li>
+<li><span class="port-label">Pitch (1V/Oct)</span> - Tonhöhe der Wiedergabe; 5 V (C4) spielt das Sample auf seinem Grundton.</li>
+<li><span class="port-label">Gate</span> - jedes neue Gate spielt ab Start. Gate aus stoppt von sich aus nichts: Die
+Stimme klingt, bis die Amplitude wieder bei 0 ist (z. B. wenn das Release des ADSR abgelaufen ist). Ohne <em>Loop</em> stoppt
+sie auch bei End; ist <em>Loop</em> an, wiederholt sich Loop Start..Loop End, bis die Amplitude 0 ist.</li>
+<li><span class="port-label">Gain</span> - Feinanpassung des Ausgangspegels.</li>
+</ul>
+<p>Einmal gestoppt, liest der Sampler bis zum nächsten Gate nichts mehr. Ist die Amplitude nicht verbunden (voller Pegel), läuft ein Loop bis zum nächsten Gate.</p>
+<h2>Ausgänge</h2>
+<p><span class="port-label">Out L</span> / <span class="port-label">Out R</span> - das Stereo-Audiosignal.</p>

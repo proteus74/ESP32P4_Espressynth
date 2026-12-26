@@ -1,0 +1,21 @@
+<h2>Wofür es da ist</h2>
+<p>Ein Low Frequency Oscillator — eine langsame, sich wiederholende Welle, mit der du andere Dinge über
+die Zeit schwanken lässt, statt selbst einen hörbaren Ton zu erzeugen. Patche ihn in den Cutoff eines
+Filters für einen Wah-Wah-Sweep, in die Tonhöhe für Vibrato, in die Amplitude für Tremolo oder überall
+sonst hin, wo du automatische, zyklische Bewegung willst. Die Wellenform <strong>Wavetable</strong>
+spielt eine selbst gezeichnete, morphbare Tabellen-Bank: Klicke auf die Vorschau unter den
+Wellenform-Buttons, um sie zu bearbeiten.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Rate</span> — wie schnell er schwingt. Per Doppelklick auf den Node stellst du die maximale Rate ein, auf die der Bereich 0–10&nbsp;V abgebildet wird.</li>
+<li><span class="port-label">Phase</span> — an welcher Stelle seines Zyklus er startet.</li>
+<li><span class="port-label">Delay</span> — blendet den Ausschlag nach jeder Reset-Flanke über 0–5 s ein (LFO-Delay im DX7-Stil: Vibrato, das erst nach dem Start der Note aufblüht). Braucht ein Gate, das auf Reset gepatcht ist; bei 0 s startet der LFO mit voller Tiefe.</li>
+<li><span class="port-label">Reset</span> — ein Trigger-Eingang, der den Zyklus von vorn startet, praktisch, um das Schwanken auf eine neue Note zu synchronisieren.</li>
+<li><span class="port-label">One Shot</span> — lässt den LFO seine Form einmal durchlaufen, statt sie in Schleife zu wiederholen.</li>
+<li><span class="port-label">Global</span> — lässt alle Stimmen einen gemeinsamen LFO nutzen, statt dass jede Stimme ihren eigenen laufen lässt.</li>
+<li><span class="port-label">Offset</span> — verschiebt die Welle nach oben oder unten, sodass sie nicht um null zentriert ist.</li>
+<li><span class="port-label">Gain</span> — wie groß das Schwanken ist (0–10&nbsp;V Hub).</li>
+<li><span class="port-label">Morph</span> — mit der Wellenform Wavetable: 0&nbsp;V = erste Tabelle, 10&nbsp;V = letzte Tabelle, dazwischen wird überblendet.</li>
+</ul>
+<h2>Ausgang</h2>
+<p><span class="port-label">Out</span> — die schwankende Steuerspannung (CV). Patche sie überall dorthin, wo du diese langsame Bewegung haben willst.</p>

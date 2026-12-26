@@ -1,0 +1,16 @@
+<h2>Wofür es da ist</h2>
+<p>Der klassische Hüllkurvengenerator mit Attack, Decay, Sustain und Release. Er macht aus einem
+einfachen Gate, das nur an oder aus kennt (eine gehaltene Taste), eine geformte Steuerspannung (CV),
+die ansteigt und wieder abfällt. Erst das gibt einer Note ihre Form — ob Pluck, Swell, Pad oder
+Stab.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Gate</span> — high, solange die Note gehalten wird, low nach dem Loslassen. Verbinde hier das Gate von Midi-In.</li>
+<li><span class="port-label">Velocity</span> — kann skalieren, wie stark die Hüllkurve auf die Anschlagstärke der Note reagiert.</li>
+<li><span class="port-label">Attack</span> — wie lange der Anstieg auf den vollen Pegel dauert, wenn das Gate angeht.</li>
+<li><span class="port-label">Decay</span> — wie lange der Abfall vom Spitzenwert auf den Sustain-Pegel dauert.</li>
+<li><span class="port-label">Sustain</span> — der Pegel, der gehalten wird, solange die Taste gedrückt bleibt.</li>
+<li><span class="port-label">Release</span> — wie lange das Ausklingen auf null dauert, nachdem die Taste losgelassen wurde.</li>
+</ul>
+<h2>Ausgang</h2>
+<p><span class="port-label">Out</span> — die geformte Hüllkurve als CV. Verbinde sie mit der Amplitude eines Oszillators, dem Cutoff eines Filters, einem Gain/VCA oder überall dort, wo etwas mit der Note ansteigen und wieder abfallen soll.</p>

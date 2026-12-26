@@ -1,0 +1,31 @@
+<h2>Wofür es da ist</h2>
+<p>Das ist die wichtigste Klangquelle von ESPRESSYNTH — ein spannungsgesteuerter Oszillator (VCO),
+genau wie der zentrale Oszillator einer subtraktiven oder einer FM-Synth-Stimme. Er erzeugt einen Ton
+in einer Tonhöhe, die du steuerst, und lässt sich außerdem von einem anderen Oszillator in der Frequenz
+modulieren, für FM-typische, glockenartige und metallische Klänge.</p>
+<h2>Wichtige Eingänge</h2>
+<ul>
+<li><span class="port-label">Pitch</span> — die Steuerspannung (CV) für die Tonhöhe im 1V/Okt-Stil, normalerweise vom Pitch-Ausgang von Midi-In gepatcht.</li>
+<li><span class="port-label">Tune</span> — frei einstellbarer Versatz der Stimmung (1 V pro Oktave um 5 V herum), zum Verstimmen gegen andere Oszillatoren.</li>
+<li><span class="port-label">Ratio Coarse / Ratio Fine</span> — Frequenzverhältnis wie bei einem DX7-Operator, das zusätzlich zu Tune wirkt:
+Coarse schaltet durch 0.5, 1, 2, 3 … 31 (0–10 V in 32 Schritten), Fine legt +0 … 99 % obendrauf. Beispiel: Coarse 3 = das Dreifache der gespielten
+Tonhöhe - nimm das bei Modulatoren für saubere harmonische FM-Spektren. Beide lassen sich patchen. Solange ein Kabel in <b>Tune</b> steckt, bestimmt Tune allein
+die Tonhöhe und das Verhältnis wird ignoriert (Zeilen ausgegraut). Ein Doppelklick auf eine Beschriftung setzt zurück (1×, +0 %).</li>
+<li><span class="port-label">Amplitude</span> — Gesamtlautstärke des Oszillators, oft von Velocity oder einer Hüllkurve gepatcht.</li>
+<li><span class="port-label">Waveform</span> — wählt die Wellenform (Sinus, Sägezahn, Rechteck usw.).</li>
+<li><span class="port-label">Gate</span> — startet Phase und Feedback-Zustand des Oszillators neu, wenn eine neue Note beginnt.</li>
+<li><span class="port-label">Gain</span> — passt den Ausgangspegel an.</li>
+<li><span class="port-label">Feedback (Self)</span> — führt das eigene Ausgangssignal des Oszillators in ihn selbst zurück, für zusätzliche Obertonschärfe/Verzerrung.</li>
+<li><span class="port-label">FM In</span> — patche hier den Ausgang eines anderen Oszillators hinein, um diesen hier in der Frequenz zu modulieren (klassische FM-Synthese).</li>
+<li><span class="port-label">Detune</span> — feine Operator-Verstimmung, ±10 Cent um 5 V herum (Doppelklick setzt zurück). Die leichte Schwebung zwischen verstimmten Operatoren gibt den E-Pianos des DX7 ihr Schimmern.</li>
+<li><span class="port-label">FM Depth</span> — wie stark das Signal an FM In die Phase dieses Oszillators verbiegt (Modulationsindex).
+0 = keine FM, 10 V = Maximum (4 Perioden Phasenhub bei voll ausgesteuertem Modulator). Der Regler folgt der Ausgangspegel-Kurve des DX7: 0–10 V entsprechen Pegel 0–99 in Schritten von 0,75 dB, der Modulationsindex verdoppelt sich also alle 8 Schritte (etwa alle 0,8 V) - feine Kontrolle bei geringer Tiefe, wie beim Original. Das Frequenzverhältnis stellst du am
+<i>Modulator</i> mit Tune/Ratio ein, nicht hier.</li>
+<li><span class="port-label">Duty Cycle</span> — Pulsbreite der Rechteckwelle (dünnes, nasales Rechteck oder fettes Rechteck mit 50%).</li>
+<li><span class="port-label">SuperSaw Detune / SuperSaw Mix</span> — schichtet unter der Haube mehrere Sägezähne und verstimmt sie gegeneinander, für einen dicken „Supersaw“-Sound im Trance-Stil, und regelt, wie viel von dieser Schichtung beigemischt wird.</li>
+<li><span class="port-label">Morph</span> — nur mit der Wellenform Wavetable: fährt durch die Wavetable, 0 V = erste Tabelle, 10 V = letzte Tabelle.</li>
+</ul>
+<h2>Wavetable</h2>
+<p>Der letzte Wellenform-Button spielt eine Wavetable: bis zu 16 selbst gezeichnete Single-Cycle-Wellen, zwischen denen der Oszillator überblendet (Morph). Solange sie ausgewählt ist, erscheint neben dem Oszilloskop ein Bild der aktuellen Welle - ein Klick darauf öffnet den Wavetable-Editor (derselbe Editor wie beim Wavetable-Node). Änderungen hörst du sofort auf dem Gerät, gespeichert werden sie beim nächsten Speichern des Presets.</p>
+<h2>Ausgang</h2>
+<p><span class="port-label">Out</span> — das resultierende Audiosignal. Patche es in einen Filter, Gain/VCA, Mixer oder direkt in einen Ausgangs-Node.</p>

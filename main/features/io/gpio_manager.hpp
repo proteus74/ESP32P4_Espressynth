@@ -2,6 +2,7 @@
 #include "audio/engine/GpioSettings.h"
 #include "boards/pin_utils.hpp"
 #include "driver/gpio.h"
+#include "esp_log.h"
 #include "features/io/hardware_settings.hpp"
 
 // Applies the user-configured GPIO pin table (GpioSettings.h) via gpio_config(), and gives
@@ -19,8 +20,19 @@ inline bool is_pin_reserved_for_gpio_settings(gpio_num_t pin) {
 
 // Applies gpio_config() for every entry in gpioSettings() - call once at boot (after
 // loadGpioSettingsFromFs()) and again whenever settings are saved from the browser.
+// Entries on the board's own pins (display, C6 link, codec) are dropped from the table: a settings
+// file from elsewhere must not switch the board's hardware off on every start.
 inline void apply_gpio_settings() {
-    const auto &gs = gpioSettings();
+    auto &gs = gpioSettings();
+    uint8_t kept = 0;
+    for (uint8_t i = 0; i < gs.count; ++i) {
+        if (Board::is_pin_reserved(static_cast<gpio_num_t>(gs.entries[i].pin))) {
+            ESP_LOGW("GpioSettings", "GPIO%d belongs to the board, entry ignored", gs.entries[i].pin);
+            continue;
+        }
+        gs.entries[kept++] = gs.entries[i];
+    }
+    gs.count = kept;
     for (uint8_t i = 0; i < gs.count; ++i) {
         const GpioEntry &e = gs.entries[i];
         if (e.pin < 0 || !GPIO_IS_VALID_GPIO(static_cast<gpio_num_t>(e.pin))) continue;

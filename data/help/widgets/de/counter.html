@@ -1,0 +1,15 @@
+<h2>Wofür es da ist</h2>
+<p>Zählt Trigger: Jedes Mal, wenn das Signal an Count auf high geht, steigt der Ausgang um 1. Schalte
+damit Sounds oder Patterns schrittweise durch oder löse etwas nach einer Anzahl von Schlägen aus.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Count</span> — zählt 1 dazu, jedes Mal, wenn das Signal auf 5 V oder mehr steigt. Ein Signal, das high bleibt, zählt nur einmal.</li>
+<li><span class="port-label">Reset</span> — setzt den Zähler bei 5 V oder mehr auf 0. Solange es high bleibt, wird nichts gezählt.</li>
+</ul>
+<h2>Ausgang</h2>
+<p><span class="port-label">Counts</span> — der Zählerstand als reine Zahl: 3 nach drei Triggern. Er ist nicht auf 10 V begrenzt und steigt weiter, bis du ihn zurücksetzt.</p>
+<h2>Gut zu wissen</h2>
+<ul>
+<li>Der Zählerstand wird nicht gespeichert: Er beginnt bei 0, wenn das Preset geladen wird.</li>
+<li>Um den Zählerstand in den Bereich einer Steuerspannung (CV) zu bringen, schick ihn durch Divide.</li>
+</ul>

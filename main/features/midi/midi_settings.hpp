@@ -7,6 +7,7 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "features/io/deferred_save.hpp"
 #include "nvs.h"
 #include "sdkconfig.h"
 
@@ -22,8 +23,9 @@ enum Flag : uint8_t {
     kThru = 1 << 4,
     kCcFeedback = 1 << 5, // values of learned controls back to the controllers
     kProgramChange = 1 << 6, // Program Change selects the preset with that number (features/synth/program_table.hpp)
+    kBlePeripheral = 1 << 7, // other devices can connect over Bluetooth MIDI (features/ble/ble_midi_peripheral.hpp)
 };
-constexpr uint8_t kAllFlags = 0x7F;
+constexpr uint8_t kAllFlags = 0xFF;
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_MIDI)
 constexpr bool kHasComputerPort = true;
@@ -69,6 +71,7 @@ inline bool program_change_for(uint8_t channel) {
 }
 
 inline void save_if_changed() {
+    Feature::DeferredSave::run(); // the other settings that wait for the same moments
     if (!detail::s_dirty.exchange(false)) return;
     nvs_handle_t nvs = 0;
     esp_err_t err = nvs_open(detail::kNamespace, NVS_READWRITE, &nvs);

@@ -56,10 +56,9 @@
 #endif
 #endif
 
-// Demo glue code: wires the optional feature modules (USB/BLE HID, MIDI, USB
-// Device CDC/MIDI/Audio, onboard codecs) together so app_main() itself stays
-// limited to App::init() and the main loop. Replace the handlers below with
-// real application logic.
+// Wires the feature modules together (USB/BLE keyboard and mouse to the display, every MIDI
+// input to the synth, USB audio), so that app_main() itself stays limited to App::init()
+// and the main loop.
 namespace App {
 
 namespace {
@@ -106,51 +105,31 @@ void update_mouse_cursor_visibility(bool /*connected*/) {
 }
 #endif
 
-// A MIDI message from any connection.
-void on_midi_input(Feature::Midi::Port port, uint8_t status, uint8_t data1, uint8_t data2) {
+// A MIDI message from a connection. `source` is the device it came from (Feature::Midi::InputSource), `us` the
+// time it was played. With Feature::Midi::kSourceLost it is a release the synth did not take the first time: only
+// the synth gets it again, everybody else has it already.
+void on_midi_input(uint8_t source, uint8_t status, uint8_t data1, uint8_t data2, int64_t us) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
-    const bool for_synth = Feature::Midi::received(port, status, data1, data2, esp_timer_get_time(),
-        [](uint8_t clock, int64_t us) { Feature::Synth::engine().postClock(clock, us); });
-    if (!for_synth) return;
+    const bool again = source == Feature::Midi::kSourceLost;
+    if (!again) {
+        const bool for_synth = Feature::Midi::received(Feature::Midi::port_of(source), status, data1, data2, us,
+            [](uint8_t clock, int64_t at_us) { Feature::Synth::engine().postClock(clock, at_us); });
+        if (!for_synth) return;
+    }
+    // The synth's queue is full when the render task is held up. A release that got lost there would sound forever.
+    const uint32_t drops = Feature::Synth::engine().midiDropCount();
     Feature::Synth::dispatch_midi(status, data1, data2);
+    Feature::Midi::input_sent(source, status, data1, data2, Feature::Synth::engine().midiDropCount() != drops);
 #if defined(CONFIG_APP_ENABLE_WEBSERVER)
-    Feature::Synth::broadcast_midi_event(status, data1, data2);
+    if (!again) Feature::Synth::broadcast_midi_event(status, data1, data2);
 #endif
 #endif
 }
+
+// A device is gone, or messages of it were lost: what it holds in the synth ends.
+void on_midi_input_gone(uint8_t source) { Feature::Midi::input_gone(static_cast<uint16_t>(1u << source)); }
 
 #if defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_HID)
-
-#if defined(CONFIG_USB_HOST_CLASS_MIDI)
-// Demo: computer keyboard as a one-octave MIDI piano (a-k = C4-C5), monophonic.
-int8_t midi_note_for_ascii(char ascii) {
-    switch (ascii) {
-        case 'a': return 60; // C4
-        case 's': return 62; // D4
-        case 'd': return 64; // E4
-        case 'f': return 65; // F4
-        case 'g': return 67; // G4
-        case 'h': return 69; // A4
-        case 'j': return 71; // B4
-        case 'k': return 72; // C5
-        default:  return -1;
-    }
-}
-
-int8_t last_note = -1;
-
-void play_midi_note(int8_t note) {
-    if (!Feature::MIDI::is_connected()) return;
-    if (last_note >= 0) {
-        const uint8_t note_off[3] = {0x80, static_cast<uint8_t>(last_note), 0};
-        Feature::MIDI::send(note_off, sizeof(note_off));
-    }
-    const uint8_t note_on[3] = {0x90, static_cast<uint8_t>(note), 100};
-    Feature::MIDI::send(note_on, sizeof(note_on));
-    last_note = note;
-    ESP_LOGI(TAG, "MIDI out: note %d on (keyboard demo)", note);
-}
-#endif
 
 void on_keyboard_event(const Feature::Keyboard::Event& event) {
     if (event.is_modifier) {
@@ -160,10 +139,6 @@ void on_keyboard_event(const Feature::Keyboard::Event& event) {
     }
     ESP_LOGI(TAG, "Keyboard key: code=0x%02x char=%c", event.keycode, event.ascii ? event.ascii : '?');
 
-#if defined(CONFIG_USB_HOST_CLASS_MIDI)
-    const int8_t note = midi_note_for_ascii(event.ascii);
-    if (note >= 0) play_midi_note(note);
-#endif
 #if defined(CONFIG_APP_ENABLE_LVGL)
     const uint32_t lv_key = hid_keycode_to_lv_key(event.keycode, event.ascii, event.shift);
     if (lv_key != 0) Feature::LVGL::feed_keyboard_event(lv_key, event.pressed);
@@ -182,7 +157,9 @@ void on_mouse_event(const Feature::Mouse::Event& event) {
 
 #if defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_MIDI)
 void on_midi_event(const Feature::MIDI::Event& event) {
-    on_midi_input(Feature::Midi::kUsbHost, event.status, event.data1, event.data2);
+    const auto source = static_cast<uint8_t>(Feature::Midi::kSourceUsb + event.device);
+    if (event.status == 0) on_midi_input_gone(source);
+    else on_midi_input(source, event.status, event.data1, event.data2, esp_timer_get_time());
 }
 #endif
 
@@ -216,15 +193,23 @@ void on_ble_hid_report(const Feature::BLE::HID::Event& event) {
 
 #if defined(CONFIG_APP_ENABLE_BLUETOOTH) && defined(CONFIG_BLE_ENABLE_MIDI_HOST)
 void on_ble_midi_event(const Feature::BLE::MIDI::Event& event) {
-    on_midi_input(Feature::Midi::kBluetooth, event.status, event.data1, event.data2);
+    const auto source = static_cast<uint8_t>(event.slot == Feature::BLE::MIDI::kPeripheralSlot
+                                                 ? Feature::Midi::kSourcePeripheral
+                                                 : Feature::Midi::kSourceBluetooth + event.slot);
+    if (event.status == 0) on_midi_input_gone(source);
+    else on_midi_input(source, event.status, event.data1, event.data2, event.us);
 }
 #endif
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_MIDI)
 void on_device_midi_event(const Feature::USBDevice::MIDI::Event& event) {
-    on_midi_input(Feature::Midi::kComputer, event.status, event.data1, event.data2);
+    on_midi_input(Feature::Midi::kSourceComputer, event.status, event.data1, event.data2, esp_timer_get_time());
 }
 #endif
+
+void on_uart_midi_event(const Feature::Midi::Uart::Event& event) {
+    on_midi_input(Feature::Midi::kSourceDin, event.status, event.data1, event.data2, esp_timer_get_time());
+}
 
 #if defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_UAC2)
 // Demo: loop whatever the host plays on the "speaker" straight back out on the "microphone",
@@ -240,7 +225,7 @@ struct ExternalPlaybackStatistics {
     std::atomic<uint16_t> peak_sample{0};
 };
 
-ExternalPlaybackStatistics external_playback_stats;
+inline ExternalPlaybackStatistics external_playback_stats;
 #endif
 
 void on_device_speaker_audio(const int16_t* samples, size_t frame_count) {
@@ -358,6 +343,11 @@ void on_audio_button_event(const Feature::Audio::ChipButton::Event& /*event*/) {
 // Wires the optional feature modules' callbacks. Call before App::init(), since
 // some features (BLE/USB Host reports) can fire as soon as init brings them up.
 inline void register_callbacks() {
+    Feature::Midi::set_input_sink([](uint8_t source, uint8_t status, uint8_t data1, uint8_t data2) {
+        on_midi_input(source, status, data1, data2, esp_timer_get_time());
+    });
+    Feature::Midi::Uart::set_callback(on_uart_midi_event);
+
 #if defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_HID)
     Feature::Keyboard::set_callback(on_keyboard_event);
     Feature::Mouse::set_callback(on_mouse_event);

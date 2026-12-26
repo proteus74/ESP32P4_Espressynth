@@ -193,6 +193,7 @@ struct WidgetParams
     // (openEffectCvSettings/EFFECT_CV_PARAMS), only consulted when the
     // matching CV port has a real audio-rate edge (see DelayState).
     float delayTimeMs = 300.0f, delayFeedback = 0.3f, delayMix = 0.35f;
+    uint8_t delayMode = 0; // nodes::delay::DelayMode
     float timeMin = 0.0f, timeMax = 2000.0f, feedbackMin = 0.0f, feedbackMax = 0.95f, mixMin = 0.0f, mixMax = 1.0f;
     bool timeLog = false, feedbackLog = false, mixLog = false;
     bool delayBypass = false;
@@ -471,12 +472,23 @@ struct PresetDoc
 // duplicated per node header) since every one of them needs cJSON anyway.
 namespace presetparser
 {
+// A JSON number that is no finite float (1e999, or beyond the float range) counts as missing:
+// one Inf in a node parameter would poison every filter and delay behind it.
+inline bool finiteFloat(const cJSON *v, float &out)
+{
+    if (!cJSON_IsNumber(v) || !(v->valuedouble >= -3.0e38 && v->valuedouble <= 3.0e38))
+        return false;
+    out = static_cast<float>(v->valuedouble);
+    return true;
+}
+
 inline float getFloat(cJSON *obj, const char *key, float def)
 {
     if (obj == nullptr)
         return def;
-    cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
-    return cJSON_IsNumber(v) ? static_cast<float>(v->valuedouble) : def;
+    float value = def;
+    finiteFloat(cJSON_GetObjectItemCaseSensitive(obj, key), value);
+    return value;
 }
 
 inline const char *getString(cJSON *obj, const char *key, const char *def)
@@ -522,7 +534,8 @@ inline uint8_t getFloatArray(cJSON *obj, const char *key, float *out, uint8_t ma
     {
         if (count >= maxCount)
             break;
-        out[count] = cJSON_IsNumber(item) ? static_cast<float>(item->valuedouble) : 0.0f;
+        out[count] = 0.0f;
+        finiteFloat(item, out[count]);
         ++count;
     }
     return count;

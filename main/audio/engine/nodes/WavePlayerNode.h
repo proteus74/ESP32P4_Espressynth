@@ -29,7 +29,8 @@ inline void render(NodeInstance &inst, size_t frames)
     const bool gateNow = portSample(inst, 2, 0) > cv::kGateThresholdVolts;
     if (gateNow && !s.gatePrev)
     {
-        s.position = 0.0f;
+        s.index = 0;
+        s.frac = 0.0f;
         s.playing = (s.sampleData != nullptr && s.frameCount > 1);
         s.fadeGain = 1.0f;
     }
@@ -42,8 +43,9 @@ inline void render(NodeInstance &inst, size_t frames)
         return;
     }
 
-    const float ratio = dsp::pow2Lookup(
-        (portSample(inst, 1, 0) - static_cast<float>(s.rootNoteMidi)) / 12.0f);
+    // Capped at 8 octaves up, like the Sampler: keeps index/fraction in range for any CV.
+    const float ratio = clampToRange(
+        dsp::pow2Lookup((portSample(inst, 1, 0) - static_cast<float>(s.rootNoteMidi)) / 12.0f), 0.0f, 256.0f);
     const bool ampConnected = controlPortConnected(inst, 0) ||
                               (inst.audioConnectedPortMask & static_cast<uint8_t>(1u << 0)) != 0;
     // "gain" (Port-Index 3) - real audio-rate port, same cv::vcaGain
@@ -79,8 +81,8 @@ inline void render(NodeInstance &inst, size_t frames)
             }
         }
 
-        const uint32_t idx0 = static_cast<uint32_t>(s.position);
-        const float frac = s.position - static_cast<float>(idx0);
+        const uint32_t idx0 = s.index;
+        const float frac = s.frac;
         const uint32_t idx1 = idx0 + 1 > lastFrame ? lastFrame : idx0 + 1;
         const float l0 = s.sampleData[idx0 * 2] / 32768.0f;
         const float l1 = s.sampleData[idx1 * 2] / 32768.0f;
@@ -89,18 +91,23 @@ inline void render(NodeInstance &inst, size_t frames)
         // Amplitude unconnected plays back at full volume (1.0) - unlike
         // Oscillator's "unconnected = silence" convention, a bare sample
         // player should sound at all without needing a Const(1) wired in
-        // just to hear it. When connected, the value is used directly, NOT
-        // added to a fixed baseline: an ADSR wired here must be able to
-        // fade from true silence (envelope 0..1 IS the amplitude), not
-        // stack on top of an already-audible constant. fadeGain multiplies
-        // on top either way, so gate-off never clicks.
+        // just to hear it. When connected it is a 0-10 V CV like every other
+        // amplitude input (cv::vcaGain, 10 V = full level), NOT added to a
+        // fixed baseline: an ADSR wired here fades from true silence.
+        // fadeGain multiplies on top either way, so gate-off never clicks.
         const float gainMul = gainFed ? cv::vcaGain(portSample(inst, 3, i), false) : s.gainSmooth.process(gainTarget);
-        const float amp = (ampConnected ? portSample(inst, 0, i) : 1.0f) * s.fadeGain * gainMul * cv::kAudioPeakVolts;
+        const float amp = (ampConnected ? cv::vcaGain(portSample(inst, 0, i), false) : 1.0f) * s.fadeGain * gainMul *
+                          cv::kAudioPeakVolts;
         inst.outL[i] = (l0 + (l1 - l0) * frac) * amp;
         inst.outR[i] = (r0 + (r1 - r0) * frac) * amp;
 
-        s.position += ratio;
-        if (s.position >= static_cast<float>(lastFrame))
+        // Whole frames and fraction apart: one float loses sub-frame precision after ~3 s,
+        // which detunes long samples.
+        s.frac += ratio;
+        const uint32_t step = static_cast<uint32_t>(s.frac);
+        s.index += step;
+        s.frac -= static_cast<float>(step);
+        if (s.index >= lastFrame)
         {
             s.playing = false; // one-shot: stop at end, no loop, no retrigger until next gate edge
         }

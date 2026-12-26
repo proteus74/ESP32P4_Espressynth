@@ -42,7 +42,9 @@ public:
     // to make noteOn() grab the just-released low-index slot ahead of
     // genuinely idle ones - audibly chopping off a long release the moment
     // any other note played).
-    int8_t noteOn(uint8_t note, const bool *stillSounding = nullptr)
+    // velocity: remembered per held key of a mono voice, for the return to it (see
+    // newestHeldMonoVelocity).
+    int8_t noteOn(uint8_t note, const bool *stillSounding = nullptr, uint8_t velocity = 127)
     {
         ++holdCounter_;
 
@@ -55,7 +57,7 @@ public:
             {
                 return -1;
             }
-            monoPush(note);
+            monoPush(note, velocity);
             slots_[0].note = note;
             slots_[0].heldSince = holdCounter_;
             slots_[0].held = false;
@@ -213,6 +215,12 @@ public:
 
     uint8_t voiceCount() const { return voiceCount_; }
 
+    // Velocity the key a mono voice fell back to was struck with (noteOff returned to it).
+    uint8_t newestHeldMonoVelocity() const
+    {
+        return monoHeldCount_ == 0 ? 127 : monoVelocity_[monoHeldCount_ - 1];
+    }
+
 private:
     struct Slot
     {
@@ -260,22 +268,29 @@ private:
             if (monoHeld_[i] != note)
                 continue;
             for (uint8_t j = i + 1; j < monoHeldCount_; ++j)
+            {
                 monoHeld_[j - 1] = monoHeld_[j];
+                monoVelocity_[j - 1] = monoVelocity_[j];
+            }
             --monoHeldCount_;
             return;
         }
     }
 
-    void monoPush(uint8_t note)
+    void monoPush(uint8_t note, uint8_t velocity)
     {
         monoRemove(note); // re-struck key becomes the newest
         if (monoHeldCount_ == kMonoHeldMax)
         {
             for (uint8_t j = 1; j < monoHeldCount_; ++j)
+            {
                 monoHeld_[j - 1] = monoHeld_[j];
+                monoVelocity_[j - 1] = monoVelocity_[j];
+            }
             --monoHeldCount_;
         }
-        monoHeld_[monoHeldCount_++] = note;
+        monoHeld_[monoHeldCount_] = note;
+        monoVelocity_[monoHeldCount_++] = velocity;
     }
 
     int16_t newestHeldMonoNote() const
@@ -285,6 +300,7 @@ private:
 
     Slot slots_[SYNTH_VOICE_COUNT];
     uint8_t monoHeld_[kMonoHeldMax] = {};
+    uint8_t monoVelocity_[kMonoHeldMax] = {};
     uint8_t monoHeldCount_ = 0;
     uint32_t holdCounter_ = 0;
     uint8_t voiceCount_ = 1;

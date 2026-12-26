@@ -22,6 +22,11 @@
 #include "esp_netif_types.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
+#include "features/io/deferred_save.hpp"
+#include "nvs.h"
+#if !defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
+#include "driver/ledc.h" // backlight brightness
+#endif
 #include "touch_ui.hpp"
 #if defined(CONFIG_APP_DISPLAY_MIPI_JD9165)
     #include "esp_lcd_jd9165.h"
@@ -46,13 +51,13 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
-#include "src/display/lv_display_private.h" // the areas of the next frame
-#include "src/display/lv_display_private.h" // frame_buffer()
+#include "src/display/lv_display_private.h" // the areas of the next frame, frame_buffer()
 // Private on purpose (see draw/lv_draw_buf.h's lv_draw_buf_get_image_handlers() doc comment:
 // "Custom callback can be set on the returned value") - this is LVGL's own documented mechanism
 // for redirecting decoded-image buffers to a different allocator; see the comment above
 // image_cache_buf_malloc() below for why this project needs it.
 #include "draw/lv_draw_buf_private.h"
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -116,31 +121,34 @@ static uint8_t s_next_frame_buffer = 1;
 static esp_lcd_touch_handle_t s_touch_handle = nullptr;
 static std::atomic<bool> s_touch_down{false}; // last polled state, see touch_pressed()
 static std::atomic<bool> s_initialized{false}; // init() finished: display, LVGL and its tasks exist
+static esp_err_t s_touch_status = ESP_ERR_NOT_FINISHED; // how the start of the touch controller went
+static esp_err_t s_backlight_status = ESP_ERR_NOT_FINISHED;
+
+// Backlight: brightness, and dimming after a time without input. Only touch_task drives the hardware; the setters
+// (LVGL task, with its lock held) just leave their wish here.
+enum class Backlight : uint8_t { None, Switch, Pwm }; // no pin, on/off only, dimmable
+static Backlight s_backlight = Backlight::None;
+constexpr int kMinBrightness = 5;
+constexpr int kMaxDimMinutes = 720;
+constexpr const char* kDisplayNamespace = "display"; // NVS
+static std::atomic<int> s_brightness{100};         // percent
+static std::atomic<int> s_dim_after{0};            // minutes without input, 0 = never
+static std::atomic<int64_t> s_last_input_us{0};
+static std::atomic<bool> s_backlight_dirty{false}; // changed and not in NVS yet
+static int s_backlight_shown = -1;                 // percent the hardware was last given
+#if !defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
+// 20 kHz: above the audio band, so that a dimmed backlight cannot be heard in the outputs.
+constexpr uint32_t kBacklightPwmHz = 20000;
+constexpr int kBacklightPwmBits = 10;
+constexpr ledc_timer_t kBacklightTimer = LEDC_TIMER_3;
+constexpr ledc_channel_t kBacklightChannel = LEDC_CHANNEL_7;
+#endif
 #if APP_BOOT_SPLASH
 static std::atomic<bool> s_splash_frame_pending{false};
 static std::atomic<TickType_t> s_splash_visible_since{0};
 static lv_obj_t* s_splash_background = nullptr;
 static lv_obj_t* s_splash_image = nullptr;
 #endif
-static lv_obj_t* s_ip_label = nullptr;
-static lv_obj_t* s_memory_label = nullptr;
-static lv_obj_t* s_cpu_label = nullptr;
-static lv_obj_t* s_midi_label = nullptr;
-static lv_obj_t* s_underrun_label = nullptr;
-static lv_obj_t* s_preset_label = nullptr;
-static lv_obj_t* s_preset_index_label = nullptr;
-static lv_obj_t* s_activity_panel = nullptr;
-static lv_obj_t* s_activity_label = nullptr;
-static lv_timer_t* s_ui_timer = nullptr;
-static uint32_t s_seen_midi_sequence = 0;
-static uint32_t s_seen_preset_change_sequence = 0;
-static int64_t s_activity_until_us = 0;
-static constexpr size_t kPresetCapacity = 32;
-static constexpr size_t kPresetNameCapacity = 64;
-static char s_preset_names[kPresetCapacity][kPresetNameCapacity] = {};
-static size_t s_preset_count = 0;
-static size_t s_preset_index = 0;
-static bool s_preset_list_loaded = false;
 
 #if (defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_HID)) || \
     (defined(CONFIG_APP_ENABLE_BLUETOOTH) && defined(CONFIG_BLE_ENABLE_HID_HOST))
@@ -177,240 +185,6 @@ void keypad_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
 }
 #endif
 
-#if defined(CONFIG_APP_ENABLE_SYNTH)
-void refresh_preset_list()
-{
-    s_preset_count = 1;
-    snprintf(s_preset_names[0], sizeof(s_preset_names[0]), "Current");
-
-    DIR* dir = opendir(presetpaths::kDir);
-    if (dir == nullptr) return;
-    struct dirent* entry;
-    while ((entry = readdir(dir)) != nullptr && s_preset_count < kPresetCapacity)
-    {
-        const char* name = entry->d_name;
-        const size_t length = strlen(name);
-        if (name[0] == '.' || length < 6 || strcmp(name, "current.json") == 0 ||
-            strcmp(name + length - 5, ".json") != 0) continue;
-        char preset_name[kPresetNameCapacity] = {};
-        snprintf(preset_name, sizeof(preset_name), "%.*s", static_cast<int>(length - 5), name);
-        if (!presetpaths::isSafeName(preset_name)) continue;
-        snprintf(s_preset_names[s_preset_count], sizeof(s_preset_names[0]), "%s", preset_name);
-        ++s_preset_count;
-    }
-    closedir(dir);
-    s_preset_list_loaded = true;
-
-    char active_path[300] = {};
-    char active_name[kPresetNameCapacity] = {};
-    presetpaths::resolveActivePath(active_path, sizeof(active_path), active_name, sizeof(active_name));
-    s_preset_index = 0;
-    for (size_t i = 1; i < s_preset_count; ++i)
-    {
-        if (strcmp(active_name, s_preset_names[i]) == 0)
-        {
-            s_preset_index = i;
-            break;
-        }
-    }
-}
-
-void update_preset_labels()
-{
-    if (s_preset_label == nullptr || s_preset_count == 0) return;
-    lv_label_set_text(s_preset_label, s_preset_names[s_preset_index]);
-    lv_label_set_text_fmt(s_preset_index_label, "%u / %u", static_cast<unsigned>(s_preset_index + 1),
-                          static_cast<unsigned>(s_preset_count));
-}
-
-void select_preset(int direction)
-{
-    if (s_preset_count == 0) return;
-    size_t target_index = s_preset_index;
-    if (direction < 0)
-        target_index = target_index == 0 ? s_preset_count - 1 : target_index - 1;
-    else
-        target_index = (target_index + 1) % s_preset_count;
-
-    if (target_index == 0)
-        Feature::Synth::request_current_preset();
-    else
-        Feature::Synth::request_preset_name(s_preset_names[target_index]);
-}
-
-void on_previous_preset(lv_event_t*) { select_preset(-1); }
-void on_next_preset(lv_event_t*) { select_preset(1); }
-void on_panic(lv_event_t*) { Feature::Synth::engine().requestPanic(); }
-#else
-void on_previous_preset(lv_event_t*) {}
-void on_next_preset(lv_event_t*) {}
-void on_panic(lv_event_t*) {}
-#endif
-
-void update_network_label()
-{
-    if (s_ip_label == nullptr) return;
-    char ip_text[24] = "--";
-    esp_netif_ip_info_t info{};
-#if defined(CONFIG_APP_ENABLE_ETHERNET)
-    if (Feature::Ethernet::get_ip_info(info) == ESP_OK && info.ip.addr != 0)
-        ip4addr_ntoa_r(reinterpret_cast<const ip4_addr_t*>(&info.ip), ip_text, sizeof(ip_text));
-#endif
-#if defined(CONFIG_APP_ENABLE_WIFI)
-    if (strcmp(ip_text, "--") == 0 && Feature::WiFi::get_ip_info(info) == ESP_OK && info.ip.addr != 0)
-        ip4addr_ntoa_r(reinterpret_cast<const ip4_addr_t*>(&info.ip), ip_text, sizeof(ip_text));
-#endif
-    lv_label_set_text_fmt(s_ip_label, "IP  %s", ip_text);
-}
-
-void update_midi_label()
-{
-    if (s_midi_label == nullptr) return;
-    const char* text = "Kein MIDI";
-#if defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_MIDI)
-    if (Feature::MIDI::is_connected()) text = "USB MIDI";
-#endif
-#if defined(CONFIG_APP_ENABLE_BLUETOOTH) && defined(CONFIG_BLE_ENABLE_MIDI_HOST)
-    if (Feature::BLE::MIDI::connected_count() > 0) text = "BLE MIDI";
-#endif
-    lv_label_set_text(s_midi_label, text);
-}
-
-void update_runtime_labels()
-{
-    update_network_label();
-    update_midi_label();
-#if defined(CONFIG_APP_ENABLE_SYNTH)
-    const uint32_t preset_sequence = Feature::Synth::engine().presetChangeSequence();
-    if (preset_sequence != 0 && preset_sequence != s_seen_preset_change_sequence)
-    {
-        s_seen_preset_change_sequence = preset_sequence;
-        static char selected_name[kPresetNameCapacity] = {};
-        Feature::Synth::engine().readCurrentPresetName(selected_name, sizeof(selected_name));
-        refresh_preset_list();
-        s_preset_index = 0;
-        for (size_t i = 1; i < s_preset_count; ++i)
-        {
-            if (strcmp(selected_name, s_preset_names[i]) == 0)
-            {
-                s_preset_index = i;
-                break;
-            }
-        }
-        update_preset_labels();
-    }
-    if (!s_preset_list_loaded)
-    {
-        refresh_preset_list();
-        update_preset_labels();
-    }
-    const unsigned psram_free = static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
-    const unsigned psram_total = static_cast<unsigned>(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) / 1024);
-    const unsigned internal_free = static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
-    const unsigned internal_total = static_cast<unsigned>(heap_caps_get_total_size(MALLOC_CAP_INTERNAL) / 1024);
-    lv_label_set_text_fmt(s_memory_label, "PSRAM  %u / %u KB\nSystem  %u / %u KB", psram_free, psram_total,
-                          internal_free, internal_total);
-
-    static int64_t previous_sample_us = 0;
-    static uint32_t previous_idle_runtime = 0;
-    const int64_t now_us = esp_timer_get_time();
-    const uint32_t idle_runtime = ulTaskGetIdleRunTimeCounterForCore(0);
-    float core0 = 0.0f;
-    if (previous_sample_us != 0 && now_us > previous_sample_us)
-    {
-        core0 = 100.0f * (1.0f - static_cast<float>(idle_runtime - previous_idle_runtime) /
-                                   static_cast<float>(now_us - previous_sample_us));
-        if (core0 < 0.0f) core0 = 0.0f;
-        if (core0 > 100.0f) core0 = 100.0f;
-    }
-    previous_sample_us = now_us;
-    previous_idle_runtime = idle_runtime;
-    const float core1 = Feature::Synth::engine().audioCoreLoadPercent();
-    const unsigned core0_tenths = static_cast<unsigned>(core0 * 10.0f + 0.5f);
-    const unsigned core1_tenths = static_cast<unsigned>(core1 * 10.0f + 0.5f);
-    lv_label_set_text_fmt(s_cpu_label, "Core 0  %u.%u %%\nCore 1  %u.%u %%",
-                          core0_tenths / 10, core0_tenths % 10,
-                          core1_tenths / 10, core1_tenths % 10);
-    const SynthEngine::MidiVoiceUsageSnapshot voice_usage = Feature::Synth::engine().midiVoiceUsage();
-    // Real DMA-ring underrun count (Feature::Synth::dma_underrun_count()), not
-    // SynthEngine::renderOverrunCount() - see that function's comment in synth_manager.hpp.
-    lv_label_set_text_fmt(s_underrun_label, "Voices  %u/%u\nUnderruns  %lu",
-                          static_cast<unsigned>(voice_usage.active),
-                          static_cast<unsigned>(voice_usage.maximum),
-                          static_cast<unsigned long>(Feature::Synth::dma_underrun_count()));
-
-    SynthEngine::MidiControlSnapshot activity{};
-    if (Feature::Synth::engine().readMidiControlSnapshot(activity) && activity.sequence != s_seen_midi_sequence)
-    {
-        s_seen_midi_sequence = activity.sequence;
-        s_activity_until_us = now_us + 2'000'000;
-        const int32_t value_hundredths = activity.value >= 0.0f
-                                             ? static_cast<int32_t>(activity.value * 100.0f + 0.5f)
-                                             : static_cast<int32_t>(activity.value * 100.0f - 0.5f);
-        const int32_t value_whole = value_hundredths / 100;
-        const unsigned value_fraction = static_cast<unsigned>(
-            value_hundredths < 0 ? -value_hundredths : value_hundredths) % 100;
-        const unsigned raw = static_cast<unsigned>(activity.raw + 0.5f);
-        switch (activity.kind)
-        {
-        case SynthEngine::MidiControlSnapshot::Kind::Button:
-            lv_label_set_text_fmt(s_activity_label, "CC-Button\n%s\nCC %u  CH %u\nWert  %d.%02u  (MIDI %u)",
-                                  activity.widgetLabel, static_cast<unsigned>(activity.cc),
-                                  static_cast<unsigned>(activity.channel + 1), static_cast<int>(value_whole),
-                                  value_fraction, raw);
-            break;
-        case SynthEngine::MidiControlSnapshot::Kind::UpDownButton:
-            lv_label_set_text_fmt(s_activity_label, "CC-Up/Down\n%s\n%s  CC %u  CH %u\nWert  %d.%02u  (MIDI %u)",
-                                  activity.widgetLabel, activity.direction == 1 ? "Hoch" : "Runter",
-                                  static_cast<unsigned>(activity.cc), static_cast<unsigned>(activity.channel + 1),
-                                  static_cast<int>(value_whole), value_fraction, raw);
-            break;
-        case SynthEngine::MidiControlSnapshot::Kind::Switch:
-            lv_label_set_text_fmt(s_activity_label, "MIDI-Switch\n%s\nCC %u  CH %u\n%s  (MIDI %u)",
-                                  activity.widgetLabel, static_cast<unsigned>(activity.cc),
-                                  static_cast<unsigned>(activity.channel + 1),
-                                  activity.value >= 0.5f ? "In 2" : "In 1", raw);
-            break;
-        case SynthEngine::MidiControlSnapshot::Kind::Knob:
-        default:
-            lv_label_set_text_fmt(s_activity_label, "MIDI-Knopf\n%s\nCC %u  CH %u\nWert  %d.%02u  (MIDI %u)",
-                                  activity.widgetLabel, static_cast<unsigned>(activity.cc),
-                                  static_cast<unsigned>(activity.channel + 1), static_cast<int>(value_whole),
-                                  value_fraction, raw);
-            break;
-        }
-        lv_obj_clear_flag(s_activity_panel, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(s_activity_panel);
-    }
-    if (s_activity_panel != nullptr && s_activity_until_us != 0 && now_us >= s_activity_until_us)
-        lv_obj_add_flag(s_activity_panel, LV_OBJ_FLAG_HIDDEN);
-#endif
-}
-
-void ui_update_timer(lv_timer_t*) { update_runtime_labels(); }
-
-lv_obj_t* create_card(lv_obj_t* parent, int x, int y, int width, int height, const char* title,
-                      lv_obj_t** value_out)
-{
-    lv_obj_t* card = lv_obj_create(parent);
-    lv_obj_set_pos(card, x, y);
-    lv_obj_set_size(card, width, height);
-    lv_obj_set_style_bg_color(card, lv_color_hex(0x182231), 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(0x33465D), 0);
-    lv_obj_set_style_radius(card, 10, 0);
-    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t* title_label = lv_label_create(card);
-    lv_label_set_text(title_label, title);
-    lv_obj_set_pos(title_label, 14, 10);
-    lv_obj_set_style_text_color(title_label, lv_color_hex(0x8EA5BE), 0);
-    *value_out = lv_label_create(card);
-    lv_obj_set_pos(*value_out, 14, 36);
-    lv_obj_set_style_text_color(*value_out, lv_color_hex(0xF3F7FC), 0);
-    return card;
-}
-
 #if defined(CONFIG_APP_ENABLE_MIPI_DSI) && !defined(CONFIG_BOARD_JC1060P470C_7_INCH)
 void calibrate_touch_coordinates(esp_lcd_touch_handle_t touch, uint16_t* x,
                                  uint16_t* y, uint16_t* strength,
@@ -445,7 +219,7 @@ void calibrate_touch_coordinates(esp_lcd_touch_handle_t touch, uint16_t* x,
 // error 83: memory allocation failed" on every single redraw attempt, the image silently never
 // drawing (no ESP_LOG at all - LV_USE_LOG was off until this was diagnosed). Redirect just this
 // one handler to PSRAM (32 MB available) via heap_caps_malloc(). Lodepng's separate file and
-// inflate allocations use the 4 MB PSRAM-backed LVGL pool configured in CMakeLists.txt.
+// inflate allocations use the LVGL pool (CONFIG_LV_MEM_SIZE_KILOBYTES).
 void* image_cache_buf_malloc(size_t size, lv_color_format_t color_format) {
     (void)color_format;
     void* buf = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -457,6 +231,116 @@ void* image_cache_buf_malloc(size_t size, lv_color_format_t color_format) {
 
 void image_cache_buf_free(void* draw_buf) {
     heap_caps_free(draw_buf);
+}
+
+esp_err_t backlight_write(int percent) {
+#if defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
+    return Board::set_backlight_percent(percent); // PWM of the STC8 co-MCU
+#else
+    if (s_backlight == Backlight::Pwm) {
+        // 2^bits is a constant high level: full brightness is what it was before there was a PWM.
+        const uint32_t duty = static_cast<uint32_t>(percent) * (1u << kBacklightPwmBits) / 100;
+        const esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, kBacklightChannel, duty);
+        return err != ESP_OK ? err : ledc_update_duty(LEDC_LOW_SPEED_MODE, kBacklightChannel);
+    }
+    if (s_backlight == Backlight::Switch) return gpio_set_level(CurrentBoard::PIN_BACKLIGHT, percent > 0 ? 1 : 0);
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+// Runs in an output pause and before a deliberate restart (features/io/deferred_save.hpp).
+void backlight_save() {
+    if (!s_backlight_dirty.exchange(false)) return;
+    nvs_handle_t nvs = 0;
+    esp_err_t err = nvs_open(kDisplayNamespace, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(nvs, "bright", static_cast<uint8_t>(s_brightness.load()));
+        if (err == ESP_OK) err = nvs_set_u16(nvs, "dim", static_cast<uint16_t>(s_dim_after.load()));
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) ESP_LOGW("FeatureLVGL", "Display settings not saved: %s", esp_err_to_name(err));
+}
+
+// Switches the backlight on with the stored brightness, once the panel is running. A failure is reported and
+// never stops the start.
+void backlight_start() {
+    constexpr const char* TAG = "FeatureLVGL";
+    nvs_handle_t nvs = 0;
+    if (nvs_open(kDisplayNamespace, NVS_READONLY, &nvs) == ESP_OK) {
+        uint8_t percent = 100;
+        uint16_t minutes = 0;
+        if (nvs_get_u8(nvs, "bright", &percent) == ESP_OK) {
+            s_brightness.store(std::clamp(static_cast<int>(percent), kMinBrightness, 100));
+        }
+        if (nvs_get_u16(nvs, "dim", &minutes) == ESP_OK) {
+            s_dim_after.store(std::min(static_cast<int>(minutes), kMaxDimMinutes));
+        }
+        nvs_close(nvs);
+    }
+#if defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
+    s_backlight = Backlight::Pwm;
+#else
+    if (CurrentBoard::PIN_BACKLIGHT != GPIO_NUM_NC) {
+        s_backlight = Backlight::Switch; // the pin is an output at high level already, see init()
+        ledc_timer_config_t timer = {};
+        timer.speed_mode = LEDC_LOW_SPEED_MODE;
+        timer.duty_resolution = static_cast<ledc_timer_bit_t>(kBacklightPwmBits);
+        timer.timer_num = kBacklightTimer;
+        timer.freq_hz = kBacklightPwmHz;
+        timer.clk_cfg = LEDC_AUTO_CLK;
+        ledc_channel_config_t channel = {};
+        channel.gpio_num = CurrentBoard::PIN_BACKLIGHT;
+        channel.speed_mode = LEDC_LOW_SPEED_MODE;
+        channel.channel = kBacklightChannel;
+        channel.timer_sel = kBacklightTimer;
+        channel.duty = 1u << kBacklightPwmBits;
+        esp_err_t err = ledc_timer_config(&timer);
+        if (err == ESP_OK) err = ledc_channel_config(&channel);
+        if (err == ESP_OK) {
+            s_backlight = Backlight::Pwm;
+        } else {
+            ESP_LOGW(TAG, "Backlight PWM unavailable (%s): on and off only", esp_err_to_name(err));
+        }
+    }
+#endif
+    s_last_input_us.store(esp_timer_get_time());
+    if (s_backlight == Backlight::None) {
+        s_backlight_status = ESP_ERR_NOT_SUPPORTED;
+        return;
+    }
+    s_backlight_shown = s_brightness.load();
+    s_backlight_status = backlight_write(s_backlight_shown);
+    if (s_backlight_status != ESP_OK) {
+        ESP_LOGW(TAG, "Backlight not switched on: %s", esp_err_to_name(s_backlight_status));
+    }
+    Feature::DeferredSave::add(backlight_save);
+}
+
+// Called on every scan of the touch panel. True while a touch only wakes the dimmed display: that touch must
+// neither reach a control nor play a note.
+bool backlight_tick(bool touched) {
+    static bool waking = false;
+    const int64_t now_us = esp_timer_get_time();
+    const int minutes = s_dim_after.load(std::memory_order_relaxed);
+    const bool idle = minutes > 0 &&
+                      now_us - s_last_input_us.load(std::memory_order_relaxed) > minutes * 60000000LL;
+    if (touched) {
+        if (idle) waking = true;
+        s_last_input_us.store(now_us, std::memory_order_relaxed);
+    } else {
+        waking = false;
+    }
+    if (s_backlight == Backlight::None) return false;
+    const int brightness = s_brightness.load(std::memory_order_relaxed);
+    const int wanted = !idle || touched ? brightness
+                       : s_backlight == Backlight::Pwm ? std::min(brightness, kMinBrightness) : 0;
+    if (wanted != s_backlight_shown) {
+        s_backlight_shown = wanted; // no retry after a failure: a silent co-MCU would stall every scan
+        const esp_err_t err = backlight_write(wanted);
+        if (err != ESP_OK) ESP_LOGW("FeatureLVGL", "Backlight: %s", esp_err_to_name(err));
+    }
+    return waking;
 }
 
 // The panel is read by its own task, not by LVGL: a note must not wait for a redraw. That task
@@ -497,7 +381,8 @@ int read_touch_panel(Feature::TouchUI::TouchPoint* points) {
     static int last_count = 0;
     static int64_t read_us = 0;
     const int64_t now_us = esp_timer_get_time();
-    if (esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
+    // No touch controller: only the test fingers of the console and the backlight timer are left to this task.
+    if (s_touch_handle != nullptr && esp_lcd_touch_read_data(s_touch_handle) == ESP_OK) {
         uint16_t x[kMaxTouchPoints], y[kMaxTouchPoints];
         uint8_t count = 0;
         if (!esp_lcd_touch_get_coordinates(s_touch_handle, x, y, nullptr, &count, kMaxTouchPoints)) count = 0;
@@ -524,6 +409,7 @@ void touch_task(void*) {
             std::copy_n(s_test_fingers.points, count, points);
         }
         portEXIT_CRITICAL(&s_touch_lock);
+        if (backlight_tick(count > 0)) count = 0;
 
         const int pointer = touch_points(points, count);
         portENTER_CRITICAL(&s_touch_lock);
@@ -950,119 +836,39 @@ void show_splash_screen(lv_display_t* display) {
 }
 #endif // APP_BOOT_SPLASH
 
-[[maybe_unused]] void create_ui() {
-    lv_obj_t* screen = lv_screen_active();
-    lv_display_t* display = lv_obj_get_display(screen);
-    const int screen_width = lv_display_get_horizontal_resolution(display);
-    const int screen_height = lv_display_get_vertical_resolution(display);
-    const int margin = 24;
-    const int gap = 14;
-    const int card_width = (screen_width - margin * 2 - gap * 3) / 4;
-
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x0D131C), 0);
-    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-
-    lv_obj_t* title = lv_label_create(screen);
-    lv_label_set_text(title, "ESPRESSYNTH");
-    lv_obj_set_pos(title, margin, 18);
-    lv_obj_set_style_text_color(title, lv_color_hex(0xF3F7FC), 0);
-
-    lv_obj_t* board = lv_label_create(screen);
-    lv_label_set_text(board, CurrentBoard::BOARD_NAME);
-    lv_obj_set_pos(board, margin, 43);
-    lv_obj_set_style_text_color(board, lv_color_hex(0x8EA5BE), 0);
-
-    s_ip_label = lv_label_create(screen);
-    lv_obj_align(s_ip_label, LV_ALIGN_TOP_RIGHT, -margin, 24);
-    lv_obj_set_style_text_color(s_ip_label, lv_color_hex(0x70D6A3), 0);
-
-    const int metrics_y = 78;
-    create_card(screen, margin, metrics_y, card_width, 88, "SPEICHER", &s_memory_label);
-    create_card(screen, margin + card_width + gap, metrics_y, card_width, 88, "CPU", &s_cpu_label);
-    create_card(screen, margin + (card_width + gap) * 2, metrics_y, card_width, 88, "MIDI", &s_midi_label);
-    create_card(screen, margin + (card_width + gap) * 3, metrics_y, card_width, 88, "AUDIO", &s_underrun_label);
-
-    const int panel_y = metrics_y + 112;
-    const int panel_height = screen_height - panel_y - margin;
-    lv_obj_t* preset_panel = lv_obj_create(screen);
-    lv_obj_set_pos(preset_panel, margin, panel_y);
-    lv_obj_set_size(preset_panel, screen_width - margin * 2, panel_height);
-    lv_obj_set_style_bg_color(preset_panel, lv_color_hex(0x141D29), 0);
-    lv_obj_set_style_bg_opa(preset_panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(preset_panel, 1, 0);
-    lv_obj_set_style_border_color(preset_panel, lv_color_hex(0x33465D), 0);
-    lv_obj_set_style_radius(preset_panel, 14, 0);
-    lv_obj_clear_flag(preset_panel, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t* preset_title = lv_label_create(preset_panel);
-    lv_label_set_text(preset_title, "AKTIVES PRESET");
-    lv_obj_align(preset_title, LV_ALIGN_TOP_MID, 0, 20);
-    lv_obj_set_style_text_color(preset_title, lv_color_hex(0x8EA5BE), 0);
-
-    lv_obj_t* previous = lv_button_create(preset_panel);
-    lv_obj_set_size(previous, 100, 80);
-    lv_obj_align(previous, LV_ALIGN_LEFT_MID, 70, 5);
-    lv_obj_add_event_cb(previous, on_previous_preset, LV_EVENT_CLICKED, nullptr);
-    lv_obj_t* previous_label = lv_label_create(previous);
-    lv_label_set_text_static(previous_label, LV_SYMBOL_LEFT);
-    lv_obj_center(previous_label);
-
-    s_preset_label = lv_label_create(preset_panel);
-    lv_label_set_text_static(s_preset_label, "Current");
-    lv_obj_align(s_preset_label, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_text_color(s_preset_label, lv_color_hex(0xF3F7FC), 0);
-
-    s_preset_index_label = lv_label_create(preset_panel);
-    lv_label_set_text_static(s_preset_index_label, "1 / 1");
-    lv_obj_align(s_preset_index_label, LV_ALIGN_CENTER, 0, 38);
-    lv_obj_set_style_text_color(s_preset_index_label, lv_color_hex(0x8EA5BE), 0);
-
-    lv_obj_t* next = lv_button_create(preset_panel);
-    lv_obj_set_size(next, 100, 80);
-    lv_obj_align(next, LV_ALIGN_RIGHT_MID, -70, 5);
-    lv_obj_add_event_cb(next, on_next_preset, LV_EVENT_CLICKED, nullptr);
-    lv_obj_t* next_label = lv_label_create(next);
-    lv_label_set_text_static(next_label, LV_SYMBOL_RIGHT);
-    lv_obj_center(next_label);
-
-    lv_obj_t* panic = lv_button_create(screen);
-    lv_obj_set_size(panic, 150, 58);
-    lv_obj_align(panic, LV_ALIGN_BOTTOM_RIGHT, -margin, -margin);
-    lv_obj_set_style_bg_color(panic, lv_color_hex(0xB9364A), 0);
-    lv_obj_add_event_cb(panic, on_panic, LV_EVENT_CLICKED, nullptr);
-    lv_obj_t* panic_label = lv_label_create(panic);
-    lv_label_set_text_static(panic_label, "PANIC");
-    lv_obj_center(panic_label);
-
-    s_activity_panel = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(s_activity_panel, 390, 170);
-    lv_obj_align(s_activity_panel, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_bg_color(s_activity_panel, lv_color_hex(0x243A53), 0);
-    lv_obj_set_style_bg_opa(s_activity_panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_activity_panel, 2, 0);
-    lv_obj_set_style_border_color(s_activity_panel, lv_color_hex(0x70D6A3), 0);
-    lv_obj_set_style_radius(s_activity_panel, 14, 0);
-    s_activity_label = lv_label_create(s_activity_panel);
-    lv_obj_set_width(s_activity_label, 360);
-    lv_label_set_long_mode(s_activity_label, LV_LABEL_LONG_WRAP);
-    lv_obj_center(s_activity_label);
-    lv_obj_set_style_text_align(s_activity_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(s_activity_label, lv_color_hex(0xF3F7FC), 0);
-    lv_obj_add_flag(s_activity_panel, LV_OBJ_FLAG_HIDDEN);
-
-#if defined(CONFIG_APP_ENABLE_SYNTH)
-    refresh_preset_list();
-    update_preset_labels();
-#endif
-    update_runtime_labels();
-    s_ui_timer = lv_timer_create(ui_update_timer, 250, nullptr);
-}
-
 } // namespace
 
 /** @brief True while a finger rests on the touch screen (last scan of the panel). */
 inline bool touch_pressed() {
     return s_touch_down.load(std::memory_order_relaxed);
+}
+
+/** @brief How the start of the touch controller went. Without it the display still shows and a mouse still works. */
+inline esp_err_t touch_status() { return s_touch_status; }
+/** @brief ESP_OK when the backlight is under control, ESP_ERR_NOT_SUPPORTED on a board without a backlight pin. */
+inline esp_err_t backlight_status() { return s_backlight_status; }
+
+/** @brief Something was operated: a dimmed display lights up again. Any task. */
+inline void wake() { s_last_input_us.store(esp_timer_get_time(), std::memory_order_relaxed); }
+
+/** @brief False on boards whose backlight cannot be dimmed; set_dim_after() switches it off there, if it has a pin. */
+inline bool brightness_available() { return s_backlight == Backlight::Pwm; }
+inline int brightness() { return s_brightness.load(std::memory_order_relaxed); }
+/**
+ * @brief Backlight brightness, 5..100 percent. Returns at once: the touch task sets the backlight.
+ * @param store false while a slider moves. true also keeps the value: written in the next output pause.
+ */
+inline void set_brightness(int percent, bool store = true) {
+    s_brightness.store(std::clamp(percent, kMinBrightness, 100), std::memory_order_relaxed);
+    if (store) s_backlight_dirty.store(true);
+    wake();
+}
+inline int dim_after() { return s_dim_after.load(std::memory_order_relaxed); }
+/** @brief Minutes without input after which the backlight is dimmed, 0 = never. Kept like the brightness. */
+inline void set_dim_after(int minutes) {
+    minutes = std::clamp(minutes, 0, kMaxDimMinutes);
+    if (s_dim_after.exchange(minutes) != minutes) s_backlight_dirty.store(true);
+    wake();
 }
 
 /** @brief Fingers on the display as if they were real, for `ms` or until the next call. */
@@ -1262,7 +1068,7 @@ inline esp_err_t init() {
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel), TAG, "RGB panel initialization failed");
     s_panel = panel;
     // Backlight sits behind the STC8 co-MCU: enable only once the panel is scanning.
-    ESP_RETURN_ON_ERROR(Board::set_backlight_percent(100), TAG, "Backlight enable failed");
+    backlight_start();
 #else
     ESP_LOGI(TAG, "Initializing MIPI-DSI display for %s (%dx%d native)",
              CurrentBoard::BOARD_NAME,
@@ -1275,11 +1081,11 @@ inline esp_err_t init() {
         gpio_num_t backlight_pin = CurrentBoard::PIN_BACKLIGHT;
         backlight_config.pin_bit_mask = 1ULL << backlight_pin;
         backlight_config.mode = GPIO_MODE_OUTPUT;
-        ESP_RETURN_ON_ERROR(gpio_config(&backlight_config), TAG, "Backlight GPIO setup failed");
         // The backlight is active high on both Guition panels. The known-good drivers
-        // enable it before starting the DSI link.
-        ESP_RETURN_ON_ERROR(gpio_set_level(CurrentBoard::PIN_BACKLIGHT, 1), TAG,
-                            "Backlight enable setup failed");
+        // enable it before starting the DSI link. A failure is reported, it does not stop the display.
+        if (gpio_config(&backlight_config) != ESP_OK || gpio_set_level(CurrentBoard::PIN_BACKLIGHT, 1) != ESP_OK) {
+            ESP_LOGW(TAG, "Backlight GPIO setup failed");
+        }
     }
 
     esp_ldo_channel_handle_t dsi_phy_ldo = nullptr;
@@ -1410,10 +1216,7 @@ inline esp_err_t init() {
                         TAG, "DSI callback registration failed");
 #endif
 
-    if (CurrentBoard::PIN_BACKLIGHT != GPIO_NUM_NC) {
-        ESP_RETURN_ON_ERROR(gpio_set_level(CurrentBoard::PIN_BACKLIGHT, 1), TAG,
-                            "Backlight enable failed");
-    }
+    backlight_start();
 
 #endif // CONFIG_APP_DISPLAY_OUTPUT_RGB
 
@@ -1483,12 +1286,9 @@ inline esp_err_t init() {
 #endif // CONFIG_APP_ENABLE_MIPI_DSI
 
 #if defined(CONFIG_APP_ENABLE_MIPI_DSI) || defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
+    // Nothing about the touch controller stops the start: the display still shows, a mouse still works and the
+    // browser has everything.
     i2c_master_bus_handle_t touch_i2c_bus = Board::get_i2c_bus_handle(0);
-    if (touch_i2c_bus == nullptr) {
-        lvgl_port_unlock();
-        ESP_LOGE(TAG, "Touch initialization failed: shared I2C0 bus is unavailable");
-        return ESP_ERR_INVALID_STATE;
-    }
     esp_lcd_panel_io_handle_t touch_io = nullptr;
     esp_lcd_panel_io_i2c_config_t touch_io_config = {};
 #if defined(CONFIG_BOARD_JC1060P470C_7_INCH) || defined(CONFIG_BOARD_CROWPANEL_5INCH)
@@ -1508,8 +1308,9 @@ inline esp_err_t init() {
     // Never let a missing/unresponsive touch controller block the LVGL task
     // forever while probing the shared I2C bus.
     touch_io_config.transaction_timeout_ms = 250;
-    esp_err_t touch_result = esp_lcd_new_panel_io_i2c(
-        touch_i2c_bus, &touch_io_config, &touch_io);
+    esp_err_t touch_result = touch_i2c_bus == nullptr
+                                 ? ESP_ERR_INVALID_STATE // the shared I2C0 bus is missing
+                                 : esp_lcd_new_panel_io_i2c(touch_i2c_bus, &touch_io_config, &touch_io);
     if (touch_result == ESP_OK) {
         esp_lcd_touch_config_t touch_config = {};
         touch_config.rst_gpio_num = CurrentBoard::PIN_TOUCH_RST;
@@ -1530,24 +1331,24 @@ inline esp_err_t init() {
             touch_io, &touch_config, &s_touch_handle);
 #endif
     }
-    if (touch_result != ESP_OK) {
-        lvgl_port_unlock();
-        ESP_LOGE(TAG, "Touch controller initialization failed: %s",
-                 esp_err_to_name(touch_result));
-        return touch_result;
-    }
+    if (touch_result != ESP_OK) s_touch_handle = nullptr;
+    // The pointer device is created either way: the test fingers of the console command "lvgl" use it too.
     lv_indev_t* touch_indev = lv_indev_create();
     if (touch_indev == nullptr) {
-        lvgl_port_unlock();
-        ESP_LOGE(TAG, "Touch input device creation failed");
-        return ESP_ERR_NO_MEM;
+        if (touch_result == ESP_OK) touch_result = ESP_ERR_NO_MEM;
+    } else {
+        lv_indev_set_type(touch_indev, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(touch_indev, touch_read_cb);
+        lv_indev_set_display(touch_indev, display);
+        lv_timer_set_period(lv_indev_get_read_timer(touch_indev), 16);
     }
-    lv_indev_set_type(touch_indev, LV_INDEV_TYPE_POINTER);
-    lv_indev_set_read_cb(touch_indev, touch_read_cb);
-    lv_indev_set_display(touch_indev, display);
-    lv_timer_set_period(lv_indev_get_read_timer(touch_indev), 16);
-    ESP_LOGI(TAG, "Touch ready on I2C0 (RST GPIO%d, INT GPIO%d)",
-             CurrentBoard::PIN_TOUCH_RST, CurrentBoard::PIN_TOUCH_INT);
+    s_touch_status = touch_result;
+    if (touch_result == ESP_OK) {
+        ESP_LOGI(TAG, "Touch ready on I2C0 (RST GPIO%d, INT GPIO%d)",
+                 CurrentBoard::PIN_TOUCH_RST, CurrentBoard::PIN_TOUCH_INT);
+    } else {
+        ESP_LOGE(TAG, "Touch unavailable (%s): the display runs without touch", esp_err_to_name(touch_result));
+    }
 
 #endif // CONFIG_APP_ENABLE_MIPI_DSI || CONFIG_APP_DISPLAY_OUTPUT_RGB
 
@@ -1642,6 +1443,7 @@ inline void feed_mouse_event(int8_t dx, int8_t dy, uint8_t buttons) {
     s_mouse_x.store(x, std::memory_order_relaxed);
     s_mouse_y.store(y, std::memory_order_relaxed);
     s_mouse_pressed.store((buttons & 0x01) != 0, std::memory_order_relaxed);
+    wake();
 }
 
 /**
@@ -1668,6 +1470,7 @@ inline void set_mouse_cursor_visible(bool visible) {
 inline void feed_keyboard_event(uint32_t lv_key, bool pressed) {
     s_keypad_key.store(lv_key, std::memory_order_relaxed);
     s_keypad_pressed.store(pressed, std::memory_order_relaxed);
+    wake();
 }
 
 #endif

@@ -27,11 +27,18 @@ Each build/EspressiveSynths-<image>.bin contains:
 
 build/espressynth-<image>-<version>.update is the same firmware for the browser update
 (Settings > Update): app, web files and coprocessor firmware, see
-main/features/update/update_manager.hpp for the format.
+main/features/update/update_manager.hpp for the format. It is signed with the key of
+tools/update_key.py if that key exists (~/.espressynth/update-signing-key.pem); without the key the
+file is written unsigned, with a warning, and devices install it only for a logged in user.
 
 build/espressynth-<image>-<version>.elf holds the debug symbols of the image, needed to evaluate a
-core dump (README "After a crash"). It is not published.
+core dump (README "After a crash"). It is not published. After a complete --all run the ELF files
+are also copied to ~/.espressynth/releases/<date>_v<version>/ (ESPRESSYNTH_RELEASE_DIR names
+another place), because build/ is overwritten by the next run, and the commit gets the git tag
+v<version> (not pushed).
 """
+
+import datetime
 
 import hashlib
 import json
@@ -44,6 +51,8 @@ import sys
 from decimal import Decimal
 from pathlib import Path
 
+import update_key
+
 # Configuration
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = PROJECT_ROOT / "build"
@@ -52,6 +61,7 @@ COPROCESSOR_BUILD = PROJECT_ROOT / "coprocessor_fw" / "build"
 KCONFIG = PROJECT_ROOT / "main" / "Kconfig.projbuild"
 VERSION_H = PROJECT_ROOT / "main" / "version.h"
 WEB_FIRMWARE_DIR = PROJECT_ROOT.parents[2] / "JoLaBi_Homepage" / "static" / "firmware" / "espressynth"
+RELEASE_ARCHIVE = Path(os.environ.get("ESPRESSYNTH_RELEASE_DIR") or Path.home() / ".espressynth" / "releases")
 FLASH_SIZE = 16 * 1024 * 1024  # 16 MB
 
 # Skipped by --all: the custom board only has placeholder pins until configured in menuconfig.
@@ -269,8 +279,57 @@ def merge_binaries(parts, output):
     output.write_bytes(merged)
     print(f"✓ {output.name} ({len(merged) / (1024 * 1024):.1f} MB)")
 
-def write_update(parts, image, board):
-    """Write the update file for the browser. Returns (path, header)."""
+SIGNATURE_MEMBER = b',"sig":"'
+SIGNATURE_LENGTH = 64  # ECDSA P-256: r | s
+
+def signed_header(packed, signature):
+    """The header with its signature, see main/features/update/update_signature.h: the header
+    without its closing brace, then the member "sig" with the signature as hex digits."""
+    if not packed.endswith(b"}") or len(signature) != SIGNATURE_LENGTH:
+        raise ValueError("cannot sign this header")
+    return packed[:-1] + SIGNATURE_MEMBER + signature.hex().encode() + b'"}'
+
+def split_signed_header(header):
+    """(the bytes that were signed, the signature) of a header from a file; (header, None) if it has none."""
+    suffix = len(SIGNATURE_MEMBER) + 2 * SIGNATURE_LENGTH + 2
+    member = header[-suffix:]
+    if (len(header) <= suffix or not header.startswith(b"{") or not member.startswith(SIGNATURE_MEMBER)
+            or not member.endswith(b'"}') or not re.fullmatch(rb"[0-9a-f]+", member[len(SIGNATURE_MEMBER):-2])):
+        return header, None
+    return header[:-suffix] + b"}", bytes.fromhex(member[len(SIGNATURE_MEMBER):-2].decode())
+
+def load_signing_key():
+    """The private key that update files are signed with; None, with a warning nobody overlooks,
+    if there is none. A key that does not belong to the header file the firmware is built from stops
+    the run: devices with that firmware would refuse every file signed with it."""
+    path = update_key.key_path()
+    try:
+        in_header = update_key.header_point()
+        if not path.exists():
+            bar = "!" * 60
+            print(f"\n{bar}\n  NO SIGNING KEY ({path})\n  The update files of this run are NOT SIGNED.\n"
+                  "  Devices install them only for a user logged in with the device password.\n"
+                  "  Create the key once: python tools/update_key.py")
+            if in_header:
+                print(f"  {update_key.KEY_HEADER.name} holds a public key: its private key is missing on this machine.")
+            print(f"{bar}\n")
+            return None
+        key = update_key.load_private_key(path)
+        if update_key.public_point(key) != in_header:
+            print(f"✗ The signing key {path} does not belong to {update_key.KEY_HEADER}\n"
+                  "  (python tools/update_key.py --show). Firmware built from this header would refuse the files.\n"
+                  "  Write the header from the key with: python tools/update_key.py --header")
+            sys.exit(1)
+        print(f"✓ Update files are signed with {path}")
+        return key
+    except ImportError:
+        print("✗ The Python package 'cryptography' is missing, the signing key cannot be used")
+    except (OSError, ValueError) as e:
+        print(f"✗ Signing key: {e}")
+    sys.exit(1)
+
+def write_update(parts, image, board, signing_key):
+    """Write the update file for the browser, signed if there is a key. Returns (path, header)."""
     files = dict(parts)
     app = files['ota_0'].read_bytes()
     info = [f.split(b"\0")[0].decode() for f in APP_INFO.unpack_from(app, APP_INFO_OFFSET)]
@@ -292,9 +351,12 @@ def write_update(parts, image, board):
         "parts": [{"name": n, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()} for n, d, _ in contents],
     }
     packed = json.dumps(header).encode()
+    if signing_key is not None:
+        packed = signed_header(packed, update_key.sign(signing_key, packed))
     output = BUILD_DIR / f"espressynth-{image}-{version}.update"
     output.write_bytes(b"ESYNUPD1" + struct.pack("<I", len(packed)) + packed + b"".join(d for _, d, _ in contents))
-    print(f"✓ {output.name} ({output.stat().st_size / (1024 * 1024):.1f} MB)")
+    print(f"✓ {output.name} ({output.stat().st_size / (1024 * 1024):.1f} MB, "
+          f"{'signed' if signing_key is not None else 'NOT SIGNED'})")
     return output, header
 
 def publish_web(published, version):
@@ -329,6 +391,37 @@ def publish_web(published, version):
         print(f"  ✓ {name}")
     (WEB_FIRMWARE_DIR / "updates.json").write_text(json.dumps(updates, indent=2) + "\n", encoding="utf-8")
 
+def archive_symbols(published, version):
+    """Copy the ELF files of a published release to a dated folder outside build/. A core dump from
+    a device in the field can only be read with the ELF of exactly its firmware, and build/ keeps
+    only the last run. The website must not get them: they hold the whole program with all names."""
+    target = RELEASE_ARCHIVE / f"{datetime.date.today().isoformat()}_v{version}"
+    if WEB_FIRMWARE_DIR.parents[2] in target.resolve().parents:
+        print(f"✗ {target} is inside the website, the ELF files are not copied there")
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    for _, _, _, _, (update, _) in published.values():
+        elf = update.with_suffix(".elf")
+        shutil.copyfile(elf, target / elf.name)
+    print(f"✓ Debug symbols of {len(published)} images kept in {target}")
+
+def tag_release(version):
+    """Mark the commit of a published release as v<version>. An existing tag stays where it is,
+    nothing is pushed. A failure is only reported: the release is out already."""
+    tag = f"v{version}"
+    def git(*args):
+        return subprocess.run(["git", "-C", str(PROJECT_ROOT), *args], capture_output=True, text=True)
+    if git("rev-parse", "-q", "--verify", f"refs/tags/{tag}").returncode == 0:
+        print(f"  ! Git tag {tag} exists already and stays where it is")
+        return
+    result = git("tag", "-a", tag, "-m", f"Espressynth {version}")
+    if result.returncode != 0:
+        print(f"  ! Git tag {tag} could not be created: {result.stderr.strip()}")
+        return
+    print(f"✓ Git tag {tag} (not pushed: git push origin {tag})")
+    if git("status", "--porcelain").stdout.strip():
+        print("  ! The release was built with changes that are not committed: the tag marks the last commit, not them")
+
 def main():
     sys.stdout.reconfigure(line_buffering=True)  # keep our lines in order with idf.py output when piped
     print("━" * 60)
@@ -346,6 +439,7 @@ def main():
     if build_all and not WEB_FIRMWARE_DIR.parent.is_dir():
         print(f"✗ Website not found: {WEB_FIRMWARE_DIR.parent}")
         sys.exit(1)
+    signing_key = load_signing_key()  # before the long builds: a wrong key stops the run here
 
     coprocessor_bin = build_coprocessor()
 
@@ -372,7 +466,7 @@ def main():
         try:
             parts = board_parts(build_dir, coprocessor_bin)
             merge_binaries(parts, output)
-            update = write_update(parts, name, board)
+            update = write_update(parts, name, board, signing_key)
             shutil.copyfile(find_app_elf(build_dir), update[0].with_suffix(".elf"))
             results[name] = output
             published[name] = (board, boards[board], rev, parts, update)
@@ -392,6 +486,8 @@ def main():
     if build_all:
         print()
         publish_web(published, version)
+        archive_symbols(published, version)
+        tag_release(version)
         bump_version(version)
 
 if __name__ == '__main__':

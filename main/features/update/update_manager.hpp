@@ -18,6 +18,9 @@
 #include "esp_partition.h"
 #include "psa/crypto.h"
 
+#include "update_public_key.h"
+#include "update_signature.h"
+
 #if defined(CONFIG_APP_ENABLE_COPROCESSOR_OTA)
     #include "features/hosted/hosted_ota.hpp"
 #endif
@@ -32,6 +35,14 @@
 // firmware is written last: a half written slot never looks like a valid "previous version".
 // The new firmware has to report a healthy start (SafeStart.cpp); any reset before that makes the
 // bootloader start the old one again (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE).
+//
+// Signature: the header may end with the member "sig", an ECDSA P-256 signature over the header
+// without that member (the exact bytes: update_signature.h). The header names the SHA-256 of every
+// part, so the signature covers the whole file. A file signed with the key of this firmware
+// (update_public_key.h) is installed for everyone who may use the web API. Any other file - not
+// signed, signed with another key, or any file at all when this firmware has no key - is installed
+// only if the caller says so (allow_unsigned): the web API does for a user who is logged in with
+// the device password. Firmware from before the signature ignores the member.
 namespace Feature::Update {
 
 constexpr const char *TAG = "Update";
@@ -95,18 +106,42 @@ inline void c6_version(char *out, size_t out_size)
 #endif
 }
 
-/** @brief Browsers send Origin with every POST; pages of other sites must not update the device. */
-inline bool same_origin(httpd_req_t *req)
-{
-    if (httpd_req_get_hdr_value_len(req, "Origin") == 0) return true; // not a browser
-    char origin[96] = {}, host[80] = {};
-    if (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK ||
-        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) return false;
-    const char *name = strstr(origin, "://");
-    return name != nullptr && strcasecmp(name + 3, host) == 0;
-}
+/** @brief receive_update() returns this very pointer for a file without a signature of this firmware's key. */
+inline constexpr const char *kNotSigned = "this update file is not signed for this device";
 
 namespace detail {
+
+// True if the header carries a signature (update_signature.h) made with the key of this firmware.
+inline bool signed_by_firmware_key(const char *header, size_t length)
+{
+    size_t signed_length = 0;
+    uint8_t signature_bytes[signature::kSize];
+    if (!kHasPublicKey || !signature::split(header, length, signed_length, signature_bytes)) return false;
+
+    // SHA-256 over the header as it was signed: without the member, with its closing brace.
+    uint8_t digest[32];
+    size_t digest_size = 0;
+    psa_hash_operation_t hash = PSA_HASH_OPERATION_INIT;
+    if (psa_hash_setup(&hash, PSA_ALG_SHA_256) != PSA_SUCCESS) return false;
+    const bool hashed = psa_hash_update(&hash, reinterpret_cast<const uint8_t *>(header), signed_length) == PSA_SUCCESS &&
+                        psa_hash_update(&hash, reinterpret_cast<const uint8_t *>("}"), 1) == PSA_SUCCESS &&
+                        psa_hash_finish(&hash, digest, sizeof(digest), &digest_size) == PSA_SUCCESS &&
+                        digest_size == sizeof(digest);
+    psa_hash_abort(&hash);
+    if (!hashed) return false;
+
+    psa_key_attributes_t attributes = psa_key_attributes_init();
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&attributes, 256);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_HASH);
+    psa_set_key_algorithm(&attributes, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    mbedtls_svc_key_id_t key = MBEDTLS_SVC_KEY_ID_INIT;
+    if (psa_import_key(&attributes, kPublicKey, sizeof(kPublicKey), &key) != PSA_SUCCESS) return false;
+    const bool valid = psa_verify_hash(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), digest, sizeof(digest), signature_bytes,
+                                       sizeof(signature_bytes)) == PSA_SUCCESS;
+    psa_destroy_key(key);
+    return valid;
+}
 
 inline bool receive(httpd_req_t *req, void *out, size_t size)
 {
@@ -188,7 +223,7 @@ struct Session {
     }
 };
 
-inline const char *read_header(httpd_req_t *req, char *json, Part (&parts)[3], size_t *total)
+inline const char *read_header(httpd_req_t *req, char *json, Part (&parts)[3], size_t *total, bool allow_unsigned)
 {
     char magic[sizeof(kMagic)];
     uint8_t raw_length[4];
@@ -198,6 +233,12 @@ inline const char *read_header(httpd_req_t *req, char *json, Part (&parts)[3], s
     if (memcmp(magic, kMagic, sizeof(magic)) != 0 || length >= kMaxHeader || !receive(req, json, length))
         return "this is not an Espressynth update file";
     json[length] = '\0';
+
+    // Before anything in the header is believed or written.
+    if (!signed_by_firmware_key(json, length)) {
+        if (!allow_unsigned) return kNotSigned;
+        ESP_LOGW(TAG, "Update without a signature of this firmware's key, installed for a logged in user");
+    }
 
     cJSON *root = cJSON_Parse(json);
     const auto text = [root](const char *key) {
@@ -248,9 +289,10 @@ inline const char *read_header(httpd_req_t *req, char *json, Part (&parts)[3], s
 /**
  * @brief Receives an update file and makes the other slot the one to start. The caller mutes the
  *        audio, saves what is pending and restarts. nullptr = done, otherwise what went wrong; the
- *        running version stays the one to start then.
+ *        running version stays the one to start then. allow_unsigned: also a file without a
+ *        signature of this firmware's key (else kNotSigned).
  */
-inline const char *receive_update(httpd_req_t *req)
+inline const char *receive_update(httpd_req_t *req, bool allow_unsigned)
 {
     if (pending_verify()) return "the device has just been updated and is still starting";
     if (psa_crypto_init() != PSA_SUCCESS) return "internal error (hash)";
@@ -261,7 +303,7 @@ inline const char *receive_update(httpd_req_t *req)
     detail::Part parts[3];
     size_t total = 0;
     static_assert(kMaxHeader <= kSector);
-    if (error == nullptr) error = detail::read_header(req, reinterpret_cast<char *>(buffer), parts, &total);
+    if (error == nullptr) error = detail::read_header(req, reinterpret_cast<char *>(buffer), parts, &total, allow_unsigned);
     if (error == nullptr) {
         g_progress.store(0);
         detail::Session session{.req = req, .buffer = buffer, .first_sector = first_sector, .total = total};

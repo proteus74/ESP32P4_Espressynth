@@ -99,6 +99,7 @@
   <div class="preset-inline">
     <span class="preset-label">Preset:</span>
     <select id="presetSelect"></select>
+    <span id="presetDirtyMark" class="preset-dirty-mark" role="status" aria-label="Unsaved changes" hidden>●</span>
     <button id="paramAutosaveBtn" type="button" class="param-autosave-btn" aria-pressed="false"
             title="Autosave: when on, every change (parameters, MIDI CC, touch screen, widget positions) is saved into the current preset automatically. A new preset is left alone until it has been saved once.">Autosave: Off</button>
     <button id="lcdLayoutBtn" type="button" class="param-autosave-btn layout-btn" aria-label="Edit UI Layout"
@@ -237,6 +238,12 @@
 
 <div id="toast" class="toast hidden"></div>
 
+<div id="reconnectNotice" class="crash-notice reconnect-notice" role="alert" hidden>
+  <span>The connection was interrupted. Your unsaved changes are still here, but the device may play the stored preset.</span>
+  <button type="button" id="reconnectSave" class="btn-secondary">Save to device</button>
+  <button type="button" id="reconnectDiscard" class="btn-secondary">Discard and reload</button>
+</div>
+
 <div id="crashNotice" class="crash-notice" role="alert" hidden>
   <span id="crashNoticeText"></span>
   <button type="button" id="crashNoticeDetails" class="btn-secondary">Details</button>
@@ -254,6 +261,10 @@
           <input type="text" id="deviceNameInput" maxlength="31" placeholder="ESPRESSYNTH">
         </label>
         <p id="deviceAddress" class="modal-field-hint" hidden></p>
+        <label class="modal-field modal-field-checkbox">
+          <input type="checkbox" id="showPanicSetting" checked>
+          <span>Show the Panic button on the device display</span>
+        </label>
         <label class="modal-field modal-field-checkbox">
           <input type="checkbox" id="loadSamplesSetting" aria-describedby="loadSamplesHint">
           <span>Load samples in the browser</span>
@@ -339,6 +350,32 @@
         <legend>Bluetooth LE</legend>
         <p id="bleSummaryText" class="modal-field-readout">–</p>
         <button type="button" id="openBleSettings" class="btn-secondary">Configure Bluetooth…</button>
+      </fieldset>
+
+      <fieldset id="settingsAccessSection" class="settings-section settings-section-full" hidden>
+        <legend>Access</legend>
+        <p id="accessStatus" class="modal-field-readout">–</p>
+        <p class="modal-field-hint">With a password, this editor asks for it once in every browser. The device's display and its MIDI inputs work without it.</p>
+        <label class="modal-field" id="accessCurrentRow" hidden>
+          <span>Current password</span>
+          <input type="password" id="accessCurrent" autocomplete="current-password" maxlength="64">
+        </label>
+        <div class="modal-field-row">
+          <label class="modal-field">
+            <span>New password (8 to 64 characters)</span>
+            <input type="password" id="accessNew" autocomplete="new-password" maxlength="64">
+          </label>
+          <label class="modal-field">
+            <span>Repeat it</span>
+            <input type="password" id="accessRepeat" autocomplete="new-password" maxlength="64">
+          </label>
+        </div>
+        <div class="modal-actions modal-inline-actions">
+          <button type="button" id="accessSet" class="btn-secondary">Set password</button>
+          <button type="button" id="accessRemove" class="btn-secondary" hidden>Remove password</button>
+          <button type="button" id="accessLogout" class="btn-secondary" hidden>Log out</button>
+        </div>
+        <p id="accessHint" class="modal-field-hint" role="status" hidden></p>
       </fieldset>
 
       <fieldset class="settings-section settings-section-full">
@@ -1586,6 +1623,33 @@
       <button id="connectionColorCancel" class="btn-secondary">Cancel</button>
     </div>
   </div>
+</div>
+
+<div id="presetConflictOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="presetConflictTitle">
+  <div class="modal">
+    <h3 id="presetConflictTitle">Preset changed elsewhere</h3>
+    <p id="presetConflictText"></p>
+    <div class="modal-actions">
+      <button id="presetConflictTheirs" class="btn-secondary">Load the other version</button>
+      <button id="presetConflictMine">Overwrite with mine</button>
+    </div>
+  </div>
+</div>
+
+<div id="loginOverlay" class="modal-overlay login-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+  <form id="loginForm" class="modal">
+    <h3 id="loginTitle">Log in</h3>
+    <p class="modal-hint">This device is protected by a password.</p>
+    <label class="modal-field">
+      <span>Password</span>
+      <input type="password" id="loginPassword" autocomplete="current-password" maxlength="64">
+    </label>
+    <p id="loginError" class="addon-error" role="alert" hidden></p>
+    <p class="modal-field-hint">Forgotten? The password can be removed on the device itself.</p>
+    <div class="modal-actions">
+      <button type="submit" id="loginSubmit">Log in</button>
+    </div>
+  </form>
 </div>
 
 <div id="connectionLostOverlay" class="modal-overlay connection-lost-overlay hidden">

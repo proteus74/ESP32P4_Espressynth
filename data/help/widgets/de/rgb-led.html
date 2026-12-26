@@ -1,0 +1,19 @@
+<h2>Wofür es da ist</h2>
+<p>Zeigt ein Signal aus deinem Patch als Farbe auf einer LED einer WS2812-LED-Kette, die am Board
+angeschlossen ist. Die runde LED des Nodes spiegelt die Farbe, die die echte LED zeigt.</p>
+<p>Die Kette selbst (Daten-Pin und Anzahl der LEDs) richtest du einmal unter
+<strong>Settings &rarr; LED String</strong> ein; Änderungen dort werden nach einem Neustart wirksam.
+Die LEDs werden 20-mal pro Sekunde aktualisiert.</p>
+<h2>Eingang</h2>
+<p><span class="port-label">In</span> — die Spannung, die die Farbe auswählt.</p>
+<h2>Einstellungen</h2>
+<p>Mit einem Doppelklick auf den Node legst du fest, welche LED der Kette er steuert und wie Spannungen
+Farben zugeordnet werden. Die Zuordnung ist eine Liste aus bis zu 8 Stops, jeder mit einer Spannung
+und einer Farbe:</p>
+<ul>
+  <li><strong>Gradient</strong> — die Farbe blendet weich zwischen benachbarten Stops über (z. B. 0 V Rot, 5 V Grün, 10 V Blau: 7 V ergibt eine Mischung aus Grün und Blau).</li>
+  <li><strong>Hard thresholds</strong> — die Farbe eines Stops gilt von seiner Spannung bis zum nächsten Stop, ohne Überblendung (z. B. 0 V Schwarz, 0,1 V Rot: aus bei 0 V, helles Rot über 0,1 V).</li>
+  <li><strong>Free</strong> — du wählst für jeden Stop, ob er zum nächsten überblendet.</li>
+</ul>
+<p>Unterhalb des ersten Stops gilt die erste Farbe, oberhalb des letzten Stops die letzte.
+Wenn es die gewählte LED in der eingerichteten Kette nicht gibt, zeigt der Node ein ❗-Symbol.</p>

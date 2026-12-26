@@ -3,6 +3,8 @@
 // click, from jolabi.de. The device writes it into its second slot and restarts; if the new
 // version does not start properly it goes back to the old one, which is reported here too.
 
+import { authState, explainRefusal } from "./access.js?v=1";
+
 const RELEASES = "https://jolabi.de/static/firmware/espressynth/";
 const MAGIC = "ESYNUPD1";
 const RESTART_TIMEOUT_MS = 240000; // includes writing the Wi-Fi chip's firmware
@@ -11,7 +13,7 @@ const RESULT_KEY = "espressynthUpdateResult";
 const $ = (id) => document.getElementById(id);
 let info = null;       // GET /api/update
 let release = null;    // matching entry of updates.json
-let host = null;       // { saveBeforeRestart, showToast } from main.js
+let host = null;       // { saveBeforeRestart, showToast, reload } from main.js
 
 async function fetchInfo(timeoutMs = 5000) {
   const res = await fetch("/api/update", { cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
@@ -84,7 +86,7 @@ function upload(file) {
       if (xhr.status === 200) return resolve();
       let message = `HTTP ${xhr.status}`;
       try { message = JSON.parse(xhr.responseText).error || message; } catch { /* no JSON body */ }
-      reject(new Error(message));
+      reject(new Error(explainRefusal(message) || message));
     };
     xhr.onerror = () => reject(new Error("the connection was interrupted"));
     xhr.send(file);
@@ -120,19 +122,24 @@ async function waitForRestart(oldSlot, version) {
 
 function finish(message) {
   sessionStorage.setItem(RESULT_KEY, message);
-  window.location.reload();
+  host.reload();
 }
 
 async function install(file) {
   let sent = false;
   try {
     const header = await readHeader(file);
+    // An unsigned file is only accepted from somebody who is logged in with the device's password.
+    // Asked before the upload, which would take a minute only to be refused. null: older firmware.
+    const auth = header.sig ? null : await authState();
+    if (auth && !(auth.required && auth.loggedIn)) throw new Error(explainRefusal("signature"));
+    const unsigned = auth ? "\n\nThis file is not signed. Only install it if you know where it comes from." : "";
     const wifiChip = header.hosted !== info.hosted
       ? "\n\nThis update also renews the firmware of the Wi-Fi chip. That takes about a minute longer, and going back " +
         "to the previous version may need a USB cable afterwards."
       : "";
     if (!confirm(`Install version ${header.version}? Running now: ${info.version}.\n\nThe sound stops and the device ` +
-                 `restarts on its own. Do not switch it off meanwhile.${wifiChip}`)) return;
+                 `restarts on its own. Do not switch it off meanwhile.${wifiChip}${unsigned}`)) return;
     const oldSlot = info.slot;
     await host.saveBeforeRestart();
     showProgress("Writing the update: 0 %", 0);
@@ -195,7 +202,10 @@ async function backToPrevious() {
     const { slot, previous } = info;
     await host.saveBeforeRestart();
     const res = await fetch("/api/update/previous", { method: "POST" });
-    if (!res.ok) throw new Error((await res.json()).error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const code = await res.json().then((answer) => answer.error, () => "");
+      throw new Error(explainRefusal(code) || code || `HTTP ${res.status}`);
+    }
     await waitForRestart(slot, previous);
   } catch (err) {
     hideProgress();

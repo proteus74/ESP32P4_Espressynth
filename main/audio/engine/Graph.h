@@ -50,6 +50,10 @@ struct WidgetSlot
     NodeType type = NodeType::Unknown;
     bool voiced = false;
     bool renderWhenIdle = false;
+    // Index into Graph::voiceStillSounding: per-voice widgets joined by cables, together with
+    // the MIDI In they hang on, share one set of "voice still sounding" flags (GraphBuilder's
+    // classifyVoiceGroups). 0 for every other widget.
+    uint8_t voiceGroup = 0;
     // True (default, safe fallback) unless GraphBuilder::build()'s
     // reachability post-pass proves no edge-path leads from this widget to
     // any audio/CV hardware sink or an active monitor tap - see that pass's comment
@@ -140,6 +144,9 @@ struct Edge
     uint8_t toPort = 0;
     float scale = 1.0f; // 1/sqrt(N) for voiced->global fan-in, else 1.0
     bool monitorTap = false;
+    // Cable that closes a loop: its source renders after its target, so the target reads it
+    // one block late (see NodeInstance::feedbackPortMask).
+    bool feedback = false;
     char paramName[16] = {};
 };
 
@@ -374,7 +381,19 @@ public:
     // faster than that. Lets VoiceAllocator avoid grabbing a slot that's
     // still ringing out its release just because its `note` field was
     // cleared on note-off (see VoiceAllocator::noteOn).
-    bool voiceStillSounding[SYNTH_VOICE_COUNT] = {};
+    // One row per voice group (WidgetSlot::voiceGroup): two MIDI Ins with separate chains
+    // do not gate each other's voices. Only per-voice envelopes count; a group without one
+    // keeps all its voices rendering.
+    static constexpr uint8_t kMaxVoiceGroups = 8;
+    bool voiceStillSounding[kMaxVoiceGroups][SYNTH_VOICE_COUNT] = {};
+    uint8_t voiceGroupCount = 1;
+
+    // Non-finite firewall: a NaN/Inf block at a hardware output is replaced by silence and
+    // starts a recovery in which every instance's output is checked for the next blocks, the
+    // DSP memory of an instance that emits non-finite samples is reset. Counted for the logs.
+    static constexpr uint8_t kNonFiniteRecoveryBlocks = 8;
+    uint8_t nonFiniteRecoveryBlocks = 0;
+    uint32_t nonFiniteEvents = 0;
 
     VoiceAllocator voiceAllocators[synth::kMaxWidgets]; // meaningful only for MidiIn-type widgets
 
@@ -485,26 +504,35 @@ inline void copyMidiCcDebugText(char *destination, size_t destinationSize, const
 // below). Also the shared body behind handleMidiEvent's own note on/off
 // delivery and releaseVoiceGate's sustain-pedal-up replay, so both paths stay
 // byte-identical instead of duplicating this switch.
-inline bool samplerPlayingInVoice(const Graph &graph, uint8_t voiceIdx)
+inline bool samplerPlayingInVoice(const Graph &graph, uint16_t sourceWidget, uint8_t voiceIdx)
 {
+    // Only a Sampler of the note's own chain: a per-voice one of the same voice group, or (in
+    // a patch without per-voice widgets) any single one.
+    const WidgetSlot &source = graph.widgets[sourceWidget];
+    const bool sourcePerVoice = source.voiced || graph.voiceAllocators[sourceWidget].voiceCount() > 1;
     for (uint16_t w = 0; w < graph.widgetCount; ++w)
     {
         const WidgetSlot &slot = graph.widgets[w];
         if (slot.type != NodeType::Sampler) continue;
+        if (slot.voiced ? slot.voiceGroup != source.voiceGroup : sourcePerVoice) continue;
         const uint16_t v = slot.voiced ? voiceIdx : 0;
         if (v < slot.instanceCount && graph.instances[slot.instanceBase + v].sampler.playing) return true;
     }
     return false;
 }
 
+// legatoFrom >= 0: a mono voice returns to the still held key `note` because the key legatoFrom
+// was released. Pitch and velocity follow, the gate stays up and nothing restarts - the browser
+// preview does the same (main.js: routeMidiWidget).
 inline void deliverNoteControlRoutes(Graph &graph, uint16_t sourceWidget, uint8_t voiceIdx, uint8_t note, bool noteOn,
-                               uint8_t velocity, int side)
+                               uint8_t velocity, int side, int legatoFrom = -1)
 {
     // Note-on for a voice whose Sampler still plays (stolen at the voice limit, or a long
     // release re-struck): its ADSRs restart from silence instead of re-attacking from their
     // current level - otherwise every new note lacks its attack and the level creeps up note
     // after note. The Sampler crossfades its old position out meanwhile (SamplerNode.h).
-    const bool restartEnvelopes = noteOn && samplerPlayingInVoice(graph, voiceIdx);
+    const bool legato = legatoFrom >= 0;
+    const bool restartEnvelopes = noteOn && !legato && samplerPlayingInVoice(graph, sourceWidget, voiceIdx);
     const WidgetSlot &source = graph.widgets[sourceWidget];
     const uint16_t routeEnd = source.routeStart + source.routeCount;
     for (uint16_t r = source.routeStart; r < routeEnd; ++r)
@@ -527,6 +555,42 @@ inline void deliverNoteControlRoutes(Graph &graph, uint16_t sourceWidget, uint8_
             }
             break;
         case ControlRoute::Kind::MidiGate:
+            if (legato)
+            {
+                if (target.type == NodeType::Fm8 && target.fm8 != nullptr)
+                {
+                    nodes::fm8::legatoNote(*target.fm8, note, velocity);
+                }
+                else if (target.type == NodeType::MidiOut && route.targetPort == nodes::midiout::kGatePort)
+                {
+                    target.midiOut.retrigger = true; // the receiver has to be told the note
+                }
+                else if (target.type == NodeType::SoundFontPlayer)
+                {
+                    // A SoundFont voice cannot change its key: the held one starts again.
+                    target.soundFontPlayer.currentNote = note;
+                    target.soundFontPlayer.pendingNoteOn = true;
+                }
+                else if (target.type == NodeType::MidiSplit)
+                {
+                    // Each zone sees its own keys: the released one ends, the held one starts.
+                    for (int pass = 0; pass < 2; ++pass)
+                    {
+                        const uint8_t key = pass == 0 ? static_cast<uint8_t>(legatoFrom) : note;
+                        const auto &split = target.midiSplit;
+                        for (int z = 0; z < split.zoneCount; ++z)
+                        {
+                            const auto &zone = split.zones[z];
+                            if (static_cast<int>(key) < zone.fromNote || static_cast<int>(key) > zone.toNote) continue;
+                            int transposed = static_cast<int>(key) + zone.octaveTranspose * 12;
+                            transposed = transposed < 0 ? 0 : (transposed > 127 ? 127 : transposed);
+                            deliverNoteControlRoutes(graph, route.targetWidget, voiceIdx, static_cast<uint8_t>(transposed),
+                                                     pass == 1, pass == 1 ? velocity : 0, z);
+                        }
+                    }
+                }
+                break;
+            }
             if (target.type == NodeType::Oscillator)
             {
                 if (noteOn && target.osc.wave != WaveType::Noise && target.osc.wave != WaveType::PinkNoise)
@@ -595,7 +659,8 @@ inline void deliverNoteControlRoutes(Graph &graph, uint16_t sourceWidget, uint8_
                 // above, is immune to that.
                 if (noteOn)
                 {
-                    target.wavePlayer.position = 0.0f;
+                    target.wavePlayer.index = 0;
+                    target.wavePlayer.frac = 0.0f;
                     target.wavePlayer.playing =
                         (target.wavePlayer.sampleData != nullptr && target.wavePlayer.frameCount > 1);
                     target.wavePlayer.fadeGain = 1.0f;
@@ -772,6 +837,86 @@ inline void releaseVoiceGate(Graph &graph, uint16_t midiInWidget, uint8_t voiceI
 }
 } // namespace
 
+namespace
+{
+// Output ports outputPortBuffer() may be asked for: only these types own buffers past outL/outR.
+inline uint8_t outputPortLimit(const NodeInstance &inst)
+{
+    switch (inst.type)
+    {
+    case NodeType::OutputMultiplexer:
+        return kOutputMultiplexerMaxOutputs;
+    case NodeType::DrumSequencer:
+        return static_cast<uint8_t>(synth::kDrumSequencerMaxTracks * 2);
+    case NodeType::AudioOutputLink:
+    case NodeType::AudioInputLink:
+    case NodeType::LinkedInput:
+    case NodeType::LinkedOutput:
+        return static_cast<uint8_t>(synth::kLinkBusCount);
+    default:
+        return 2;
+    }
+}
+
+// True if every output sample of the block is a finite number. x * 0 is 0 for a finite x and
+// NaN for Inf/NaN, so one sum per buffer tells.
+inline bool instanceOutputFinite(const NodeInstance &inst, size_t frames)
+{
+    float sum = 0.0f;
+    const uint8_t limit = outputPortLimit(inst);
+    for (uint8_t port = 0; port < limit; ++port)
+    {
+        const float *buffer = outputPortBuffer(inst, port);
+        if (buffer == nullptr)
+        {
+            continue;
+        }
+        for (size_t i = 0; i < frames; ++i)
+        {
+            sum += buffer[i] * 0.0f;
+        }
+    }
+    return sum == 0.0f;
+}
+
+inline void clearFeedbackPorts(NodeInstance &inst, size_t frames)
+{
+    for (int p = 0; inst.feedbackPortMask >> p != 0; ++p)
+    {
+        if ((inst.feedbackPortMask & synth::portBit(p)) != 0 && inst.inPorts[p] != nullptr)
+        {
+            memset(inst.inPorts[p], 0, frames * sizeof(float));
+        }
+    }
+}
+
+// Recovery from a non-finite block: silence this instance's outputs, forget its DSP memory
+// and whatever a feedback cable or a control route left in its inputs.
+inline void silenceAndResetInstance(NodeInstance &inst, size_t frames)
+{
+    const uint8_t limit = outputPortLimit(inst);
+    for (uint8_t port = 0; port < limit; ++port)
+    {
+        float *buffer = outputPortBuffer(inst, port);
+        if (buffer != nullptr)
+        {
+            memset(buffer, 0, frames * sizeof(float));
+        }
+    }
+    inst.outIsRamp = false;
+    inst.outIsConstant = false;
+    clearFeedbackPorts(inst, frames);
+    for (int p = 0; p < inst.audioInPortCount; ++p)
+    {
+        if (!std::isfinite(inst.controlValue[p]))
+        {
+            inst.controlValue[p] = ports::audioInDefault(inst.type, p);
+        }
+    }
+    resetNodeDspState(inst);
+}
+} // namespace
+
 // IRAM_ATTR: the whole per-block hot path (voice-activity classification,
 // input-buffer prep, every node's render() + edge-summing, output copy) -
 // see documentation/native-synth-optimization-plan-2026-09-09.md section 1c
@@ -797,20 +942,20 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
     // envelope of that voice has not truly reached 0 yet. An unconnected
     // envelope must not silence the rest of the signal path. If there is no
     // connected envelope, all voices stay active.
-    for (bool &a : voiceStillSounding)
-    {
-        a = false;
-    }
-    bool hasEnvelope = false;
+    // Per voice group, and only per-voice envelopes: a global ADSR/Sampler (one instance, e.g.
+    // a drum sampler) says nothing about the voices of a polyphonic chain.
+    memset(voiceStillSounding, 0, sizeof(voiceStillSounding));
+    bool groupHasEnvelope[kMaxVoiceGroups] = {};
     for (uint16_t w = 0; w < widgetCount; ++w)
     {
         if ((widgets[w].type != NodeType::Adsr && widgets[w].type != NodeType::DxEnvelope &&
              widgets[w].type != NodeType::Fm8 && widgets[w].type != NodeType::Sampler) ||
-            widgets[w].outgoingEdgeCount == 0)
+            widgets[w].outgoingEdgeCount == 0 || !widgets[w].voiced)
         {
             continue;
         }
-        hasEnvelope = true;
+        bool *sounding = voiceStillSounding[widgets[w].voiceGroup];
+        groupHasEnvelope[widgets[w].voiceGroup] = true;
         // "gate" (Adsr port 4 / DxEnvelope port 8 - see PortTables.h) can
         // only detect its own rising/falling edges by actually running
         // render() every block (see AdsrNode.h's/DxEnvelopeNode.h's gateFed
@@ -837,15 +982,15 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
             const bool gateWired = (envelope.audioConnectedPortMask & synth::portBit(gatePort)) != 0;
             if (!idle || gateWired)
             {
-                voiceStillSounding[v] = true;
+                sounding[v] = true;
             }
         }
     }
-    if (!hasEnvelope)
+    for (uint8_t group = 0; group < voiceGroupCount; ++group)
     {
-        for (bool &a : voiceStillSounding)
+        if (!groupHasEnvelope[group])
         {
-            a = true;
+            memset(voiceStillSounding[group], 1, sizeof(voiceStillSounding[group]));
         }
     }
 
@@ -856,7 +1001,7 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
     {
         NodeInstance &inst = instances[i];
         const WidgetSlot &slot = widgets[inst.widgetIndex];
-        if (slot.voiced && !slot.renderWhenIdle && !voiceStillSounding[inst.voiceIndex])
+        if (slot.voiced && !slot.renderWhenIdle && !voiceStillSounding[slot.voiceGroup][inst.voiceIndex])
         {
             continue;
         }
@@ -882,6 +1027,12 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
                     // fresh value into the same memory. Nothing to do: the
                     // source's own render() (later in this same block, see
                     // renderOrder) is what fills it.
+                    continue;
+                }
+                if ((inst.feedbackPortMask & synth::portBit(p)) != 0 && slot.needed)
+                {
+                    // Holds what the feedback cable delivered after this instance rendered
+                    // last block; cleared right after it has rendered this one (below).
                     continue;
                 }
                 // Accumulator base for this block's edge-summing pass below.
@@ -1002,12 +1153,13 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
             bool anySounding = false;
             for (uint16_t v = 0; v < w.instanceCount && !anySounding; ++v)
             {
-                anySounding = voiceStillSounding[v];
+                anySounding = voiceStillSounding[w.voiceGroup][v];
             }
             forceLfoPrimaryActive = nodes::lfo::globalUpdate(&instances[w.instanceBase], w.instanceCount, anySounding);
         }
         if (w.type == NodeType::MidiOut)
-            nodes::midiout::chooseControllerVoice(&instances[w.instanceBase], w.instanceCount, w.voiced, voiceStillSounding);
+            nodes::midiout::chooseControllerVoice(&instances[w.instanceBase], w.instanceCount, w.voiced,
+                                                  voiceStillSounding[w.voiceGroup]);
         const int64_t widgetRenderStartUs = profileWidget ? esp_timer_get_time() : 0;
         for (uint16_t v = 0; v < w.instanceCount; ++v)
         {
@@ -1019,13 +1171,18 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
             // ForceLfoPrimaryActive above). Matches plan section 7's request
             // for "trotz Ruhe gerenderte" instances as a distinct count from
             // ordinary active-voice rendering.
-            const bool voiceIdle = w.voiced && !voiceStillSounding[v];
-            if (!w.voiced || w.renderWhenIdle || voiceStillSounding[v] || (forceLfoPrimaryActive && v == 0))
+            const bool voiceIdle = w.voiced && !voiceStillSounding[w.voiceGroup][v];
+            if (!w.voiced || w.renderWhenIdle || !voiceIdle || (forceLfoPrimaryActive && v == 0))
             {
                 processNodeBlock(inst, frames);
                 inst.wasRenderedLastBlock = true;
                 ++enginestats::current.instancesRendered;
                 if (voiceIdle) ++enginestats::current.instancesRenderedWhileIdle;
+                if (nonFiniteRecoveryBlocks != 0 && !instanceOutputFinite(inst, frames))
+                {
+                    silenceAndResetInstance(inst, frames);
+                    nonFiniteRecoveryBlocks = kNonFiniteRecoveryBlocks + 1; // still faulty: keep checking
+                }
             }
             else if (inst.wasRenderedLastBlock)
             {
@@ -1037,6 +1194,20 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
                     memset(inst.outR, 0, frames * sizeof(float));
                 }
                 inst.wasRenderedLastBlock = false;
+                // What a feedback cable left here belongs to a note that is over: without
+                // this the voice would start its next note with that old block.
+                clearFeedbackPorts(inst, frames);
+            }
+        }
+        // Feedback inputs start their next block now: everything this widget read is consumed,
+        // and what a later widget (or this one, a cable onto itself) adds below is for the next
+        // block. After ALL voices rendered, since a "global" voice reads voice 0's ports.
+        for (uint16_t v = 0; v < w.instanceCount; ++v)
+        {
+            NodeInstance &inst = instances[w.instanceBase + v];
+            if (inst.feedbackPortMask != 0 && inst.wasRenderedLastBlock)
+            {
+                clearFeedbackPorts(inst, frames);
             }
         }
         if (profileWidget)
@@ -1048,8 +1219,9 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
         }
 
         // Propagate this widget's freshly-rendered outputs along its
-        // outgoing edges. Safe because renderOrder is topological: every
-        // edge target is processed later in this same loop.
+        // outgoing edges. renderOrder is topological for every edge except
+        // the feedback ones (Edge::feedback): their target has already
+        // rendered and reads this in the next block.
         const int64_t widgetEdgeStartUs = profileWidget ? esp_timer_get_time() : 0;
         const uint16_t edgeEnd = w.outgoingEdgeStart + w.outgoingEdgeCount;
         for (uint16_t e = w.outgoingEdgeStart; e < edgeEnd; ++e)
@@ -1063,8 +1235,8 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
             {
                 continue;
             }
-            if ((srcWidget.voiced && !srcWidget.renderWhenIdle && !voiceStillSounding[src.voiceIndex]) ||
-                (dstWidget.voiced && !dstWidget.renderWhenIdle && !voiceStillSounding[dst.voiceIndex]))
+            if ((srcWidget.voiced && !srcWidget.renderWhenIdle && !voiceStillSounding[srcWidget.voiceGroup][src.voiceIndex]) ||
+                (dstWidget.voiced && !dstWidget.renderWhenIdle && !voiceStillSounding[dstWidget.voiceGroup][dst.voiceIndex]))
             {
                 continue;
             }
@@ -1150,24 +1322,48 @@ IRAM_ATTR inline void Graph::renderBlock(Outputs &out, size_t frames)
         ++widgetLoadGeneration;
     }
 
+    if (nonFiniteRecoveryBlocks != 0)
+    {
+        --nonFiniteRecoveryBlocks;
+    }
     const int64_t phaseOutputStartUs = esp_timer_get_time();
+    bool sinkFault = false;
     auto fillOutput = [&](int16_t widgetIdx, float *outL, float *outR) {
         if (widgetIdx >= 0)
         {
             const NodeInstance &inst = instances[widgets[widgetIdx].instanceBase];
-            memcpy(outL, inst.outL, frames * sizeof(float));
-            memcpy(outR, inst.outR, frames * sizeof(float));
+            if (instanceOutputFinite(inst, frames))
+            {
+                memcpy(outL, inst.outL, frames * sizeof(float));
+                memcpy(outR, inst.outR, frames * sizeof(float));
+                return;
+            }
+            sinkFault = true;
         }
-        else
-        {
-            memset(outL, 0, frames * sizeof(float));
-            memset(outR, 0, frames * sizeof(float));
-        }
+        memset(outL, 0, frames * sizeof(float));
+        memset(outR, 0, frames * sizeof(float));
     };
     fillOutput(usbOutWidget, out.usbL, out.usbR);
     fillOutput(es8311OutWidget, out.esL, out.esR);
     fillOutput(wm8960OutWidget, out.wmL, out.wmR);
     fillOutput(ns4168OutWidget, out.nsL, out.nsR);
+    if (sinkFault)
+    {
+        // Silence went out instead. Whatever passed the fault on also holds it in its memory:
+        // reset those now, and watch every instance for the next blocks.
+        if (nonFiniteRecoveryBlocks == 0)
+        {
+            ++nonFiniteEvents;
+        }
+        for (uint16_t i = 0; i < instanceCount; ++i)
+        {
+            if (!instanceOutputFinite(instances[i], frames))
+            {
+                silenceAndResetInstance(instances[i], frames);
+            }
+        }
+        nonFiniteRecoveryBlocks = kNonFiniteRecoveryBlocks;
+    }
     {
         const float outputPercent =
             100.0f * static_cast<float>(esp_timer_get_time() - phaseOutputStartUs) / kGraphBlockBudgetUs;
@@ -1715,7 +1911,8 @@ inline void Graph::handleMidiEvent(const UsbMidiEvent &event)
         VoiceAllocator &alloc = voiceAllocators[w];
         const int16_t previousNote = alloc.currentNote(0);
         const int8_t voiceIdx =
-            noteOn ? alloc.noteOn(sourceNote, voiceStillSounding) : alloc.noteOff(sourceNote, midi.sustainPedalDown);
+            noteOn ? alloc.noteOn(sourceNote, voiceStillSounding[widgets[w].voiceGroup], velocity)
+                   : alloc.noteOff(sourceNote, midi.sustainPedalDown);
         if (voiceIdx < 0)
         {
             continue;
@@ -1730,7 +1927,8 @@ inline void Graph::handleMidiEvent(const UsbMidiEvent &event)
             const int16_t fallbackNote = alloc.currentNote(0);
             if (fallbackNote >= 0 && fallbackNote != previousNote)
             {
-                deliverNoteControlRoutes(*this, w, 0, static_cast<uint8_t>(fallbackNote), true, 127, /*side=*/-1);
+                deliverNoteControlRoutes(*this, w, 0, static_cast<uint8_t>(fallbackNote), true,
+                                         alloc.newestHeldMonoVelocity(), /*side=*/-1, /*legatoFrom=*/sourceNote);
             }
             else if (fallbackNote < 0)
             {
@@ -2546,6 +2744,14 @@ inline void Graph::applyLiveParams(const char *widgetId, cJSON *paramsObj,
             for (uint16_t v = 0; v < slot.instanceCount; ++v)
             {
                 instances[slot.instanceBase + v].reverbLight->bypass = bypass;
+            }
+        }
+        else if (slot.type == NodeType::Delay && strcmp(key, "delayMode") == 0 && cJSON_IsString(item))
+        {
+            const nodes::delay::DelayMode mode = nodes::delay::modeFromString(item->valuestring);
+            for (uint16_t v = 0; v < slot.instanceCount; ++v)
+            {
+                instances[slot.instanceBase + v].delay->mode = mode;
             }
         }
         else if (slot.type == NodeType::Delay && strcmp(key, "bypass") == 0 && cJSON_IsBool(item))

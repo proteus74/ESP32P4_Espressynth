@@ -34,6 +34,7 @@ struct DeviceSettingsState
     // "Autosave" in the web UI: parameter changes (browser, MIDI CC, touch screen) are saved
     // into the current preset on their own - see ParamJournal.hpp and main.js markDirty().
     bool paramAutosave = false;
+    bool showPanic = true; // Panic button in the sidebar of the touch display
     // MCP access (see mcp_post_handler in synth_web_api.hpp): off by default; a request needs the
     // token as "Authorization: Bearer <token>". The token is made on first use.
     bool mcpEnabled = false;
@@ -97,6 +98,8 @@ inline void loadDeviceSettingsFromFs()
     cJSON *volumeChannel = cJSON_GetObjectItemCaseSensitive(root, "volumeChannel");
     cJSON *paramAutosave = cJSON_GetObjectItemCaseSensitive(root, "paramAutosave");
     if (cJSON_IsBool(paramAutosave)) ds.paramAutosave = cJSON_IsTrue(paramAutosave);
+    cJSON *showPanic = cJSON_GetObjectItemCaseSensitive(root, "showPanic");
+    if (cJSON_IsBool(showPanic)) ds.showPanic = cJSON_IsTrue(showPanic);
     cJSON *mcpEnabled = cJSON_GetObjectItemCaseSensitive(root, "mcpEnabled");
     cJSON *mcpToken = cJSON_GetObjectItemCaseSensitive(root, "mcpToken");
     if (cJSON_IsBool(mcpEnabled)) ds.mcpEnabled = cJSON_IsTrue(mcpEnabled);
@@ -119,11 +122,12 @@ inline int formatDeviceSettingsJson(char *buf, size_t bufSize)
     const auto &ds = deviceSettings();
     return snprintf(buf, bufSize,
                      "{\"name\":\"%s\",\"prevCc\":%d,\"prevChannel\":%d,\"nextCc\":%d,\"nextChannel\":%d,"
-                     "\"volume\":%.3f,\"volumeCc\":%d,\"volumeChannel\":%d,\"paramAutosave\":%s,"
+                     "\"volume\":%.3f,\"volumeCc\":%d,\"volumeChannel\":%d,\"paramAutosave\":%s,\"showPanic\":%s,"
                      "\"mcpEnabled\":%s,\"mcpToken\":\"%s\"}",
                      ds.name, ds.prevCc, ds.prevChannel, ds.nextCc, ds.nextChannel,
                      static_cast<double>(ds.volume), ds.volumeCc, ds.volumeChannel,
-                     ds.paramAutosave ? "true" : "false", ds.mcpEnabled ? "true" : "false", ds.mcpToken);
+                     ds.paramAutosave ? "true" : "false", ds.showPanic ? "true" : "false",
+                     ds.mcpEnabled ? "true" : "false", ds.mcpToken);
 }
 
 // Persists the current deviceSettings() state - called only from the

@@ -80,8 +80,9 @@ uint32_t i2c_bus_frequency_hz(int port) {
 esp_err_t init_nvs() {
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
+        ESP_LOGW(TAG, "NVS layout unusable (%s): erasing it, all settings kept there are lost", esp_err_to_name(err));
+        err = nvs_flash_erase(); // a failure is reported, not fatal: the device runs without stored settings
+        if (err == ESP_OK) err = nvs_flash_init();
     }
     return err;
 }
@@ -115,9 +116,11 @@ esp_err_t init_i2c1(int sda, int scl, uint32_t hz) {
 }
 
 esp_err_t init() {
+    // A failed I2C0 is returned at the end: the rest of the board is set up all the same.
+    esp_err_t result = ESP_OK;
 #if defined(CONFIG_APP_ENABLE_I2C0)
-    const esp_err_t i2c0_err = init_i2c_bus(0, CONFIG_I2C0_PIN_SDA, CONFIG_I2C0_PIN_SCL);
-    if (i2c0_err != ESP_OK) return i2c0_err;
+    result = init_i2c_bus(0, CONFIG_I2C0_PIN_SDA, CONFIG_I2C0_PIN_SCL);
+    if (result != ESP_OK) s_i2c_bus_handle[0] = nullptr;
 #endif
 
 #if defined(CONFIG_BOARD_CROWPANEL_5INCH)
@@ -156,7 +159,7 @@ esp_err_t init() {
     }
 #endif
 
-    return ESP_OK;
+    return result;
 }
 
 #if defined(CONFIG_BOARD_CROWPANEL_5INCH)

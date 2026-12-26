@@ -1,0 +1,11 @@
+<h2>Wofür es da ist</h2>
+<p>Macht aus dem Überschreiten einer Schwelle einen einzelnen 10-V-Trigger mit fester Länge. Ein Eingang, der dauerhaft high bleibt, löst nur einmal aus. Der Eingang muss erst wieder auf die Schwelle oder darunter fallen, bevor er erneut auslösen kann.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">In</span> — löst aus, wenn das Signal über die Schwelle steigt.</li>
+<li><span class="port-label">Threshold</span> — eine Steuerspannung (CV) von 0–10 V legt die Schwelle direkt fest. Ohne Kabel bestimmt sie der Schieberegler (Standard 5 V).</li>
+</ul>
+<h2>Ausgang</h2>
+<p><span class="port-label">Trigger</span> — 10 V während des Triggers, sonst 0 V.</p>
+<h2>Einstellungen</h2>
+<p>Per Doppelklick auf den Körper des Nodes stellst du Trigger Duration von 1 bis 60000 ms ein (Standard 10 ms). Überschreitungen während eines laufenden Triggers werden ignoriert; sie verlängern seine Dauer nicht. Änderungen der Dauer gelten ab dem nächsten Trigger. Die Einstellungen werden mit dem Preset gespeichert.</p>

@@ -68,7 +68,7 @@ idf.py monitor
 
 `python flash_all.py [<COM-Port>]` builds and writes everything in one go: P4 firmware, C6 co-processor firmware, web editor and the LittleFS data (presets, FM8 banks) from `littlefs_data/`. **Presets, samples and SoundFonts saved on the board are replaced**; settings (NVS) are kept. To update a board without touching its data, use `idf.py flash` and `python flashweb.py`.
 
-A board flashed with version 0.45 or older has another memory layout. `python tools/migrate_partitions.py [<COM-Port>]` moves it to the current one and keeps presets, samples and settings; it first saves the whole flash to a backup folder.
+A board flashed with version 0.44 or older has another memory layout. `python tools/migrate_partitions.py [<COM-Port>]` moves it to the current one and keeps presets, samples and settings; it first saves the whole flash to a backup folder.
 
 `python tools/deploy.py` builds the same merged image as in option A for the board chosen in menuconfig (`build/EspressiveSynths-<board>.bin`). `python tools/deploy.py --all` builds release images for all boards except Custom; the JC boards exist with both ESP32-P4 silicon generations and get one image each (`<board>_v1`, `<board>_v3`), because an image built for v3.x does not boot on a v1.x chip and vice versa. Both also write `build/espressynth-<image>-<version>.update` for the browser update below.
 
@@ -76,7 +76,7 @@ On boards with an ESP32-C6 co-processor, the C6 firmware is built from `coproces
 
 ### Update from the browser
 
-Once a board has the memory layout with two firmware slots (every version after 0.45), it no longer needs a cable: open **Settings > Update** in the web editor and choose an `.update` file, or click **Check jolabi.de**. Firmware and web files are written to the unused slot while the current version keeps running, the sound is off meanwhile, and the device restarts on its own. Presets, samples and settings stay. If the new version does not start properly, the device goes back to the old one by itself; **Back to …** does the same by hand.
+Once a board has the memory layout with two firmware slots (version 0.45 and later), it no longer needs a cable: open **Settings > Update** in the web editor and choose an `.update` file, or click **Check jolabi.de**. Firmware and web files are written to the unused slot while the current version keeps running, the sound is off meanwhile, and the device restarts on its own. Presets, samples and settings stay. If the new version does not start properly, the device goes back to the old one by itself; **Back to …** does the same by hand.
 
 The co-processor firmware is part of the file and is only replaced when its ESP-Hosted version changes. After such an update, going back to the previous version may need a cable. Anyone in your network can open the editor and therefore install an update, there is no password yet.
 
@@ -199,7 +199,7 @@ ESP32P4_Espressynth/
 ├── littlefs_data/       seed data: presets, FM8 banks, samples, soundfonts
 ├── coprocessor_fw/      ESP32-C6 co-processor firmware
 ├── eezstudio/           former EEZ Studio layout of the touch UI (reference only, not compiled)
-├── tools/               deploy.py, latency test, audio engine parity tests
+├── tools/               deploy.py, latency test, run_tests.mjs with all tests
 ├── documentation/       guides, board data sheets, website
 └── partitions.csv       16 MB flash: two app slots with their web files, slave_fw, littlefs
 ```
@@ -208,12 +208,20 @@ The firmware is split by feature. Time-critical audio and USB data paths run on 
 
 ## Tests
 
-`tools/audio_engine_parity` checks the browser preview engine against the firmware's node formulas. It renders offline in headless Chromium, so it needs no speakers:
-
 ```powershell
-npm install playwright
-node tools/audio_engine_parity/run.mjs
+npm install --prefix tools
+npx --prefix tools playwright install chromium
+node tools/run_tests.mjs            # everything
+node tools/run_tests.mjs native     # only the files with "native" in their name
 ```
+
+The tests are in `tools/audio_engine_parity`:
+
+- `run.mjs` checks the browser preview engine against the firmware's node formulas. It renders offline in headless Chromium, so it needs no speakers.
+- `*-native.test.mjs` compile parts of the firmware for the PC and run them. They need a C++ compiler (Visual Studio Build Tools on Windows, `c++` elsewhere).
+- `*-ui.test.mjs` open the web editor in headless Chromium against a simulated device.
+
+GitHub Actions runs the tests and a firmware build on every push (`.github/workflows/ci.yml`).
 
 ## Documentation
 

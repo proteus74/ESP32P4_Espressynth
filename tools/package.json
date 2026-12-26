@@ -1,0 +1,11 @@
+{
+  "name": "espressynth-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node run_tests.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.57.0"
+  }
+}

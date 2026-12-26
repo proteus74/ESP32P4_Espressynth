@@ -49,7 +49,10 @@ struct Ui {
     lv_obj_t *save;             // saves the Knob/Button changes
     lv_obj_t *play;             // sidebar button of the play page
     lv_obj_t *transport;        // Play/Stop
-    lv_obj_t *crash; // button on the settings page
+    lv_obj_t *panic, *show_panic; // sidebar button and the switch on the settings page that hides it
+    lv_obj_t *crash, *hotspot, *access, *record; // buttons on the settings page
+    lv_obj_t *battery; // status bar
+    lv_obj_t *display_page, *brightness, *brightness_value, *dim_after;
     lv_obj_t *bpm, *volume_label, *volume, *midi, *ip, *voices, *underruns, *psram, *sysram;
     lv_obj_t *core_label[2], *core_bar[2];
     lv_obj_t *autosave, *wifi, *wifi_status, *midi_page, *clock_page, *panel_page, *panel_topic, *ssid, *password, *keyboard;
@@ -120,8 +123,8 @@ void clear_page_cache()
     s_tabs_fetching = false;
 }
 
-enum class DataKind : uint8_t { Page, Tabs, Presets, File, PlaySettings };
-constexpr unsigned kDataKinds = 5;
+enum class DataKind : uint8_t { Page, Tabs, Presets, File, PlaySettings, Battery };
+constexpr unsigned kDataKinds = 6;
 struct DataRequest {
     DataKind kind;
     uint32_t generation;
@@ -134,6 +137,8 @@ struct DataResult {
     void *data;
 };
 QueueHandle_t s_data_requests = nullptr, s_data_results = nullptr;
+std::atomic<int> s_battery{-1}; // percent, +kBatteryCharging; -1 = no battery. Written by the worker (I2C)
+constexpr int kBatteryCharging = 256;
 std::atomic<uint32_t> s_data_generation[kDataKinds]{};
 DataRequest s_pending_data[kDataKinds]{};
 bool s_data_pending[kDataKinds]{};
@@ -187,6 +192,11 @@ void data_worker(void *)
         if (request.kind == DataKind::PlaySettings) {
             if (auto *settings = s_play_to_store.exchange(nullptr))
                 ui_play_settings_store(reinterpret_cast<char *>(settings), sizeof(*settings));
+            continue;
+        }
+        if (request.kind == DataKind::Battery) {
+            UiBattery battery{};
+            s_battery = ui_battery_read(&battery) ? battery.percent + (battery.charging ? kBatteryCharging : 0) : -1;
             continue;
         }
         const size_t size = request.kind == DataKind::Page ? sizeof(UiPageControls)
@@ -1144,6 +1154,20 @@ void action_autosave_changed(lv_event_t *)
 }
 
 void action_open_settings(lv_event_t *) { ui_screen_load(ui.settings); }
+
+void set_hidden(lv_obj_t *obj, bool hidden)
+{
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) != hidden) lv_obj_set_flag(obj, LV_OBJ_FLAG_HIDDEN, hidden);
+}
+
+// The setting can change in the web UI too.
+void panic_tick()
+{
+    const bool visible = ui_panic_visible();
+    set_hidden(ui.panic, !visible);
+    if (lv_obj_has_state(ui.show_panic, LV_STATE_CHECKED) != visible)
+        lv_obj_set_state(ui.show_panic, LV_STATE_CHECKED, visible);
+}
 void action_close_settings(lv_event_t *) { ui_screen_load(ui.main); }
 
 void action_open_wifi(lv_event_t *)
@@ -1492,6 +1516,22 @@ void action_open_crash(lv_event_t *)
     ui_popup_show(box);
 }
 
+// A message above the status bar for a few seconds; a tap closes it and does `action`.
+void show_hint(const char *text, lv_event_cb_t action)
+{
+    static lv_obj_t *hints = nullptr; // several stand above each other
+    if (hints == nullptr) {
+        hints = ui_flex(lv_layer_top(), LV_FLEX_FLOW_COLUMN, 8);
+        lv_obj_align(hints, LV_ALIGN_BOTTOM_MID, 0, -kStatusHeight - 8);
+    }
+    lv_obj_t *hint = ui_button(hints, text, &lv_font_montserrat_16);
+    lv_obj_set_size(hint, LV_SIZE_CONTENT, 44);
+    lv_obj_set_style_pad_hor(hint, 16, 0);
+    lv_obj_add_event_cb(hint, [](lv_event_t *e) { lv_obj_delete_async(lv_event_get_target_obj(e)); }, LV_EVENT_CLICKED, nullptr);
+    if (action != nullptr) lv_obj_add_event_cb(hint, action, LV_EVENT_CLICKED, nullptr);
+    lv_obj_delete_delayed(hint, 10000);
+}
+
 // Once after the start that followed a crash; a tap opens the details.
 void show_crash_hint()
 {
@@ -1499,15 +1539,176 @@ void show_crash_hint()
     if (!ui_crash_report(&crash) || !crash.fresh) return;
     char text[128];
     snprintf(text, sizeof(text), LV_SYMBOL_WARNING "  %s. Tap for details.", crash.title);
-    lv_obj_t *hint = ui_button(lv_layer_top(), text, &lv_font_montserrat_16);
-    lv_obj_set_size(hint, LV_SIZE_CONTENT, 44);
-    lv_obj_set_style_pad_hor(hint, 16, 0);
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -kStatusHeight - 8);
-    lv_obj_add_event_cb(hint, [](lv_event_t *e) {
-        lv_obj_delete_async(lv_event_get_target_obj(e));
-        action_open_crash(nullptr);
-    }, LV_EVENT_CLICKED, nullptr);
-    lv_obj_delete_delayed(hint, 10000);
+    show_hint(text, action_open_crash);
+}
+
+// ---- Setup hotspot ----
+
+// Text for the "WIFI:" QR code phones read; some characters have to be escaped.
+void append_wifi_qr(char *out, size_t size, const char *text)
+{
+    size_t length = strlen(out);
+    for (; *text != '\0' && length + 2 < size; ++text) {
+        if (strchr("\\;,:\"", *text) != nullptr) out[length++] = '\\';
+        out[length++] = *text;
+    }
+    out[length] = '\0';
+}
+
+void action_open_hotspot(lv_event_t *)
+{
+    char ssid[33] = {}, password[65] = {};
+    if (!ui_hotspot(ssid, sizeof(ssid), password, sizeof(password))) return; // closed meanwhile
+    lv_obj_t *box = create_popup("Hotspot", true);
+    lv_obj_t *row = ui_flex(lv_msgbox_get_content(box), LV_FLEX_FLOW_ROW, 20);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+
+    char code[256];
+    snprintf(code, sizeof(code), "WIFI:T:%s;S:", password[0] != '\0' ? "WPA" : "nopass");
+    append_wifi_qr(code, sizeof(code), ssid);
+    if (password[0] != '\0') {
+        strlcat(code, ";P:", sizeof(code));
+        append_wifi_qr(code, sizeof(code), password);
+    }
+    strlcat(code, ";;", sizeof(code));
+    lv_obj_t *qr = lv_qrcode_create(row);
+    lv_qrcode_set_size(qr, 200);
+    lv_qrcode_set_dark_color(qr, lv_color_black());
+    lv_qrcode_set_light_color(qr, lv_color_white());
+    lv_qrcode_set_quiet_zone(qr, true);
+    lv_qrcode_set_data(qr, code);
+
+    lv_obj_t *texts = ui_flex(row, LV_FLEX_FLOW_COLUMN, 2, LV_FLEX_ALIGN_START);
+    lv_obj_set_height(texts, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(texts, 1);
+    const auto field = [texts](const char *caption, const char *value, const lv_font_t *font) {
+        lv_obj_set_style_text_color(ui_label(texts, caption, &lv_font_montserrat_16), UI_C_DIM, 0);
+        lv_obj_t *label = ui_label(texts, value, font);
+        lv_obj_set_width(label, LV_PCT(100)); // long names wrap
+        lv_obj_set_style_margin_bottom(label, 10, 0);
+    };
+    field("Network", ssid, &lv_font_montserrat_18);
+    field("Password", password[0] != '\0' ? password : "None", &lv_font_montserrat_24);
+    field("Setup", "Scan the code or join by hand. The setup page then opens by itself.", &lv_font_montserrat_16);
+    ui_popup_show(box);
+}
+
+// The hotspot opens by itself when no known network is in reach: say so once each time.
+void hotspot_tick()
+{
+    static bool shown = false;
+    const bool active = ui_hotspot(nullptr, 0, nullptr, 0);
+    if (active && !shown) show_hint(LV_SYMBOL_WIFI "  Hotspot opened. Tap for its name and password.", action_open_hotspot);
+    shown = active;
+    set_hidden(ui.hotspot, !active);
+}
+
+// ---- Device password ----
+
+// Whoever stands in front of the device may remove a forgotten password.
+void action_open_access(lv_event_t *)
+{
+    lv_obj_t *box = create_popup("Device password", true);
+    lv_obj_t *text = ui_label(lv_msgbox_get_content(box), "The browser asks for a password. Forgotten? Remove it here and set "
+                              "a new one in the browser.", &lv_font_montserrat_18);
+    lv_obj_set_width(text, LV_PCT(100));
+    lv_obj_t *remove = ui_button(lv_msgbox_get_content(box), "Remove the password", &lv_font_montserrat_18);
+    lv_obj_set_size(remove, 300, 48);
+    lv_obj_add_event_cb(remove, [](lv_event_t *e) {
+        lv_obj_t *button = lv_event_get_target_obj(e);
+        if (!lv_obj_has_state(button, LV_STATE_CHECKED)) { // the second tap does it
+            lv_obj_add_state(button, LV_STATE_CHECKED);
+            lv_label_set_text(lv_obj_get_child(button, 0), "Tap again to remove");
+            return;
+        }
+        ui_device_password_clear();
+        ui_popup_close_async(static_cast<lv_obj_t *>(lv_event_get_user_data(e)));
+    }, LV_EVENT_CLICKED, box);
+    ui_popup_show(box);
+}
+
+// ---- Battery ----
+
+void battery_tick()
+{
+    constexpr int kLow = 10; // percent
+    static int64_t next_us = 0;
+    static bool warned = false;
+    if (const int64_t now_us = esp_timer_get_time(); now_us >= next_us) {
+        next_us = now_us + 10000000;
+        request_data(DataKind::Battery);
+    }
+    const int battery = s_battery;
+    set_hidden(ui.battery, battery < 0);
+    if (battery < 0) return;
+    const bool charging = battery >= kBatteryCharging;
+    const int percent = battery % kBatteryCharging;
+    const char *symbol = charging ? LV_SYMBOL_CHARGE : percent > 80 ? LV_SYMBOL_BATTERY_FULL : percent > 55 ? LV_SYMBOL_BATTERY_3
+                       : percent > 30 ? LV_SYMBOL_BATTERY_2 : percent > kLow ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
+    set_label_fmt(ui.battery, "%s %d%%", symbol, percent);
+    const bool low = !charging && percent <= kLow;
+    if (lv_obj_has_state(ui.battery, LV_STATE_CHECKED) != low) lv_obj_set_state(ui.battery, LV_STATE_CHECKED, low);
+    if (low && !warned) show_hint(LV_SYMBOL_BATTERY_EMPTY "  Battery almost empty. Save your changes.", nullptr);
+    warned = low || (warned && !charging && percent <= kLow + 5); // no second hint around the limit
+}
+
+// ---- Recording to the SD card ----
+
+void action_record(lv_event_t *)
+{
+    if (!ui_record_toggle()) show_hint(LV_SYMBOL_WARNING "  Recording could not be started.", nullptr);
+}
+
+void record_tick()
+{
+    UiRecord record{};
+    ui_record_state(&record);
+    set_hidden(ui.record, !record.available);
+    if (lv_obj_has_state(ui.record, LV_STATE_CHECKED) != record.recording)
+        lv_obj_set_state(ui.record, LV_STATE_CHECKED, record.recording);
+    lv_obj_t *label = lv_obj_get_child(ui.record, 0);
+    if (record.recording) set_label_fmt(label, LV_SYMBOL_STOP "  Stop %02lu:%02lu", static_cast<unsigned long>(record.seconds / 60),
+                                        static_cast<unsigned long>(record.seconds % 60));
+    else set_label_text(label, LV_SYMBOL_SD_CARD "  Record");
+}
+
+// ---- Display ----
+
+constexpr int kDimMinutes[] = {0, 1, 2, 5, 10, 30, 60}; // 0 = never
+
+void show_dim_after(int minutes)
+{
+    if (minutes == 0) lv_label_set_text(ui.dim_after, "Never");
+    else lv_label_set_text_fmt(ui.dim_after, "%d min", minutes);
+}
+
+void action_dim_step(lv_event_t *e)
+{
+    const int current = ui_dim_after(), count = static_cast<int>(std::size(kDimMinutes));
+    int index = 0;
+    while (index + 1 < count && kDimMinutes[index + 1] <= current) ++index;
+    const int next = std::clamp(index + static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e))), 0, count - 1);
+    ui_dim_after_set(kDimMinutes[next]);
+    show_dim_after(kDimMinutes[next]);
+}
+
+void action_brightness(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_VALUE_CHANGED && code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST) return;
+    const int percent = static_cast<int>(lv_slider_get_value(ui.brightness));
+    ui_brightness_set(percent, code != LV_EVENT_VALUE_CHANGED);
+    set_label_fmt(ui.brightness_value, "%d%%", percent);
+}
+
+void action_open_display(lv_event_t *)
+{
+    if (ui.brightness != nullptr) {
+        lv_slider_set_value(ui.brightness, ui_brightness(), LV_ANIM_OFF);
+        set_label_fmt(ui.brightness_value, "%d%%", ui_brightness());
+    }
+    show_dim_after(ui_dim_after());
+    ui_screen_load(ui.display_page);
 }
 
 // Only while the settings page is shown: follow the Autosave setting (it can change in the
@@ -1518,8 +1719,9 @@ void settings_tick()
     const bool autosave = ui_autosave_get();
     if (lv_obj_has_state(ui.autosave, LV_STATE_CHECKED) != autosave)
         lv_obj_set_state(ui.autosave, LV_STATE_CHECKED, autosave);
-    const bool no_crash = !ui_crash_report(nullptr);
-    if (lv_obj_has_flag(ui.crash, LV_OBJ_FLAG_HIDDEN) != no_crash) lv_obj_set_flag(ui.crash, LV_OBJ_FLAG_HIDDEN, no_crash);
+    set_hidden(ui.crash, !ui_crash_report(nullptr));
+    set_hidden(ui.access, !ui_device_password_set());
+    record_tick();
     ble_tick();
 }
 
@@ -1588,6 +1790,9 @@ void timer_callback(lv_timer_t *)
     clock_tick();
     panel_tick();
     step_page_tick();
+    panic_tick();
+    hotspot_tick();
+    battery_tick();
     NoteSurfaceView::tick();
     ui_popup_tick();
 }
@@ -1752,13 +1957,13 @@ void build_main_screen()
     side_button(sidebar, LV_SYMBOL_SETTINGS, action_open_settings);
     ui.transport = side_button(sidebar, LV_SYMBOL_PLAY, action_transport);
     lv_obj_set_width(ui.transport, LV_PCT(100));
-    lv_obj_t *panic = side_button(sidebar, "", action_panic);
-    lv_obj_set_width(panic, LV_PCT(100));
-    lv_obj_add_flag(panic, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_align(panic, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(panic, UI_C_PANIC, 0);
-    lv_obj_set_style_border_color(panic, lv_color_hex(0x7a1010), 0);
-    draw_scream(panic);
+    ui.panic = side_button(sidebar, "", action_panic);
+    lv_obj_set_width(ui.panic, LV_PCT(100));
+    lv_obj_add_flag(ui.panic, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_align(ui.panic, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(ui.panic, UI_C_PANIC, 0);
+    lv_obj_set_style_border_color(ui.panic, lv_color_hex(0x7a1010), 0);
+    draw_scream(ui.panic);
 
     // Content window: the page controls, or (with its title bar) the preset list.
     ui.window = lv_win_create(ui.main);
@@ -1848,6 +2053,9 @@ void build_main_screen()
         ui.core_label[core] = ui_line(row, &lv_font_montserrat_12, 53, LV_TEXT_ALIGN_RIGHT);
         ui.core_bar[core] = status_meter(row, 52);
     }
+    ui.battery = ui_line(status, &lv_font_montserrat_12, 60, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_set_style_text_color(ui.battery, UI_C_PANIC, LV_STATE_CHECKED); // almost empty
+    lv_obj_add_flag(ui.battery, LV_OBJ_FLAG_HIDDEN);
 }
 
 // One settings line: right-aligned caption, then whatever the caller adds.
@@ -1856,7 +2064,7 @@ lv_obj_t *settings_row(lv_obj_t *body, const char *caption)
     lv_obj_t *row = ui_flex(body, LV_FLEX_FLOW_ROW, 8);
     lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_t *label = ui_label(row, caption, &lv_font_montserrat_24);
-    lv_obj_set_width(label, 150);
+    lv_obj_set_width(label, 170);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_RIGHT, 0);
     return row;
 }
@@ -2114,6 +2322,34 @@ void build_clock_screen()
     }, LV_EVENT_CLICKED, nullptr);
 }
 
+void build_display_screen()
+{
+    lv_obj_t *body = settings_screen(ui.display_page, "Display", [](lv_event_t *) { ui_screen_load(ui.settings); },
+                                     ui.height - kTitleBarHeight);
+    lv_obj_set_style_pad_row(body, 24, 0);
+    if (ui_brightness() >= 0) {
+        lv_obj_t *row = settings_row(body, "Brightness:");
+        ui.brightness = lv_slider_create(row);
+        lv_slider_set_range(ui.brightness, 5, 100);
+        lv_obj_set_flex_grow(ui.brightness, 1);
+        lv_obj_set_height(ui.brightness, 16);
+        lv_obj_set_ext_click_area(ui.brightness, 20);
+        lv_obj_set_style_pad_column(row, 20, 0); // room for the knob at both ends
+        lv_obj_add_event_cb(ui.brightness, action_brightness, LV_EVENT_ALL, nullptr);
+        ui.brightness_value = ui_line(row, &lv_font_montserrat_18, 60);
+    }
+    lv_obj_t *row = settings_row(body, "Dim after:");
+    lv_obj_set_style_pad_column(row, 20, 0);
+    const auto step = [row](const char *symbol, intptr_t by) {
+        lv_obj_t *button = ui_button(row, symbol, &lv_font_montserrat_18);
+        lv_obj_set_size(button, 64, 48);
+        lv_obj_add_event_cb(button, action_dim_step, LV_EVENT_CLICKED, reinterpret_cast<void *>(by));
+    };
+    step(LV_SYMBOL_MINUS, -1);
+    ui.dim_after = ui_line(row, &lv_font_montserrat_18, 80, LV_TEXT_ALIGN_CENTER);
+    step(LV_SYMBOL_PLUS, 1);
+}
+
 // Overview: what is set with one tap, then a button for every topic of its own.
 void build_settings_screen()
 {
@@ -2123,13 +2359,24 @@ void build_settings_screen()
     ui.autosave = lv_switch_create(autosave);
     lv_obj_set_size(ui.autosave, 60, 30);
     lv_obj_add_event_cb(ui.autosave, action_autosave_changed, LV_EVENT_VALUE_CHANGED, nullptr);
+    ui.show_panic = lv_switch_create(settings_row(body, "Panic button:"));
+    lv_obj_set_size(ui.show_panic, 60, 30);
+    lv_obj_add_event_cb(ui.show_panic, [](lv_event_t *) {
+        ui_panic_visible_set(lv_obj_has_state(ui.show_panic, LV_STATE_CHECKED));
+    }, LV_EVENT_VALUE_CHANGED, nullptr);
 
     lv_obj_t *topics = ui_flex(body, LV_FLEX_FLOW_ROW_WRAP, 12);
     lv_obj_set_size(topics, LV_PCT(100), LV_SIZE_CONTENT);
     const auto topic = [topics](const char *text, lv_event_cb_t action) {
         lv_obj_t *button = ui_button(topics, text, &lv_font_montserrat_24);
-        lv_obj_set_size(button, 244, 90);
+        lv_obj_set_size(button, 244, 80);
         lv_obj_add_event_cb(button, action, LV_EVENT_CLICKED, nullptr);
+        return button;
+    };
+    // Shown by the ticks while there is something to do.
+    const auto hidden_topic = [topic](const char *text, lv_event_cb_t action) {
+        lv_obj_t *button = topic(text, action);
+        lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
         return button;
     };
     if (ui_wifi_available()) {
@@ -2143,11 +2390,16 @@ void build_settings_screen()
         build_clock_screen();
         topic(LV_SYMBOL_LOOP "  MIDI & Clock", action_open_clock);
     }
+    if (ui_dim_after() >= 0) {
+        build_display_screen();
+        topic(LV_SYMBOL_EYE_OPEN "  Display", action_open_display);
+    }
     build_panel_screen();
-    ui.panel_topic = topic(LV_SYMBOL_SETTINGS "  Panel", action_open_panel);
-    lv_obj_add_flag(ui.panel_topic, LV_OBJ_FLAG_HIDDEN);
-    ui.crash = topic(LV_SYMBOL_WARNING "  Last crash", action_open_crash);
-    lv_obj_add_flag(ui.crash, LV_OBJ_FLAG_HIDDEN);
+    ui.panel_topic = hidden_topic(LV_SYMBOL_SETTINGS "  Panel", action_open_panel);
+    ui.record = hidden_topic(LV_SYMBOL_SD_CARD "  Record", action_record);
+    ui.hotspot = hidden_topic(LV_SYMBOL_WIFI "  Hotspot", action_open_hotspot);
+    ui.access = hidden_topic(LV_SYMBOL_KEYBOARD "  Password", action_open_access);
+    ui.crash = hidden_topic(LV_SYMBOL_WARNING "  Last crash", action_open_crash);
 }
 
 } // namespace

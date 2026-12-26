@@ -1,0 +1,15 @@
+<h2>Wofür es da ist</h2>
+<p>Ein Step-Sequencer mit 8 Spuren für Rhythmen — ein klassisches Raster im Stil einer Drum Machine, in
+dem jede der acht Spuren ihren eigenen Trigger auslöst. So programmierst du Kick, Snare, Hi-Hats und
+mehr, und jede Spur steuert ihren eigenen Drum- oder Percussion-Sound.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Trigger</span> — schaltet das Pattern mit jedem Impuls einen Schritt weiter (von einem Clock-Node patchen oder das BPM-Timing nutzen).</li>
+<li><span class="port-label">BPM</span> — nimmt das Tempo direkt entgegen (120 bedeutet 120 BPM), zum Beispiel vom BPM-Ausgang von Clock. Ohne Kabel liefert die Master Clock das Tempo. Erzeugt vier Schritte pro Schlag, solange Trigger nicht verbunden ist; ein verbundener Trigger steuert die einzelnen Schritte.</li>
+<li><span class="port-label">Gate</span> — startet/stoppt den ganzen Sequencer.</li>
+<li><span class="port-label">Pattern</span> — wählt, welches gespeicherte Pattern gerade spielt.</li>
+<li><span class="port-label">Switch at End</span> — springt automatisch zu einem anderen Pattern, sobald das aktuelle zu Ende ist, um Arrangements im Song-Stil zu bauen.</li>
+</ul>
+<h2>Ausgänge</h2>
+<p>Für jede der acht Spuren: <span class="port-label">T1–T8</span> (ein Trigger-Impuls, wenn der Schritt dieser Spur auslöst — verbinde ihn mit dem Gate einer Drum-Stimme) und <span class="port-label">V1–V8</span> (die Velocity dieses Schritts als Steuerspannung (CV), für Dynamik von Schlag zu Schlag).</p>
+<p>Jede Spur hat ihre eigene Länge für den Trigger-Impuls, angezeigt in Millisekunden rechts neben dem Raster. Klick auf den Wert, um ihn in einem Popup zu ändern. Neue Spuren starten mit 50 ms; die Impulslängen werden mit dem Preset gespeichert und gelten für alle seine Patterns.</p>

@@ -123,6 +123,8 @@ CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_36=y
 CONFIG_LV_FONT_MONTSERRAT_40=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
+# Joining the setup hotspot from the display
+CONFIG_LV_USE_QRCODE=y
 
 # --- Boot splash screen (main/features/display/display_lvgl.hpp): the embedded splash PNG is
 # decoded via LVGL's bundled lodepng, read through a stdio-backed LVGL filesystem driver
@@ -162,6 +164,13 @@ CONFIG_LV_MEM_SIZE_KILOBYTES=1024
 # main/features/web/web_server.hpp's begin()), which is otherwise capped by this ceiling. ---
 CONFIG_HTTPD_WS_SUPPORT=y
 CONFIG_LWIP_MAX_SOCKETS=16
+# cJSON recurses per level: 1000 (default) overflows the 8 KB stack of the web server task with one
+# hostile frame. Real presets nest 11 deep, a backup a few more.
+CONFIG_CJSON_NESTING_LIMIT=32
+# Rejected uploads are drained in steps of this size (default 32).
+CONFIG_HTTPD_PURGE_BUF_LEN=512
+# The WebSocket is refused before the handshake when the request is not allowed (web/guard.hpp).
+CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT=y
 
 # P4 memory audit: keep three central connections, bonding and MTU 256.
 # Dynamic NimBLE data uses PSRAM; fixed pool and Hosted queue limits tested separately.

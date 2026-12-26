@@ -1062,6 +1062,15 @@ public:
 
     uint32_t capacitySamples() const { return length_; }
 
+    // Silences the line. A long line in PSRAM takes milliseconds: only for fault recovery.
+    void clear()
+    {
+        if (buffer_ != nullptr)
+        {
+            memset(buffer_, 0, static_cast<size_t>(length_) * sizeof(float));
+        }
+    }
+
     // Raw ring access for hot loops that keep their own local copy of the write index for a
     // whole block (see nodes/ReverbNode.h) - write the index back with setWriteIndex().
     float *data() { return buffer_; }
@@ -1125,6 +1134,8 @@ public:
 
     // Fully released: process() on silence is a no-op, so a caller may skip it.
     bool idle() const { return smoothedGain_ == 1.0f; }
+
+    void reset() { smoothedGain_ = 1.0f; }
 
 private:
     float smoothedGain_ = 1.0f;

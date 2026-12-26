@@ -1,0 +1,33 @@
+<h2>Wofür es da ist</h2>
+<p>Ein Modulator wie der LFO, aber seine Wellenform ist eine <strong>Wavetable</strong>: eine Reihe aus
+bis zu 16 selbst gezeichneten Single-Cycle-Wellenformen mit je 128 Schritten, zwischen denen der Regler
+<span class="port-label">Morph</span> überblendet. Zwischen den Schritten wird der Wert interpoliert,
+sodass selbst ein sehr langsamer Zyklus weich gleitet, statt zu springen.
+Nutze den Node für Bewegungen, die dir keine feste LFO-Form liefern kann — gestufte Muster, schiefe
+Schwellbewegungen oder Formen, die beim Abspielen langsam ihren Charakter ändern.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Rate</span> — wie schnell der Zyklus läuft. Mit einem Doppelklick auf den Node legst du die maximale Rate fest, auf die der Bereich 0–10&nbsp;V abgebildet wird.</li>
+<li><span class="port-label">Morph</span> — die Position in der Wavetable: 0&nbsp;V = erster Slot, 10&nbsp;V = letzter Slot, dazwischen werden die benachbarten Slots überblendet. Verbinde einen LFO oder eine Hüllkurve, um automatisch durch die Tabelle zu fahren.</li>
+<li><span class="port-label">Reset</span> — ein Trigger-Eingang, der den Zyklus wieder von vorn startet; praktisch, um ihn mit einer neuen Note zu synchronisieren.</li>
+<li><span class="port-label">One Shot</span> — durchläuft die Form einmal pro Reset, statt sie in Schleife zu wiederholen.</li>
+<li><span class="port-label">Global</span> — lässt alle Stimmen einen gemeinsamen Wavetable-Modulator nutzen, statt dass jede Stimme ihren eigenen laufen lässt.</li>
+<li><span class="port-label">Gain</span> — wie groß der Ausschlag ist (0–10&nbsp;V).</li>
+</ul>
+<h2>Vorschau und Editor</h2>
+<p>Die kleine Vorschau zeigt die Wellenform an der aktuellen Morph-Position; eine Linie markiert, wo im
+Zyklus sie sich gerade befindet. Klicke darauf oder auf <strong>Edit</strong>, um den Editor zu öffnen:</p>
+<ul>
+<li><strong>Slots</strong> — die Leiste oben enthält die Wellenformen in Morph-Reihenfolge. <strong>+</strong> fügt eine Kopie des gewählten Slots hinzu, <strong>−</strong> entfernt ihn.</li>
+<li><strong>Presets</strong> — Sine, Saw, Square und Triangle füllen den gewählten Slot als Ausgangspunkt.</li>
+<li><strong>Freehand</strong> — zeichne die Wellenform direkt mit Maus, Stift oder Finger.</li>
+<li><strong>Harmonics</strong> — baue den Slot additiv auf: Jeder Balken ist der Pegel einer Harmonischen (über der Linie positiv, darunter invertiert).</li>
+<li><strong>Cycle</strong> — wie lange ein Durchlauf durch die 128 Schritte dauert, in Sekunden (die Zeitachse unter der Zeichnung zeigt es). Das stellt die Rate des Nodes ein (Rate = 1 / Cycle); wenn du Rate später herunterdrehst, wird dieselbe Form einfach gestreckt und zwischen den Schritten interpoliert.</li>
+<li><strong>Snap to Zero</strong> — schneidet die Wellenform an den Nulldurchgängen ab, die ihrem Anfang und ihrem Ende am nächsten liegen, und streckt sie wieder auf die volle Länge, damit es am Loop-Punkt nicht knackt. Solange es eingeschaltet ist, wird es nach jeder Bearbeitung erneut angewendet.</li>
+</ul>
+<p>Alles, was du zeichnest, ist sofort zu hören — in der Browser-Vorschau und auf dem Gerät — noch
+bevor du <strong>Apply</strong> drückst. <strong>Apply</strong> behält die neue Tabelle,
+<strong>Cancel</strong> holt die vorherige zurück. Dauerhaft gespeichert wird die Tabelle, wenn du das
+Preset speicherst — bis dahin steckt sie nur im laufenden Sound.</p>
+<h2>Ausgang</h2>
+<p><span class="port-label">Out</span> — die Steuerspannung (CV) der Modulation (0 V bis zur Gain-Einstellung).</p>

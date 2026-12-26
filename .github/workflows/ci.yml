@@ -1,0 +1,45 @@
+# Builds the firmware from a fresh sdkconfig (sdkconfig.defaults, default board) and runs all tests.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # The native tests compile cJSON; managed_components/ is not in the repository.
+      - name: Fetch cJSON
+        run: |
+          version=$(awk '/^  espressif\/cjson:/ { found = 1 } found && /^    version:/ { print $2; exit }' dependencies.lock)
+          curl -fsSL -o /tmp/cjson.zip "https://components-file.espressif.com/components/espressif/cjson/$version/espressif__cjson-v${version/\~/_}.zip"
+          unzip -q /tmp/cjson.zip -d managed_components/espressif__cjson
+      - run: npm ci --prefix tools
+      - run: npx --prefix tools playwright install --with-deps chromium
+      - run: node tools/run_tests.mjs
+
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . "$IDF_PATH/export.sh"
+          idf.py build

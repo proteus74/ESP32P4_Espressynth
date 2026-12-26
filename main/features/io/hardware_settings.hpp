@@ -60,10 +60,17 @@ struct PdmMicSettings {
     int din = -1;
     int gain = 8; // digital, 1-64: a bare MEMS mic is quiet
 };
+// MIDI sockets (DIN or TRS) on a UART, 31250 baud (features/midi/uart_midi.hpp). The input needs an optocoupler.
+struct UartMidiSettings {
+    bool enabled = false;
+    int rx = -1; // -1 = no MIDI IN
+    int tx = -1; // -1 = no MIDI OUT
+};
 struct Settings {
     I2c1Settings i2c1;
     AudioChipSettings audio_chip;
     PdmMicSettings pdm_mic;
+    UartMidiSettings uart_midi;
     bool ads1115 = false;      // DFRobot CV module
     bool ads1115_pots = false; // plain ADS1115 module with pots (features/panel); same addresses, so never both
     bool gp8413 = false;
@@ -113,7 +120,7 @@ struct Claim {
     bool required;
     bool fixed;
 };
-constexpr int kMaxClaims = 10;
+constexpr int kMaxClaims = 12;
 
 // Every pin the enabled devices of `s` use, unset optional ones included.
 inline int claims(const Settings &s, Claim (&out)[kMaxClaims]) {
@@ -140,6 +147,10 @@ inline int claims(const Settings &s, Claim (&out)[kMaxClaims]) {
     if (s.pdm_mic.enabled) {
         out[n++] = {s.pdm_mic.clk, "PDM microphone", "CLK", true, true, kPdmMicFixed};
         out[n++] = {s.pdm_mic.din, "PDM microphone", "DATA", false, true, kPdmMicFixed};
+    }
+    if (s.uart_midi.enabled) {
+        out[n++] = {s.uart_midi.rx, "MIDI sockets", "IN", false, false, false};
+        out[n++] = {s.uart_midi.tx, "MIDI sockets", "OUT", true, false, false};
     }
     return n;
 }
@@ -237,6 +248,10 @@ inline bool validate(const Settings &s, int led_pin, char *error, size_t error_s
             return false;
         }
     }
+    if (s.uart_midi.enabled && s.uart_midi.rx < 0 && s.uart_midi.tx < 0) {
+        snprintf(error, error_size, "MIDI sockets: select a pin for IN or OUT");
+        return false;
+    }
     const AudioChipSettings &chip = s.audio_chip;
     if (chip.type == AudioChip::Wm8960 || chip.type == AudioChip::Es8388) {
         if (chip.i2c_port == 1 && !s.i2c1.enabled) {
@@ -315,6 +330,10 @@ inline cJSON *to_json(const Settings &s) {
     cJSON_AddNumberToObject(o, "clk", s.pdm_mic.clk);
     cJSON_AddNumberToObject(o, "din", s.pdm_mic.din);
     cJSON_AddNumberToObject(o, "gain", s.pdm_mic.gain);
+    o = cJSON_AddObjectToObject(root, "uartMidi");
+    cJSON_AddBoolToObject(o, "enabled", s.uart_midi.enabled);
+    cJSON_AddNumberToObject(o, "rx", s.uart_midi.rx);
+    cJSON_AddNumberToObject(o, "tx", s.uart_midi.tx);
     cJSON_AddBoolToObject(root, "ads1115", s.ads1115);
     cJSON_AddBoolToObject(root, "ads1115Pots", s.ads1115_pots);
     cJSON_AddBoolToObject(root, "gp8413", s.gp8413);
@@ -353,6 +372,8 @@ inline Settings from_json(const cJSON *root) {
     const int gain = json_int(o, "gain", 8);
     s.pdm_mic = {json_bool(o, "enabled"), json_int(o, "clk", -1), json_int(o, "din", -1),
                  gain < 1 ? 1 : gain > 64 ? 64 : gain};
+    o = cJSON_GetObjectItemCaseSensitive(root, "uartMidi");
+    s.uart_midi = {json_bool(o, "enabled"), json_int(o, "rx", -1), json_int(o, "tx", -1)};
     s.ads1115 = json_bool(root, "ads1115");
     s.ads1115_pots = !s.ads1115 && json_bool(root, "ads1115Pots");
     s.gp8413 = json_bool(root, "gp8413");
@@ -427,6 +448,16 @@ struct Status {
     esp_err_t speaker = ESP_ERR_NOT_FINISHED;
     esp_err_t audio_chip = ESP_ERR_NOT_FINISHED;
     esp_err_t pdm_mic = ESP_ERR_NOT_FINISHED;
+    esp_err_t uart_midi = ESP_ERR_NOT_FINISHED;
+    // Parts of the board itself. None of them stops the start when it fails (app_startup.hpp); ESP_ERR_NOT_FOUND =
+    // not connected, ESP_ERR_NOT_SUPPORTED = not in this firmware.
+    esp_err_t i2c0 = ESP_ERR_NOT_FINISHED;
+    esp_err_t display = ESP_ERR_NOT_SUPPORTED;
+    esp_err_t touch = ESP_ERR_NOT_SUPPORTED;
+    esp_err_t backlight = ESP_ERR_NOT_SUPPORTED;
+    esp_err_t onboard_codec = ESP_ERR_NOT_SUPPORTED;
+    esp_err_t usb_host = ESP_ERR_NOT_SUPPORTED;
+    esp_err_t console = ESP_ERR_NOT_SUPPORTED;
 };
 inline Status &status() {
     static Status s;

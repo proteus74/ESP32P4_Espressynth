@@ -1,0 +1,15 @@
+<h2>Wofür es da ist</h2>
+<p>Verfolgt die Lautstärke/Lautheit eines Audiosignals über die Zeit und macht daraus eine
+Steuerspannung (CV) — ungefähr die umgekehrte Richtung eines ADSR (der einen Klang formt): Dieser Node
+liest stattdessen die natürliche Dynamik eines Klangs und macht daraus eine steuerbare
+Modulationsquelle. Klassischer Einsatz: einem Drumloop oder Gesang folgen und mit dem Ergebnis ein
+Filter für ein Auto-Wah steuern oder einen anderen Sound ducken.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">In</span> — das Audiosignal, dem gefolgt wird.</li>
+<li><span class="port-label">Attack</span> — wie schnell er reagiert, wenn das Signal lauter wird.</li>
+<li><span class="port-label">Release</span> — wie schnell er wieder abfällt, wenn das Signal leiser wird.</li>
+<li><span class="port-label">PreGain</span> — verstärkt den Eingang vor der Auswertung, für leise Quellen.</li>
+</ul>
+<h2>Ausgang</h2>
+<p><span class="port-label">Out</span> — die verfolgte Lautheit als CV. Verbinde sie mit dem Cutoff eines Filters, einem Gain oder allem anderen, das auf die Dynamik des Eingangs reagieren soll.</p>

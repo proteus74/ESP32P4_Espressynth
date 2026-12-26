@@ -1,0 +1,32 @@
+<h2>Wofür es da ist</h2>
+<p>FM8 ist eine komplette FM-Synthesizer-Stimme mit 8 Operatoren in einem einzigen Node: acht
+Sinus-Operatoren, eine Modulationsmatrix (jeder Operator kann jeden anderen modulieren, auch sich
+selbst), pro Operator eine Hüllkurve im DX7-Stil und ein Audioausgang. Weil alles in einem Node
+steckt, braucht das viel weniger Speicher, als denselben Klang aus acht Oszillatoren und acht
+Hüllkurven zu bauen.</p>
+<h2>Bearbeiten und DX7-SysEx laden</h2>
+<p><b>Doppelklicke</b> auf den Node (oder klicke ihn mit der rechten Maustaste an), um den
+Patch-Editor zu öffnen. <b>Lade eine DX7-.syx-Datei</b> - eine einzelne Voice oder eine Bank mit 32
+Voices - und wähle eine Voice aus der Liste: Algorithmus, Operator-Verhältnisse, Pegel, Hüllkurven,
+Velocity-/Keyboard-Scaling und Feedback werden sofort übernommen. LFO und Pitch-EG des DX7 werden
+nicht importiert.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Pitch</span> - Steuerspannung (CV) für die Tonhöhe, normalerweise Pitch von Midi-In.</li>
+<li><span class="port-label">Gate</span> - Note an/aus, normalerweise Gate von Midi-In.</li>
+<li><span class="port-label">Velocity</span> - Anschlagstärke der Note, normalerweise Velocity von Midi-In.</li>
+<li><span class="port-label">Tune</span> - globaler Versatz der Tonhöhe (1 V pro Oktave um 5 V herum).</li>
+<li><span class="port-label">Gain</span> - Ausgangspegel.</li>
+</ul>
+<h2>Operatoren</h2>
+<p>Pro Operator: Verhältnis (grob/fein) oder feste Frequenz, Verstimmung in Cent, Ausgangspegel 0-99,
+Velocity-Empfindlichkeit, Rate Scaling, Keyboard Level Scaling, eine vierstufige Hüllkurve (Raten
+R1-R4, Pegel L1-L4, genau wie beim DX7: L1-L3 werden bei gehaltener Taste erreicht, L4 nach dem
+Loslassen) und Feedback mit wählbarem Quell-Operator. Die Pegel nutzen die logarithmische Skala des
+DX7 (0,75 dB pro Schritt).</p>
+<h2>Matrix</h2>
+<p>Zeile = Operator, der moduliert wird, Spalte = modulierender Operator, Wert 0-1. Die Spalte
+<i>Out</i> der Operator-Tabelle ist das Gewicht jedes Operators im Audioausgang (die Träger).</p>
+<h2>Ausgang</h2>
+<p><span class="port-label">Out</span> - das Audiosignal der Stimme, polyphon wie jeder Node mit
+Stimmen (die Stimmenzahl stellst du am Midi-In ein).</p>

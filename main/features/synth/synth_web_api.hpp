@@ -896,15 +896,18 @@ esp_err_t files_upload_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    size_t total = 0;
-    size_t used = 0;
-    if (volume == ExplorerVolume::Flash &&
-        esp_littlefs_info(Feature::LittleFS::PARTITION_LABEL, &total, &used) == ESP_OK) {
-        const size_t free_bytes = total > used ? total - used : 0;
-        if (free_bytes < kUploadSafetyMarginBytes || req->content_len > free_bytes - kUploadSafetyMarginBytes) {
-            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "not enough space");
-            return ESP_FAIL;
-        }
+    uint64_t free_bytes = 0;
+    if (volume == ExplorerVolume::Flash) {
+        size_t total = 0;
+        size_t used = 0;
+        if (esp_littlefs_info(Feature::LittleFS::PARTITION_LABEL, &total, &used) == ESP_OK && total > used) free_bytes = total - used;
+    } else {
+        uint64_t total = 0;
+        if (esp_vfs_fat_info(Feature::SDCard::MOUNT_POINT, &total, &free_bytes) != ESP_OK) free_bytes = 0;
+    }
+    if (free_bytes < kUploadSafetyMarginBytes || req->content_len > free_bytes - kUploadSafetyMarginBytes) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "not enough space");
+        return ESP_FAIL;
     }
 
     char rel_path[kMaxPathLen + 128];
@@ -916,9 +919,16 @@ esp_err_t files_upload_handler(httpd_req_t *req) {
     char fs_path[kMaxPathLen + 128 + 16];
     build_storage_path(volume, rel_path, fs_path, sizeof(fs_path));
 
-    FILE *file = fopen(fs_path, "wb");
+    // Written next to the target and renamed at the end: a connection that breaks off must not
+    // cost the file that is being replaced. The leading dot hides a leftover in the explorer.
+    char part_path[sizeof(fs_path) + 16];
+    char part_name[kMaxPathLen + 16];
+    snprintf(part_name, sizeof(part_name), "%s%s.upload.part", dir, dir[0] == '\0' ? "" : "/");
+    build_storage_path(volume, part_name, part_path, sizeof(part_path));
+
+    FILE *file = fopen(part_path, "wb");
     if (file == nullptr) {
-        ESP_LOGE(WEB_API_TAG, "%s could not be opened for writing", fs_path);
+        ESP_LOGE(WEB_API_TAG, "%s could not be opened for writing", part_path);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "could not open file");
         return ESP_FAIL;
     }
@@ -929,9 +939,7 @@ esp_err_t files_upload_handler(httpd_req_t *req) {
     size_t received = 0;
     bool write_error = false;
     while (received < req->content_len) {
-        int to_read = static_cast<int>(req->content_len - received);
-        if (to_read > static_cast<int>(sizeof(buffer))) to_read = static_cast<int>(sizeof(buffer));
-        int ret = httpd_req_recv(req, buffer, to_read);
+        const int ret = httpd_req_recv(req, buffer, std::min(sizeof(buffer), req->content_len - received));
         if (ret <= 0) {
             write_error = true;
             break;
@@ -942,10 +950,14 @@ esp_err_t files_upload_handler(httpd_req_t *req) {
         }
         received += static_cast<size_t>(ret);
     }
-    fclose(file);
+    if (fclose(file) != 0) write_error = true;
 
+    if (!write_error) {
+        if (volume == ExplorerVolume::Sd) unlink(fs_path); // FAT does not rename over an existing file
+        write_error = rename(part_path, fs_path) != 0;
+    }
     if (write_error) {
-        unlink(fs_path); // don't leave a truncated/partial file behind
+        unlink(part_path);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "upload failed");
         return ESP_FAIL;
     }
@@ -3165,6 +3177,8 @@ esp_err_t websocket_handler(httpd_req_t *req) {
                     // "Autosave" toggle next to the preset selector (ParamJournal.hpp).
                     cJSON *paramAutosave = cJSON_GetObjectItemCaseSensitive(params, "paramAutosave");
                     if (cJSON_IsBool(paramAutosave)) ds.paramAutosave = cJSON_IsTrue(paramAutosave);
+                    cJSON *showPanic = cJSON_GetObjectItemCaseSensitive(params, "showPanic");
+                    if (cJSON_IsBool(showPanic)) ds.showPanic = cJSON_IsTrue(showPanic);
                     // MCP access (mcp_post_handler): switch + token; the token is made when first needed.
                     cJSON *mcpEnabled = cJSON_GetObjectItemCaseSensitive(params, "mcpEnabled");
                     if (cJSON_IsBool(mcpEnabled)) ds.mcpEnabled = cJSON_IsTrue(mcpEnabled);
@@ -3211,8 +3225,8 @@ esp_err_t websocket_handler(httpd_req_t *req) {
                             cJSON *dir = cJSON_GetObjectItemCaseSensitive(entry, "direction");
                             cJSON *pull = cJSON_GetObjectItemCaseSensitive(entry, "pull");
                             cJSON *invert = cJSON_GetObjectItemCaseSensitive(entry, "invert");
-                            if (!cJSON_IsNumber(pin)) continue;
-                            if (Feature::Hardware::pin_owner(pin->valueint) != nullptr) continue;
+                            if (!cJSON_IsNumber(pin) || pin->valueint < 0 || pin->valueint >= SOC_GPIO_PIN_COUNT) continue;
+                            if (Feature::IO::is_pin_reserved_for_gpio_settings(static_cast<gpio_num_t>(pin->valueint))) continue;
                             Feature::IO::GpioEntry &e = gs.entries[gs.count++];
                             e.pin = static_cast<int8_t>(pin->valueint);
                             e.direction = (cJSON_IsString(dir) && strcmp(dir->valuestring, "out") == 0)
@@ -3268,210 +3282,62 @@ esp_err_t websocket_handler(httpd_req_t *req) {
 inline void register_web_routes() {
     httpd_handle_t server = Feature::Web::handle();
     if (server == nullptr) return;
-
-    static const httpd_uri_t ws_uri = {
-        .uri = "/ws",
-        .method = HTTP_GET,
-        .handler = &websocket_handler,
-        .user_ctx = nullptr,
-        .is_websocket = true,
-        .handle_ws_control_frames = false,
-        .supported_subprotocol = nullptr,
+    const auto add = [server](const char *uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t *), bool websocket = false) {
+        Feature::Web::add_route(server, uri, method, handler, websocket);
     };
-    httpd_register_uri_handler(server, &ws_uri);
 
-    static const httpd_uri_t preset_get_uri = {
-        .uri = "/api/preset", .method = HTTP_GET, .handler = &preset_get_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &preset_get_uri);
-
-    static const httpd_uri_t preset_post_uri = {
-        .uri = "/api/preset", .method = HTTP_POST, .handler = &preset_post_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &preset_post_uri);
-
-    static const httpd_uri_t preset_live_uri = {
-        .uri = "/api/preset/live", .method = HTTP_GET, .handler = &preset_live_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &preset_live_uri);
-
-    static const httpd_uri_t preset_select_uri = {
-        .uri = "/api/preset/select", .method = HTTP_POST, .handler = &preset_select_handler,
-        .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false,
-        .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &preset_select_uri);
-
-    static const httpd_uri_t preset_delete_uri = {
-        .uri = "/api/preset/delete", .method = HTTP_POST, .handler = &preset_delete_handler,
-        .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false,
-        .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &preset_delete_uri);
-
-    static const httpd_uri_t preset_rename_uri = {
-        .uri = "/api/preset/rename", .method = HTTP_POST, .handler = &preset_rename_handler,
-        .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false,
-        .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &preset_rename_uri);
-
-    static const httpd_uri_t mcp_post_uri = {
-        .uri = "/mcp", .method = HTTP_POST, .handler = &mcp_post_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &mcp_post_uri);
-    static const httpd_uri_t mcp_get_uri = {
-        .uri = "/mcp", .method = HTTP_GET, .handler = &mcp_get_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &mcp_get_uri);
-    static const httpd_uri_t mcp_reply_uri = {
-        .uri = "/api/mcp/reply", .method = HTTP_POST, .handler = &mcp_reply_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &mcp_reply_uri);
-
-    static const httpd_uri_t presets_list_uri = {
-        .uri = "/api/presets", .method = HTTP_GET, .handler = &presets_list_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &presets_list_uri);
-
-    static const httpd_uri_t backup_export_uri = {
-        .uri = "/api/backup", .method = HTTP_GET, .handler = &backup_export_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &backup_export_uri);
-
-    static const httpd_uri_t backup_restore_uri = {
-        .uri = "/api/backup/restore", .method = HTTP_POST, .handler = &backup_restore_handler,
-        .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false,
-        .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &backup_restore_uri);
-
-    static const httpd_uri_t samples_list_uri = {
-        .uri = "/api/samples", .method = HTTP_GET, .handler = &samples_list_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &samples_list_uri);
-
-    static const httpd_uri_t soundfonts_list_uri = {
-        .uri = "/api/soundfonts", .method = HTTP_GET, .handler = &soundfonts_list_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &soundfonts_list_uri);
-
-    static const httpd_uri_t files_list_uri = {
-        .uri = "/api/files/list", .method = HTTP_GET, .handler = &files_list_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &files_list_uri);
-
-    static const httpd_uri_t files_upload_uri = {
-        .uri = "/api/files/upload", .method = HTTP_POST, .handler = &files_upload_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &files_upload_uri);
-
-    static const httpd_uri_t files_delete_uri = {
-        .uri = "/api/files/delete", .method = HTTP_POST, .handler = &files_delete_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &files_delete_uri);
-
-    static const httpd_uri_t files_download_uri = {
-        .uri = "/api/files/download", .method = HTTP_GET, .handler = &files_download_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &files_download_uri);
-
-    static const httpd_uri_t files_rename_uri = {
-        .uri = "/api/files/rename", .method = HTTP_POST, .handler = &files_rename_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &files_rename_uri);
-
-    static const httpd_uri_t midi_devices_uri = {
-        .uri = "/api/midi/devices", .method = HTTP_GET, .handler = &midi_devices_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &midi_devices_uri);
-
-    static const httpd_uri_t version_uri = {
-        .uri = "/api/version", .method = HTTP_GET, .handler = &version_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &version_uri);
+    add("/ws", HTTP_GET, &websocket_handler, true);
+    add("/api/preset", HTTP_GET, &preset_get_handler);
+    add("/api/preset", HTTP_POST, &preset_post_handler);
+    add("/api/preset/live", HTTP_GET, &preset_live_handler);
+    add("/api/preset/select", HTTP_POST, &preset_select_handler);
+    add("/api/preset/delete", HTTP_POST, &preset_delete_handler);
+    add("/api/preset/rename", HTTP_POST, &preset_rename_handler);
+    add("/mcp", HTTP_POST, &mcp_post_handler);
+    add("/mcp", HTTP_GET, &mcp_get_handler);
+    add("/api/mcp/reply", HTTP_POST, &mcp_reply_handler);
+    add("/api/presets", HTTP_GET, &presets_list_handler);
+    add("/api/backup", HTTP_GET, &backup_export_handler);
+    add("/api/backup/restore", HTTP_POST, &backup_restore_handler);
+    add("/api/samples", HTTP_GET, &samples_list_handler);
+    add("/api/soundfonts", HTTP_GET, &soundfonts_list_handler);
+    add("/api/files/list", HTTP_GET, &files_list_handler);
+    add("/api/files/upload", HTTP_POST, &files_upload_handler);
+    add("/api/files/delete", HTTP_POST, &files_delete_handler);
+    add("/api/files/download", HTTP_GET, &files_download_handler);
+    add("/api/files/rename", HTTP_POST, &files_rename_handler);
+    add("/api/midi/devices", HTTP_GET, &midi_devices_handler);
+    add("/api/version", HTTP_GET, &version_handler);
 
 #if defined(CONFIG_CROWPANEL_BATTERY_STATUS)
-    static const httpd_uri_t battery_uri = {
-        .uri = "/api/battery", .method = HTTP_GET, .handler = &battery_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &battery_uri);
+    add("/api/battery", HTTP_GET, &battery_handler);
 #endif
 
-    static const httpd_uri_t i2c_devices_uri = {
-        .uri = "/api/system/i2c", .method = HTTP_GET, .handler = &i2c_devices_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &i2c_devices_uri);
-
-    static const httpd_uri_t masterclock_uri = {
-        .uri = "/api/masterclock", .method = HTTP_GET, .handler = &masterclock_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &masterclock_uri);
-
-    static const httpd_uri_t device_settings_uri = {
-        .uri = "/api/settings/device", .method = HTTP_GET, .handler = &device_settings_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &device_settings_uri);
+    add("/api/system/i2c", HTTP_GET, &i2c_devices_handler);
+    add("/api/masterclock", HTTP_GET, &masterclock_handler);
+    add("/api/settings/device", HTTP_GET, &device_settings_handler);
 
 #if defined(CONFIG_APP_ENABLE_WIFI)
-    static const httpd_uri_t network_get_uri = {
-        .uri = "/api/settings/network", .method = HTTP_GET, .handler = &network_settings_get_handler,
-        .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &network_get_uri);
-    static const httpd_uri_t network_post_uri = {
-        .uri = "/api/settings/network", .method = HTTP_POST, .handler = &network_settings_post_handler,
-        .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &network_post_uri);
-    static const httpd_uri_t wifi_scan_post_uri = {
-        .uri = "/api/wifi/scan", .method = HTTP_POST, .handler = &wifi_scan_start_handler,
-        .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &wifi_scan_post_uri);
-    static const httpd_uri_t wifi_scan_get_uri = {
-        .uri = "/api/wifi/scan", .method = HTTP_GET, .handler = &wifi_scan_result_handler,
-        .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &wifi_scan_get_uri);
+    add("/api/settings/network", HTTP_GET, &network_settings_get_handler);
+    add("/api/settings/network", HTTP_POST, &network_settings_post_handler);
+    add("/api/wifi/scan", HTTP_POST, &wifi_scan_start_handler);
+    add("/api/wifi/scan", HTTP_GET, &wifi_scan_result_handler);
 #endif
 
-    static const httpd_uri_t hardware_get_uri = {
-        .uri = "/api/settings/hardware", .method = HTTP_GET, .handler = &hardware_settings_get_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &hardware_get_uri);
-
-    static const httpd_uri_t hardware_post_uri = {
-        .uri = "/api/settings/hardware", .method = HTTP_POST, .handler = &hardware_settings_post_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &hardware_post_uri);
+    add("/api/settings/hardware", HTTP_GET, &hardware_settings_get_handler);
+    add("/api/settings/hardware", HTTP_POST, &hardware_settings_post_handler);
 
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    static const httpd_uri_t codec_get_uri = {
-        .uri = "/api/settings/codec", .method = HTTP_GET, .handler = &codec_settings_get_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &codec_get_uri);
-
-    static const httpd_uri_t codec_post_uri = {
-        .uri = "/api/settings/codec", .method = HTTP_POST, .handler = &codec_settings_post_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &codec_post_uri);
+    add("/api/settings/codec", HTTP_GET, &codec_settings_get_handler);
+    add("/api/settings/codec", HTTP_POST, &codec_settings_post_handler);
 #endif
 
 #if defined(CONFIG_APP_ENABLE_I2C)
-    static const httpd_uri_t i2c_scan_uri = {
-        .uri = "/api/system/i2c-scan", .method = HTTP_GET, .handler = &i2c_scan_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &i2c_scan_uri);
+    add("/api/system/i2c-scan", HTTP_GET, &i2c_scan_handler);
 #endif
 
-    static const httpd_uri_t midi_get_uri = {
-        .uri = "/api/settings/midi", .method = HTTP_GET, .handler = &midi_settings_get_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &midi_get_uri);
-
-    static const httpd_uri_t midi_post_uri = {
-        .uri = "/api/settings/midi", .method = HTTP_POST, .handler = &midi_settings_post_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &midi_post_uri);
-
-    const auto add = [server](const char *uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t *)) {
-        const httpd_uri_t route = {.uri = uri, .method = method, .handler = handler, .user_ctx = nullptr,
-                                   .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-        httpd_register_uri_handler(server, &route);
-    };
+    add("/api/settings/midi", HTTP_GET, &midi_settings_get_handler);
+    add("/api/settings/midi", HTTP_POST, &midi_settings_post_handler);
     add("/api/settings/controls", HTTP_GET, &panel_settings_get_handler);
     add("/api/settings/controls", HTTP_POST, &panel_settings_post_handler);
     Feature::Panel::detail::s_broadcast = [](const char *json) { broadcast_json(json); };
@@ -3481,58 +3347,18 @@ inline void register_web_routes() {
     add("/api/crash", HTTP_GET, &crash_get_handler);
     add("/api/crash", HTTP_POST, &crash_post_handler);
     add("/api/crash/dump", HTTP_GET, &crash_dump_handler);
-
-    static const httpd_uri_t restart_uri = {
-        .uri = "/api/system/restart", .method = HTTP_POST, .handler = &restart_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &restart_uri);
-
-    static const httpd_uri_t update_get_uri = {
-        .uri = "/api/update", .method = HTTP_GET, .handler = &update_get_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &update_get_uri);
-
-    static const httpd_uri_t update_post_uri = {
-        .uri = "/api/update", .method = HTTP_POST, .handler = &update_post_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &update_post_uri);
-
-    static const httpd_uri_t update_previous_uri = {
-        .uri = "/api/update/previous", .method = HTTP_POST, .handler = &update_previous_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &update_previous_uri);
-
-    static const httpd_uri_t gpio_info_uri = {
-        .uri = "/api/system/gpio", .method = HTTP_GET, .handler = &gpio_info_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &gpio_info_uri);
-
-    static const httpd_uri_t gpio_settings_uri = {
-        .uri = "/api/settings/gpio", .method = HTTP_GET, .handler = &gpio_settings_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &gpio_settings_uri);
-
-    static const httpd_uri_t memory_diagnostics_uri = {
-        .uri = "/api/diagnostics/memory", .method = HTTP_GET, .handler = &memory_diagnostics_handler,
-        .user_ctx = nullptr, .is_websocket = false, .handle_ws_control_frames = false,
-        .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &memory_diagnostics_uri);
-
-    static const httpd_uri_t wavetable_live_uri = {
-        .uri = "/api/wavetable", .method = HTTP_POST, .handler = &wavetable_live_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &wavetable_live_uri);
+    add("/api/system/restart", HTTP_POST, &restart_handler);
+    add("/api/update", HTTP_GET, &update_get_handler);
+    add("/api/update", HTTP_POST, &update_post_handler);
+    add("/api/update/previous", HTTP_POST, &update_previous_handler);
+    add("/api/system/gpio", HTTP_GET, &gpio_info_handler);
+    add("/api/settings/gpio", HTTP_GET, &gpio_settings_handler);
+    add("/api/diagnostics/memory", HTTP_GET, &memory_diagnostics_handler);
+    add("/api/wavetable", HTTP_POST, &wavetable_live_handler);
 
 #if defined(CONFIG_APP_ENABLE_BLUETOOTH)
-    static const httpd_uri_t ble_get_uri = {
-        .uri = "/api/ble", .method = HTTP_GET, .handler = &ble_get_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &ble_get_uri);
-
-    static const httpd_uri_t ble_post_uri = {
-        .uri = "/api/ble", .method = HTTP_POST, .handler = &ble_post_handler, .user_ctx = nullptr,
-        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
-    httpd_register_uri_handler(server, &ble_post_uri);
+    add("/api/ble", HTTP_GET, &ble_get_handler);
+    add("/api/ble", HTTP_POST, &ble_post_handler);
 #endif
 
     ESP_LOGI(WEB_API_TAG, "Synth web API routes registered");

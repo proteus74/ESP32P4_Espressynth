@@ -24,6 +24,7 @@ constexpr int kAmplitudePort = 0, kPitchCvPort = 1, kGatePort = 2, kGainPort = 3
 // Retrigger while still playing: the old position fades out over this many frames while the
 // new note starts at `start` (no hard cut).
 constexpr uint16_t kRetriggerFadeFrames = static_cast<uint16_t>(0.005f * synth::kSampleRate);
+constexpr float kMaxRatio = 256.0f;
 
 struct Frames
 {
@@ -67,7 +68,8 @@ inline bool advance(const SamplerState &s, uint32_t &index, float &frac, float r
     frac -= static_cast<float>(step);
     if (s.loop)
     {
-        while (index >= f.loopEnd) index -= loopLen;
+        // One division instead of a loop: a short loop played far up must not stall the block.
+        if (index >= f.loopEnd) index = f.loopStart + (index - f.loopStart) % loopLen;
         return true;
     }
     return index < f.end;
@@ -106,7 +108,11 @@ inline void render(NodeInstance &inst, size_t frameCount)
 
     const Frames f = frames(s);
     const float pitchCv = portIsFed(inst, kPitchCvPort) ? portSample(inst, kPitchCvPort, 0) : cv::kMaxVolts * 0.5f;
-    const float ratio = dsp::pow2Lookup((pitchCv - cv::kMaxVolts * 0.5f) + (60.0f - static_cast<float>(s.rootNoteMidi)) / 12.0f);
+    // Capped at 8 octaves up: an overflowing pitch CV would otherwise run the read position
+    // (and its float fraction) out of range.
+    const float ratio = clampToRange(
+        dsp::pow2Lookup((pitchCv - cv::kMaxVolts * 0.5f) + (60.0f - static_cast<float>(s.rootNoteMidi)) / 12.0f), 0.0f,
+        kMaxRatio);
     const bool ampFed = portIsFed(inst, kAmplitudePort);
     const bool gainFed = (inst.audioConnectedPortMask & synth::portBit(kGainPort)) != 0;
     const float gainTarget = cv::vcaGain(s.gainCv, false);

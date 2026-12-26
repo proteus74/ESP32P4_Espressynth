@@ -1,0 +1,27 @@
+<h2>Wofür es da ist</h2>
+<p>Bei jedem Schritt eine neue Zufallsspannung, dazu ein zufälliges Gate. Als Loop wird daraus eine
+Melodie, die sich wiederholt und sich, wenn du magst, langsam verändert. Schicke Out durch einen
+Quantizer, damit sie in der Tonart bleibt.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Trigger</span> — startet den nächsten Schritt. Ohne Kabel läuft der Node mit seiner eigenen Rate.</li>
+<li><span class="port-label">Reset</span> — zurück zum ersten Schritt.</li>
+<li><span class="port-label">Rate</span> — Schritte pro Sekunde, 0,01 bis 50 Hz.</li>
+<li><span class="port-label">Smooth</span> — 0 % = harte Sprünge, 100 % = Gleiten über den ganzen Schritt.</li>
+<li><span class="port-label">Change</span> — wie wahrscheinlich ein Schritt des Loops einen neuen Wert bekommt, wenn er an der Reihe ist. 0 % behält den Loop bei, bei 100 % wiederholt er sich nie.</li>
+<li><span class="port-label">Probability</span> — wie viele Schritte das Gate öffnen.</li>
+</ul>
+<h2>Bedienelemente</h2>
+<ul>
+<li><span class="port-label">Loop</span> — 2 bis 16 Schritte oder aus. Die Balken zeigen den Loop: Blaue Schritte öffnen das Gate, graue nicht.</li>
+<li><span class="port-label">Seed</span> — die Zahl, aus der ein Loop entsteht. Derselbe Seed ergibt immer denselben Loop, sodass eine Melodie, die dir gefällt, mit dem Preset wiederkommt. Der Würfel wählt einen neuen. Schritte, die Change ersetzt hat, werden nicht gespeichert.</li>
+<li><span class="port-label">Min / Max</span> — der Spannungsbereich.</li>
+<li><span class="port-label">Gate Length</span> — wie lange das Gate offen bleibt, als Anteil am Schritt. Mit Trigger-Kabel zählt der Abstand zwischen den letzten beiden Triggern als ein Schritt.</li>
+<li><span class="port-label">Global</span> — an: eine Bewegung für alle Stimmen. Aus: Jede Stimme hat ihre eigene.</li>
+</ul>
+<h2>Ausgänge</h2>
+<ul>
+<li><span class="port-label">Out</span> — die Zufallsspannung.</li>
+<li><span class="port-label">Gate</span> — 10 V, solange das Gate offen ist.</li>
+</ul>
+<p>Das Bild wird im Browser berechnet. Es zeigt die Art der Bewegung, nicht den genauen Wert auf dem Gerät.</p>

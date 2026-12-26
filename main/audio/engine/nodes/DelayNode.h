@@ -19,6 +19,8 @@
 namespace nodes::delay
 {
 
+enum class DelayMode : uint8_t { Stereo, PingPong, Tape };
+
 struct DelayState
 {
     DelayLine delayL;
@@ -47,7 +49,43 @@ struct DelayState
     float dryGain = 1.0f;
     float wetGain = 0.0f;
     bool bypass = false;
+    // "delayMode": Stereo = two independent lines (the original behaviour), PingPong = the
+    // mono sum enters the left line and every repeat crosses to the other side, Tape = Stereo
+    // with a darker, saturating feedback path, a slow time glide and a little wow.
+    DelayMode mode = DelayMode::Stereo;
+    // Read tap in samples, glided per sample toward the target so a time change bends the
+    // pitch instead of clicking. Negative = not started yet, snaps to the first target.
+    float tapSamples = -1.0f;
+    float tapeLpL = 0.0f, tapeLpR = 0.0f; // tape: one-pole low-pass in the feedback path
+    uint32_t wowPhase = 0;                 // tape: 0.5 Hz wobble of the tap
 };
+
+constexpr float kMaxFeedback = 0.98f; // |feedback| above 1 grows without bound
+constexpr float kTapeSaturationVolts = 7.5f;
+
+inline float clampFeedback(float value)
+{
+    return noderender::clampToRange(value, -kMaxFeedback, kMaxFeedback);
+}
+
+inline DelayMode modeFromString(const char *name)
+{
+    if (name != nullptr && strcmp(name, "pingpong") == 0)
+        return DelayMode::PingPong;
+    if (name != nullptr && strcmp(name, "tape") == 0)
+        return DelayMode::Tape;
+    return DelayMode::Stereo;
+}
+
+// Forgets everything in the lines (Graph's non-finite recovery).
+inline void resetState(NodeInstance &inst)
+{
+    auto &s = *inst.delay;
+    s.delayL.clear();
+    s.delayR.clear();
+    s.tapeLpL = s.tapeLpR = 0.0f;
+    s.tapSamples = -1.0f;
+}
 
 inline void render(NodeInstance &inst, size_t frames)
 {
@@ -79,32 +117,105 @@ inline void render(NodeInstance &inst, size_t frames)
         s.feedback = cv::cvToRange(portSample(inst, 4, 0), s.feedbackMin, s.feedbackMax, s.feedbackLog);
     if ((inst.audioConnectedPortMask & static_cast<uint8_t>(1u << 5)) != 0)
         s.mix = cv::cvToRange(portSample(inst, 5, 0), s.mixMin, s.mixMax, s.mixLog);
-    const uint32_t delaySamples = static_cast<uint32_t>(s.delayTimeMs * 0.001f * kSampleRate);
+    // Clamped here too: the settings dialog's Min/Max and a CV can leave the safe range.
+    const float feedback = clampFeedback(s.feedback);
+    const float mix = clampToRange(s.mix, 0.0f, 1.0f);
+    const uint32_t capacity = s.delayL.capacitySamples();
+    const float maxTap = capacity > 2 ? static_cast<float>(capacity - 2) : 0.0f;
+    // Whole samples, as before the glide existed: a resting delay reads without interpolation.
+    float targetTap = floorf(clampToRange(s.delayTimeMs, 0.0f, 2200.0f) * 0.001f * kSampleRate);
+    if (targetTap > maxTap)
+        targetTap = maxTap;
+    const bool tape = s.mode == DelayMode::Tape;
+    if (tape)
+    {
+        // 0.5 Hz, +-0.2 % of the delay time; the per-sample glide below smooths the block steps.
+        s.wowPhase += static_cast<uint32_t>(0.5f * 4294967296.0f / kSampleRate * static_cast<float>(frames));
+        targetTap = clampToRange(targetTap * (1.0f + 0.002f * dsp::sineLookupInt(s.wowPhase)), 0.0f, maxTap);
+    }
+    if (s.tapSamples < 0.0f)
+        s.tapSamples = targetTap;
     // Equal-power crossfade (matches esp_ae_delay_para_t's documented mix
     // behavior): dry/wet gains trace a quarter sine so the perceived
     // loudness stays constant across the whole 0..1 mix range. cosf/sinf
     // are real transcendental calls (no LUT here) - only worth paying when
     // mix actually changed since the last block, not on every block
     // regardless (the common case, since mix is rarely modulated).
-    if (s.mix != s.cachedMix)
+    if (mix != s.cachedMix)
     {
-        s.cachedMix = s.mix;
-        s.dryGain = cosf(s.mix * 1.5707963267948966f);
-        s.wetGain = sinf(s.mix * 1.5707963267948966f);
+        s.cachedMix = mix;
+        s.dryGain = cosf(mix * 1.5707963267948966f);
+        s.wetGain = sinf(mix * 1.5707963267948966f);
     }
     const float dryGain = s.dryGain;
     const float wetGain = s.wetGain;
+    const bool pingPong = s.mode == DelayMode::PingPong;
+
+    if (!tape && s.tapSamples == targetTap)
+    {
+        // Resting time: the original integer tap, no interpolation.
+        const uint32_t delaySamples = static_cast<uint32_t>(targetTap);
+        for (size_t i = 0; i < frames; ++i)
+        {
+            const float xl = portSample(inst, 0, i);
+            const float xr = portSample(inst, 1, i);
+            const float dl = s.delayL.readExact(delaySamples);
+            const float dr = s.delayR.readExact(delaySamples);
+            if (pingPong)
+            {
+                s.delayL.write(dsp::flushDenorm(0.5f * (xl + xr) + dr * feedback));
+                s.delayR.write(dsp::flushDenorm(dl * feedback));
+            }
+            else
+            {
+                s.delayL.write(dsp::flushDenorm(xl + dl * feedback));
+                s.delayR.write(dsp::flushDenorm(xr + dr * feedback));
+            }
+            inst.outL[i] = xl * dryGain + dl * wetGain;
+            inst.outR[i] = xr * dryGain + dr * wetGain;
+        }
+        return;
+    }
+
+    // Time in motion (or tape): glide the tap and read between samples.
+    // 1 - exp(-1 / (tau * 44100)): 30 ms normally, 120 ms on tape.
+    const float glide = tape ? 0.000189f : 0.000756f;
+    constexpr float kTapeLpCoeff = 0.348f; // 1 - exp(-2 pi 3000 / 44100): 3 kHz low-pass
+    constexpr float kInvSaturation = 1.0f / kTapeSaturationVolts;
+    float tap = s.tapSamples;
     for (size_t i = 0; i < frames; ++i)
     {
+        tap += (targetTap - tap) * glide;
         const float xl = portSample(inst, 0, i);
         const float xr = portSample(inst, 1, i);
-        const float dl = s.delayL.readExact(delaySamples);
-        const float dr = s.delayR.readExact(delaySamples);
-        s.delayL.write(dsp::flushDenorm(xl + dl * s.feedback));
-        s.delayR.write(dsp::flushDenorm(xr + dr * s.feedback));
+        const float dl = s.delayL.readInterpolated(tap);
+        const float dr = s.delayR.readInterpolated(tap);
+        if (tape)
+        {
+            s.tapeLpL += kTapeLpCoeff * (dl - s.tapeLpL);
+            s.tapeLpR += kTapeLpCoeff * (dr - s.tapeLpR);
+            const float inL = xl + s.tapeLpL * feedback;
+            const float inR = xr + s.tapeLpR * feedback;
+            s.delayL.write(dsp::flushDenorm(kTapeSaturationVolts * dsp::tanhLookup(inL * kInvSaturation)));
+            s.delayR.write(dsp::flushDenorm(kTapeSaturationVolts * dsp::tanhLookup(inR * kInvSaturation)));
+        }
+        else if (pingPong)
+        {
+            s.delayL.write(dsp::flushDenorm(0.5f * (xl + xr) + dr * feedback));
+            s.delayR.write(dsp::flushDenorm(dl * feedback));
+        }
+        else
+        {
+            s.delayL.write(dsp::flushDenorm(xl + dl * feedback));
+            s.delayR.write(dsp::flushDenorm(xr + dr * feedback));
+        }
         inst.outL[i] = xl * dryGain + dl * wetGain;
         inst.outR[i] = xr * dryGain + dr * wetGain;
     }
+    // Close enough: land on the whole sample, so the next block takes the plain path again.
+    s.tapSamples = fabsf(targetTap - tap) < 0.01f ? targetTap : tap;
+    s.tapeLpL = dsp::flushDenorm(s.tapeLpL);
+    s.tapeLpR = dsp::flushDenorm(s.tapeLpR);
 }
 
 inline void build(NodeInstance &inst, const WidgetParams &p, bool psram)
@@ -122,6 +233,7 @@ inline void build(NodeInstance &inst, const WidgetParams &p, bool psram)
     inst.delay->mixMax = p.mixMax;
     inst.delay->mixLog = p.mixLog;
     inst.delay->bypass = p.delayBypass;
+    inst.delay->mode = static_cast<DelayMode>(p.delayMode);
     // 2.2s buffer covers the 0-2000ms UI range with headroom.
     inst.delay->delayL.init(2.2f, static_cast<float>(synth::kSampleRate), psram);
     inst.delay->delayR.init(2.2f, static_cast<float>(synth::kSampleRate), psram);
@@ -146,17 +258,17 @@ inline bool setParam(NodeInstance &inst, const char *name, float value)
     }
     if (strcmp(name, "delayTimeMs") == 0)
     {
-        inst.delay->delayTimeMs = value;
+        inst.delay->delayTimeMs = noderender::clampToRange(value, 0.0f, 2200.0f);
         return true;
     }
     if (strcmp(name, "feedback") == 0)
     {
-        inst.delay->feedback = value;
+        inst.delay->feedback = clampFeedback(value);
         return true;
     }
     if (strcmp(name, "mix") == 0)
     {
-        inst.delay->mix = value;
+        inst.delay->mix = noderender::clampToRange(value, 0.0f, 1.0f);
         return true;
     }
     if (strcmp(name, "timeMin") == 0) { inst.delay->timeMin = value; return true; }
@@ -186,6 +298,7 @@ inline void parsePreset(cJSON *p, WidgetParams &out)
     out.mixMax = presetparser::getFloat(p, "mixMax", 1.0f);
     out.mixLog = strcmp(presetparser::getString(p, "mixCurve", "linear"), "log") == 0;
     out.delayBypass = presetparser::getBool(p, "bypass", false);
+    out.delayMode = static_cast<uint8_t>(modeFromString(presetparser::getString(p, "delayMode", "stereo")));
 }
 
 } // namespace nodes::delay

@@ -1,0 +1,23 @@
+<h2>Wofür es da ist</h2>
+<p>Ein monophoner Step-Sequencer/Arpeggiator — sechzehn Regler, von denen jeder die Tonhöhe eines
+Schritts festlegt und die nacheinander abgespielt werden, während eine Clock den Ablauf Puls für Puls
+weiterschaltet. Ideal für klassische Arpeggio-Patterns und sequenzierte Basslines, ganz ohne DAW.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Trigger</span> — schaltet bei jedem Puls zum nächsten Schritt weiter (verbinde ihn mit einem Clock-Node oder lass ihn unverbunden, um das BPM-Timing zu nutzen).</li>
+<li><span class="port-label">BPM</span> — nimmt das Tempo direkt entgegen (120 bedeutet 120 BPM), zum Beispiel vom BPM-Ausgang von Clock. Ohne Kabel liefert Master Clock das Tempo. Erzeugt vier Schritte pro Schlag, solange Trigger unverbunden ist; ein verbundener Trigger steuert die einzelnen Schritte.</li>
+<li><span class="port-label">Gate</span> — schaltet den Sequencer per Gate ein und aus, z. B. über eine gehaltene Taste.</li>
+<li><span class="port-label">Pitch</span> — eine optionale Steuerspannung (CV) für die Tonhöhe, die zu den Schritten addiert wird; praktisch, um das ganze Pattern durch Spielen einer Taste zu transponieren.</li>
+<li><span class="port-label">Direction</span> — wählt die Abspielreihenfolge Forward, Backward, Ping-Pong oder Random.</li>
+<li><span class="port-label">Gate-Out-Time</span> — wie lange der Gate-Ausgang bei jedem Schritt geöffnet bleibt.</li>
+<li><span class="port-label">Step 1–16</span> — der Tonhöhenwert für jeden der sechzehn Schritte.</li>
+</ul>
+<h2>Skip on C0</h2>
+<p>Aktiviere Skip on C0 in den Einstellungen des Nodes, um Schritte bei 0 V zu Pausen zu machen. Jede Pause verbraucht einen Trigger, behält die vorherige CV bei und gibt an Gate Out keinen Impuls aus. Sie beendet außerdem einen Impuls an Gate Out, der vom vorherigen Schritt noch läuft. Der Regler mit dem Wert null ist abgedunkelt, lässt sich aber weiter einstellen. Verbundene Schritt-CVs werden ausgewertet, bevor Pitch angewendet wird. Die Option wird mit dem Preset gespeichert und ist standardmäßig aus.</p>
+<h2>Snap to Semitones</h2>
+<p>Aktiviere <strong>Snap to Semitones</strong> in den Einstellungen, um alle Schrittwerte zu quantisieren, einschließlich Mausbewegungen, MIDI-gesteuerter Regler und externer Schritt-CVs. Ist Pitch nicht verbunden, beträgt der Abstand 1/12 V. Ist Pitch verbunden, richtet sich der Abstand nach Max Pitch Offset. Die ESP-Engine wendet dieselbe Quantisierung im Standalone-Betrieb an, ohne Browser. Die Option wird mit dem Preset gespeichert und ist standardmäßig aus.</p>
+<h2>Ausgänge</h2>
+<ul>
+<li><span class="port-label">CV</span> — die Tonhöhe des aktuellen Schritts; verbinde sie mit dem Pitch eines Oszillators.</li>
+<li><span class="port-label">Gate Out</span> — ein Gate-Impuls für jeden Schritt; verbinde ihn mit dem Gate eines ADSR, um jede Note neu zu formen.</li>
+</ul>

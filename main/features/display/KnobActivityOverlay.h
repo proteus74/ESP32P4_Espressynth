@@ -160,6 +160,7 @@ class KnobActivityOverlay
                     const UiKnobCard widget = ui_knob_card(panel_);
                     card.root = widget.root;
                     card.bar = widget.bar;
+                    lv_obj_clear_flag(card.bar, LV_OBJ_FLAG_CLICKABLE); // display only
                     card.value = widget.value;
                     card.device = widget.device;
                     card.port = widget.port;

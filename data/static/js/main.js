@@ -12,11 +12,21 @@ import { createMcpHost } from "./mcp-tools.js?v=20261117-mcp-3";
 import { createModulatorNodes } from "./modulator-nodes.js?v=20261226-nodes-1";
 import { createMidiClock, createMidiOut } from "./midi-clock.js?v=20261226-basics-1";
 import { initUpdate, isUpdating, refreshUpdateSettings } from "./update.js?v=20261226-update-1";
+import { explainRefusal, initAccess, loginIfNeeded, refreshAccessSettings } from "./access.js?v=1";
 import { createProgramNumbers } from "./program-numbers.js?v=20261226-basics-1";
 import { createCrashReport } from "./crash-report.js?v=20261226-basics-1";
 import { createPanelControls } from "./panel-controls.js?v=20261226-panel-1";
 import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-basics-1";
 import { defaultFm8Keys, handleFm8Midi, isFm8BindingKey, openFm8Dialog, renderFm8Summary } from "./fm8.js?v=20261015-fm8-21";
+import { checkPresetData } from "./preset-check.js?v=1";
+import { createPresetSaver } from "./preset-sync.js?v=1";
+
+// First of all: from here on every fetch() of the page knows the device's login.
+initAccess({
+  showToast: (text, ms) => showToast(text, ms),
+  onLogin: () => handleLogin(),
+  onLogout: () => closeSettings(),
+});
 
 // Header, status-bar and menu icons: index.html marks them with data-ui-icon, swapped for the SVG tiles here.
 document.querySelectorAll("[data-ui-icon]").forEach((el) => {
@@ -325,8 +335,19 @@ function pollAssetLoadProgress() {
 
 const presetSelect = document.getElementById("presetSelect");
 presetSelect.addEventListener("change", () => {
+  if (!confirmDiscardEdits()) {
+    presetSelect.value = currentPresetName || "";
+    return;
+  }
   loadPresetByName(presetSelect.value, { activate: true });
 });
+
+// Leaving the open patch: with Autosave off (or a patch that was never saved) its unsaved changes
+// would be gone, so ask first. With Autosave on they are written before the switch.
+function confirmDiscardEdits() {
+  if (editRevision <= savedRevision || (paramAutosaveEnabled && currentPresetName !== null)) return true;
+  return confirm(`${currentPresetName ? `"${currentPresetName}"` : "This unsaved preset"} has unsaved changes. Discard them?`);
+}
 
 // "Autosave" toggle (device setting paramAutosave, shared by every browser and by the
 // device itself): parameter changes are saved into the current preset on their own - see
@@ -495,6 +516,7 @@ const wifiScanButton = document.getElementById("wifiScan");
 const wifiStatus = document.getElementById("wifiStatus");
 const wifiNetworks = document.getElementById("wifiNetworks");
 const deviceNameInput = document.getElementById("deviceNameInput");
+const showPanicSetting = document.getElementById("showPanicSetting");
 let loadedDeviceName = "";
 let deviceAddress = "";
 const gpioEntryList = document.getElementById("gpioEntryList");
@@ -831,12 +853,13 @@ async function openSettings() {
   } catch {
     document.getElementById("settingsBleSection").hidden = true;
   }
-  await refreshUpdateSettings();
+  await Promise.all([refreshUpdateSettings(), refreshAccessSettings()]);
   deviceNameInput.focus();
 }
 
 initUpdate({
   showToast,
+  reload: () => reloadPage(), // without the "unsaved changes" question: the user chose the restart
   // The device keeps its files through an update, but this page is loaded anew.
   async saveBeforeRestart() {
     clearTimeout(paramAutosaveTimer);
@@ -852,28 +875,46 @@ const mcpEnabledSetting = document.getElementById("mcpEnabledSetting");
 const mcpDetails = document.getElementById("mcpDetails");
 const mcpCommand = document.getElementById("mcpCommand");
 
-function applyMcpSettings(data) {
+// The token is handed out on request only (POST /api/mcp/token). null: firmware from before that,
+// which sends it along with the device settings.
+async function fetchMcpToken(regenerate = false) {
+  try {
+    const res = await fetch("/api/mcp/token", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ regenerate }),
+    });
+    const token = res.ok ? (await res.json()).token : null;
+    return typeof token === "string" && token ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+async function applyMcpSettings(data, token = null) {
   const on = data.mcpEnabled === true;
   mcpEnabledSetting.checked = on;
-  mcpDetails.hidden = !on || !data.mcpToken;
-  mcpCommand.value = on && data.mcpToken
-    ? `claude mcp add --transport http espressynth http://${window.location.host}/mcp --header "Authorization: Bearer ${data.mcpToken}"`
+  if (on) token = token || data.mcpToken || await fetchMcpToken();
+  mcpDetails.hidden = !on || !token;
+  mcpCommand.value = on && token
+    ? `claude mcp add --transport http espressynth http://${window.location.host}/mcp --header "Authorization: Bearer ${token}"`
     : "";
 }
 
-async function updateMcpSettings(params) {
+async function updateMcpSettings(params, token = null) {
   wsSend({ type: "paramUpdate", widgetId: "@deviceSettings", params });
   await new Promise((resolve) => setTimeout(resolve, 400));
   try {
-    applyMcpSettings(await (await fetch("/api/settings/device")).json());
+    await applyMcpSettings(await (await fetch("/api/settings/device")).json(), token);
   } catch (err) {
     appendLog(`Could not load device settings: ${err.message}`);
   }
 }
 
 mcpEnabledSetting.addEventListener("change", () => updateMcpSettings({ mcpEnabled: mcpEnabledSetting.checked }));
-document.getElementById("mcpNewToken").addEventListener("click", () => {
-  if (confirm("Make a new token? Assistants that use the old one lose access.")) updateMcpSettings({ mcpEnabled: true, mcpRegenerate: true });
+document.getElementById("mcpNewToken").addEventListener("click", async () => {
+  if (!confirm("Make a new token? Assistants that use the old one lose access.")) return;
+  const token = await fetchMcpToken(true);
+  if (token) updateMcpSettings({ mcpEnabled: true }, token);
+  else updateMcpSettings({ mcpEnabled: true, mcpRegenerate: true }); // older firmware
 });
 mcpCommand.addEventListener("focus", () => mcpCommand.select());
 
@@ -1581,7 +1622,7 @@ bleScanButton.addEventListener("click", async () => {
 
 document.getElementById("settingsSave").addEventListener("click", () => {
   const name = deviceNameInput.value.trim();
-  sendLiveParamUpdate("@deviceSettings", { name });
+  sendLiveParamUpdate("@deviceSettings", { name, showPanic: showPanicSetting.checked });
   if (deviceAddress && name !== loadedDeviceName) announceNewAddress(deviceAddress);
   const loadSamples = loadSamplesSetting.checked;
   try {
@@ -1748,16 +1789,13 @@ Import anyway?`)) {
   }
   delete data.firmwareVersion;
 
-  
-  
-  
-  
-  
-  
-  
-  
-  currentPresetName = null;
-  await applyPresetData(data, { fitToView: true });
+  try {
+    await applyPresetData(data, { fitToView: true, name: null });
+  } catch (err) {
+    appendLog(`Preset file could not be imported: ${err.message}`);
+    showToast(`Not imported: ${err.message}. Your patch is unchanged.`, 6000);
+    return;
+  }
   await savePresetNow();
   await refreshPresetMenu();
   showToast("Preset imported");
@@ -11752,7 +11790,14 @@ async function uploadFileExplorerFile(file, onProgress) {
     });
     xhr.onload = () => {
       if (xhr.status !== 200) {
-        showToast(`Upload failed: "${file.name}"`);
+        let reason = "";
+        try {
+          reason = JSON.parse(xhr.responseText).error || "";
+        } catch {
+          // no JSON body
+        }
+        showToast(`Upload failed: "${file.name}"${reason ? `. ${explainRefusal(reason) || reason}` : ""}`, reason ? 8000 : 2000);
+        if (xhr.status === 401) loginIfNeeded();
       }
       resolve();
     };
@@ -12430,6 +12475,7 @@ function refreshAllDualModeWidgets() {
 function refreshControlGraph() {
   modulatorNodes.syncPorts();
   refreshAllDualModeWidgets();
+  loopCarried = new WeakMap(); // the cables may have changed: loops start from the replayed values
 
   const sources = [];
   const push = (widgetId, portId, value) => sources.push({ widgetId, portId, value });
@@ -12497,27 +12543,29 @@ function refreshControlGraph() {
       .filter((el) => derivedTypes.has(el.dataset.widgetType))
       .map((el) => el.id)
   );
+  const updateDerived = (id) => {
+    const type = document.getElementById(id)?.dataset.widgetType;
+    if (type === "multiplier") updateMultiplierMode(id);
+    else if (type === "adder") updateAdderMode(id);
+    else if (type === "divide") updateDivideMode(id);
+    else if (type === "frequency-divider") updateFrequencyDividerMode(id);
+    else if (type === "abs") updateAbsMode(id);
+    else if (type === "value-mapper") updateValueMapperMode(id);
+    else if (type === "detune") updateDetuneMode(id);
+    else if (type === "logic-and" || type === "logic-or" || type === "logic-xor" || type === "logic-not") updateLogicGateMode(id);
+  };
   const maxPasses = pending.size + 1;
   for (let pass = 0; pass < maxPasses && pending.size > 0; pass += 1) {
     for (const id of [...pending]) {
       const incomingDerived = connections.some((c) => pending.has(c.from.widgetId) && c.to.widgetId === id);
       if (incomingDerived) continue;
-      const type = document.getElementById(id)?.dataset.widgetType;
-      
-      
-      
-      
-      if (type === "multiplier") updateMultiplierMode(id);
-      else if (type === "adder") updateAdderMode(id);
-      else if (type === "divide") updateDivideMode(id);
-      else if (type === "frequency-divider") updateFrequencyDividerMode(id);
-      else if (type === "abs") updateAbsMode(id);
-      else if (type === "value-mapper") updateValueMapperMode(id);
-      else if (type === "detune") updateDetuneMode(id);
-      else if (type === "logic-and" || type === "logic-or" || type === "logic-xor" || type === "logic-not") updateLogicGateMode(id);
+      updateDerived(id);
       pending.delete(id);
     }
   }
+  // What is left sits in a loop of control cables, or behind one. Each of these is set up once;
+  // propagate() then passes the values round the loop (see deliverThroughCable()).
+  pending.forEach(updateDerived);
 }
 
 
@@ -14190,6 +14238,7 @@ function learnedOrNull(value) {
 // Mirrors GET /api/settings/device (DeviceSettings.h's formatDeviceSettingsJson()).
 function applyGlobalMidiDeviceSettings(data) {
   if (typeof data.paramAutosave === "boolean") setParamAutosaveUi(data.paramAutosave);
+  if (typeof data.showPanic === "boolean") showPanicSetting.checked = data.showPanic;
   presetPrevCc = learnedOrNull(data.prevCc);
   presetPrevChannel = learnedOrNull(data.prevChannel);
   presetNextCc = learnedOrNull(data.nextCc);
@@ -20890,30 +20939,33 @@ function pushHistorySnapshot() {
   redoStack = [];
 }
 
+async function restoreHistorySnapshot(snapshot) {
+  suppressHistory = true;
+  try {
+    await applyPresetData(snapshot);
+  } catch (err) {
+    appendLog(`That step could not be restored: ${err.message}`);
+    showToast("That step could not be restored");
+    return;
+  } finally {
+    suppressHistory = false;
+  }
+  noteEdit();
+  savePresetNow();
+}
+
 async function undoLastAction() {
   if (undoStack.length === 0 || suppressHistory) return;
   const snapshot = undoStack.pop();
   redoStack.push(serializePreset());
-  suppressHistory = true;
-  try {
-    await applyPresetData(snapshot);
-  } finally {
-    suppressHistory = false;
-  }
-  savePresetNow();
+  await restoreHistorySnapshot(snapshot);
 }
 
 async function redoLastAction() {
   if (redoStack.length === 0 || suppressHistory) return;
   const snapshot = redoStack.pop();
   undoStack.push(serializePreset());
-  suppressHistory = true;
-  try {
-    await applyPresetData(snapshot);
-  } finally {
-    suppressHistory = false;
-  }
-  savePresetNow();
+  await restoreHistorySnapshot(snapshot);
 }
 
 
@@ -21295,7 +21347,7 @@ function dedupeConnections(list) {
   const deduped = [];
   let removedCount = 0;
   list.forEach((c) => {
-    const key = `${c.from.widgetId} ${c.from.portId} ${c.to.widgetId} ${c.to.portId}`;
+    const key = `${c.from.widgetId}\u0000${c.from.portId}\u0000${c.to.widgetId}\u0000${c.to.portId}`;
     if (seen.has(key)) {
       removedCount += 1;
       return;
@@ -22053,8 +22105,55 @@ function propagate(widgetId, portId, value, voiceIndex) {
         // Pitch Bend is bipolar; Tune sliders use 5 V as their neutral position.
         targetValue = Number(value) + CV_MAX_VOLTS / 2;
       }
-      withDeviceSyncMuted(() => deliverToWidget(c.to.widgetId, c.to.portId, targetValue, voiceIndex));
+      deliverThroughCable(c, targetValue, voiceIndex);
     });
+}
+
+// Control cables may form a loop: feedback is allowed, the device runs it with one block of delay.
+// A value that arrives at a cable which is still busy delivering (it came round the loop) is
+// therefore not delivered inside the same call chain - that would never return - but one tick
+// later, the newest value only, and only when it differs from what the cable carried last.
+const LOOP_TICK_MS = 10;
+const busyCables = new Map();   // connection -> bit mask of the voices it is delivering right now
+const loopValues = new Map();   // connection -> Map(voice -> value) waiting for the next tick
+// `var`: refreshControlGraph() may run before this line during module start-up.
+var loopCarried = new WeakMap(); // connection (once it was part of a loop) -> Map(voice -> last value)
+let loopTimer = null;
+
+function deliverThroughCable(c, value, voiceIndex) {
+  const bit = 1 << (((voiceIndex ?? -1) + 1) % 31);
+  const busy = busyCables.get(c) || 0;
+  if (busy & bit) {
+    let waiting = loopValues.get(c);
+    if (!waiting) loopValues.set(c, waiting = new Map());
+    waiting.set(voiceIndex, value);
+    if (loopTimer === null) loopTimer = setTimeout(deliverLoopValues, LOOP_TICK_MS);
+    return;
+  }
+  loopCarried.get(c)?.set(voiceIndex, value);
+  busyCables.set(c, busy | bit);
+  try {
+    withDeviceSyncMuted(() => deliverToWidget(c.to.widgetId, c.to.portId, value, voiceIndex));
+  } finally {
+    const left = busyCables.get(c) & ~bit;
+    if (left) busyCables.set(c, left);
+    else busyCables.delete(c);
+  }
+}
+
+function deliverLoopValues() {
+  loopTimer = null;
+  const batch = [...loopValues];
+  loopValues.clear();
+  for (const [c, waiting] of batch) {
+    if (!connections.includes(c)) continue; // the cable is gone
+    let carried = loopCarried.get(c);
+    if (!carried) loopCarried.set(c, carried = new Map());
+    waiting.forEach((value, voiceIndex) => {
+      if (carried.has(voiceIndex) && Object.is(carried.get(voiceIndex), value)) return; // the loop has settled
+      deliverThroughCable(c, value, voiceIndex); // notes the value in `carried`
+    });
+  }
 }
 
 // The device is the leading engine and runs standalone: it wires every patch cable and
@@ -25423,40 +25522,130 @@ async function saveToServer(name, options) {
 // The device explains a rejected request in a short plain text body.
 async function responseError(res) {
   const text = (await res.text().catch(() => "")).trim();
+  try {
+    const { error } = JSON.parse(text); // {"error": "..."}: a code of the access guard or a short reason
+    if (typeof error === "string" && error) return explainRefusal(error) || error;
+  } catch {
+    // plain text
+  }
   return text && text.length <= 120 && !text.startsWith("<") ? text : `HTTP ${res.status}`;
 }
 
-async function postPresetToServer(name, { reload = true, layout = false } = {}) {
-  try {
-    // reload=0: only parameter values changed - the device keeps its running graph instead of
-    // rebuilding it (a rebuild drops every held note), see scheduleParamAutosave().
-    const query = [name ? `name=${encodeURIComponent(name)}` : "", reload ? "" : "reload=0", layout ? "layout=1" : ""].filter(Boolean).join("&");
-    const url = query ? `/api/preset?${query}` : "/api/preset";
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(serializePreset()),
-    });
-    if (!res.ok) throw new Error(await responseError(res));
-    return true;
-  } catch (err) {
-    appendLog(`Preset could not be saved: ${err.message}`);
-    showToast(`Preset could not be saved: ${err.message}`, 5000);
-    return false;
-  }
+// Unsaved changes: every edit made directly (in this browser, on the device, by an assistant) counts
+// up editRevision; a save that the device confirmed carries the count it was taken at. Values that
+// merely follow a cable are no edits (see markDirty()).
+var editRevision = 0;   // `var`: markDirty() may run before this line during module start-up
+var savedRevision = 0;
+var presetStale = false; // the stored preset was changed elsewhere while this editor has edits of its own
+var editorBroken = false; // a load failed and the patch before it could not be put back either
+let skipUnloadGuard = false;
+var presetDirtyMark = document.getElementById("presetDirtyMark");
+
+function noteEdit() {
+  if (!presetSaver || restoringPreset) return; // not before the module has got this far
+  editRevision += 1;
+  updateDirtyUi();
 }
 
-async function savePresetNow() {
+function markPresetClean() {
+  savedRevision = editRevision;
+  presetStale = false;
+  updateDirtyUi();
+}
 
+const hasUnsavedChanges = () => editRevision > savedRevision || presetSaver.busy || presetSaver.failed;
 
+function updateDirtyUi() {
+  if (!presetDirtyMark || !presetSaver) return;
+  const failed = presetSaver.failed || editorBroken;
+  const dirty = editRevision > savedRevision;
+  presetDirtyMark.hidden = !failed && !dirty && !presetSaver.busy;
+  presetDirtyMark.classList.toggle("failed", failed);
+  presetDirtyMark.classList.toggle("saving", !failed && presetSaver.busy);
+  presetDirtyMark.title = failed ? `Not saved: ${editorBroken ? "the editor's patch is damaged, reload the page" : presetSaver.lastError}`
+    : presetSaver.busy ? "Saving…"
+      : presetStale ? "Unsaved changes. This preset was also changed elsewhere: saving will ask which version to keep."
+        : "Unsaved changes (Ctrl+S saves)";
+  document.title = `${dirty || failed ? "● " : ""}ESPRESSYNTH`;
+}
 
+// The stored preset is newer than the one this editor's patch started from (another tab, an
+// assistant, the device). Nothing is written until the user has chosen.
+const presetConflictOverlay = document.getElementById("presetConflictOverlay");
+let presetConflictChoice = null;
 
+function askPresetConflict(name) {
+  document.getElementById("presetConflictText").textContent =
+    `${name ? `The preset "${name}"` : "The unsaved preset"} was changed somewhere else since this page loaded it ` +
+    "(another browser tab, an assistant or the device). Which version do you want to keep?";
+  presetConflictOverlay.classList.remove("hidden");
+  return new Promise((resolve) => { presetConflictChoice = resolve; });
+}
 
+function answerPresetConflict(choice) {
+  presetConflictOverlay.classList.add("hidden");
+  presetConflictChoice?.(choice);
+  presetConflictChoice = null;
+}
+document.getElementById("presetConflictMine").addEventListener("click", () => answerPresetConflict("mine"));
+document.getElementById("presetConflictTheirs").addEventListener("click", () => answerPresetConflict("theirs"));
+
+var presetSaver = createPresetSaver({
+  explain: responseError,
+  onConflict: askPresetConflict,
+  onChange: updateDirtyUi,
+});
+
+// Sends the patch as it is now. Requests queue up (preset-sync.js): one at a time, the newest state
+// of a preset replaces an older one that still waits.
+async function postPresetToServer(name, { reload = true, layout = false } = {}) {
+  if (editorBroken) {
+    showToast("Not saved: the editor's patch is damaged. Reload the page.", 6000);
+    return false;
+  }
+  // reload=0: only parameter values changed - the device keeps its running graph instead of
+  // rebuilding it (a rebuild drops every held note), see scheduleParamAutosave().
+  const revision = editRevision;
+  const result = await presetSaver.save(name, JSON.stringify(serializePreset()), { reload, layout });
+  if (result === "saved") {
+    savedRevision = Math.max(savedRevision, revision);
+    presetStale = false;
+    updateDirtyUi();
+    return true;
+  }
+  if (result === "theirs") {
+    // The other version wins: this editor follows it and drops its own edits.
+    appendLog("Not saved: the version stored on the device was kept.");
+    await loadPresetByName(name || "", { activate: false, fitToView: false });
+    return false;
+  }
+  if (editRevision === revision) editRevision += 1; // what this save carried is still unsaved
+  updateDirtyUi();
+  appendLog(`Preset could not be saved: ${presetSaver.lastError}`);
+  showToast(`Preset could not be saved: ${presetSaver.lastError}`, 5000);
+  return false;
+}
+
+// options.reload: false for edits that leave the audio graph alone (a note, a description, a
+// widget's look) - the device then only stores the file and held notes keep sounding.
+async function savePresetNow({ reload = true } = {}) {
   if (restoringPreset) return;
   // A cable-driven change (e.g. a CV into MIDI In's "voices") must not rewrite the preset on
   // the device over and over - see deliverToWidget().
   if (deviceSyncMuteDepth > 0) return;
-  await saveToServer(currentPresetName);
+  await saveToServer(currentPresetName, { reload });
+}
+
+window.addEventListener("beforeunload", (event) => {
+  if (skipUnloadGuard || !hasUnsavedChanges()) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+
+// Reloading on purpose (after an update, or with nothing unsaved) must not ask.
+function reloadPage() {
+  skipUnloadGuard = true;
+  window.location.reload();
 }
 
 
@@ -25520,7 +25709,10 @@ async function renamePresetByName(oldName, newName) {
     appendLog(`Preset "${oldName}" could not be renamed: ${err.message}`);
     return { ok: false, error: err.message };
   }
-  if (currentPresetName === oldName) currentPresetName = newName;
+  if (currentPresetName === oldName) {
+    currentPresetName = newName;
+    presetSaver.loaded(newName, presetSaver.known.etag); // the same file under its new name
+  }
   pendingPresetName = null;
   await refreshPresetMenu();
   appendLog(`Preset "${oldName}" renamed to "${newName}".`);
@@ -25598,16 +25790,22 @@ async function handleExplicitSave() {
 
 
 // options.template: base name of the preset JSON in data/static/presets/ the new preset starts from.
-async function handleNewPreset({ template = "empty", skipConfirm = false } = {}) {
+// Widgets the user placed (the permanent To Master and FX input do not count).
+function placedWidgetCount() {
   const generatorWidgetCount = generatorPageNames().reduce(
     (count, name) => count + pages[name].canvasContentEl.querySelectorAll('.widget-instance:not([data-widget-type="audio-output-link"])').length,
     0
   );
-  const hasWidgets = generatorWidgetCount > 0 ||
-    pages.fx.canvasContentEl.querySelectorAll(".widget-instance").length > 1;
-  if (currentPresetName === null && hasWidgets && !skipConfirm) {
+  return generatorWidgetCount + Math.max(0, pages.fx.canvasContentEl.querySelectorAll(".widget-instance").length - 1);
+}
+
+async function handleNewPreset({ template = "empty", skipConfirm = false } = {}) {
+  if (currentPresetName === null && placedWidgetCount() > 0 && !skipConfirm) {
     if (!confirm("Discard unsaved preset?")) return;
+  } else if (!skipConfirm && !confirmDiscardEdits()) {
+    return;
   }
+  await presetSaver.idle(); // a save of the patch that is open must not arrive after the new one
   
   
   
@@ -25621,9 +25819,13 @@ async function handleNewPreset({ template = "empty", skipConfirm = false } = {})
     showToast("Template could not be loaded");
     return;
   }
-  currentPresetName = null;
-  presetDescription = { title: "", description: "", longDescription: "", author: "" };
-  await applyPresetData(data, { fitToView: true });
+  try {
+    await applyPresetData(data, { fitToView: true, name: null });
+  } catch (err) {
+    appendLog(`Template "${template}" could not be used: ${err.message}`);
+    showToast("Template could not be loaded");
+    return;
+  }
   // Unnamed slot (current.json): the device builds its graph from it, so it plays right away.
   await savePresetNow();
   showToast(template === "empty" ? "New empty preset" : "Template loaded");
@@ -25706,6 +25908,7 @@ function markDirty() {
   // Under deviceSyncMuteDepth a value merely follows a cable (see deliverToWidget()) - not an
   // edit, unless it mirrors a change made on the device itself.
   if (deviceSyncMuteDepth > 0 && deviceFollowDepth === 0) return;
+  if (deviceSyncMuteDepth === 0) noteEdit(); // what a cable brought along is no unsaved change
   scheduleParamAutosave();
 }
 
@@ -25777,10 +25980,13 @@ async function applyDeviceJournal() {
 
 
 
+// False when the connection is down: the message is not sent.
 function wsSend(obj) {
   if (currentSocket && currentSocket.readyState === WebSocket.OPEN) {
     currentSocket.send(JSON.stringify(obj));
+    return true;
   }
+  return false;
 }
 
 const keyboardMenuItem = document.getElementById("menuShowKeyboard");
@@ -25876,12 +26082,26 @@ function applyDeviceEditorParam(widgetId, params) {
   return applied;
 }
 
+// Values that could not be sent because the connection was down, per widget (the newest of each).
+// They go out when it is back - see flushUnsentLiveParams().
+const unsentLiveParams = new Map();
+
 function sendLiveParamUpdate(widgetId, params) {
   if (deviceSyncMuteDepth > 0) return; // see deliverToWidget()
-  wsSend({ type: "paramUpdate", widgetId, params });
+  const sent = wsSend({ type: "paramUpdate", widgetId, params });
   // Every value sent to the running engine is an edit worth saving - not every call site
   // also calls markDirty(). Device-global settings ("@deviceSettings", ...) are not preset data.
-  if (!widgetId.startsWith("@")) scheduleParamAutosave();
+  if (widgetId.startsWith("@")) return;
+  if (!sent) unsentLiveParams.set(widgetId, { ...unsentLiveParams.get(widgetId), ...params });
+  noteEdit();
+  scheduleParamAutosave();
+}
+
+function flushUnsentLiveParams() {
+  unsentLiveParams.forEach((params, widgetId) => {
+    if (document.getElementById(widgetId)) wsSend({ type: "paramUpdate", widgetId, params });
+  });
+  unsentLiveParams.clear();
 }
 
 
@@ -26078,7 +26298,58 @@ function fitPageToView() {
   applyTransform();
 }
 
-async function applyPresetData(data, { fitToView = false } = {}) {
+// An id the page itself uses (a dialog, a button): a widget must not take it.
+function isPageElementId(id) {
+  const el = document.getElementById(id);
+  return Boolean(el) && !el.classList.contains("widget-instance");
+}
+
+// Puts a preset on the canvas. It is checked first (preset-check.js): a file that is no preset
+// throws before anything is touched. If building it fails halfway, the patch that was open comes
+// back under its own name - a later save can then never write a fragment over a stored preset.
+// options.name: what the patch is called once it is there (null = the unsaved slot).
+// options.etag: given when the data comes from the device (null if it sent none) - the patch then
+// counts as saved, and later saves are checked against that version.
+async function applyPresetData(data, { fitToView = false, name = currentPresetName, etag } = {}) {
+  const checked = checkPresetData(data, { reserved: isPageElementId });
+  checked.notes.forEach((note) => appendLog(`Preset: ${note}`));
+  const previous = {
+    preset: serializePreset(), name: currentPresetName, description: presetDescription,
+    undo: undoStack, redo: redoStack, known: presetSaver.known,
+  };
+  currentPresetName = name;
+  if (etag !== undefined) presetSaver.loaded(name, etag);
+  try {
+    await buildPresetOnCanvas(checked.data, { fitToView });
+  } catch (err) {
+    restoringPreset = false;
+    hidePresetLoadProgress();
+    currentPresetName = previous.name;
+    presetSaver.loaded(previous.known.name, previous.known.etag);
+    const history = suppressHistory;
+    suppressHistory = true;
+    try {
+      await buildPresetOnCanvas(previous.preset, { saveMigrations: false });
+    } catch (again) {
+      restoringPreset = false;
+      editorBroken = true; // nothing is saved from this page any more, see postPresetToServer()
+      appendLog(`The patch that was open could not be put back: ${again.message}`);
+    } finally {
+      suppressHistory = history;
+    }
+    presetDescription = previous.description;
+    undoStack = previous.undo;
+    redoStack = previous.redo;
+    updateDirtyUi();
+    throw err;
+  }
+  editorBroken = false;
+  unsentLiveParams.clear();
+  if (etag !== undefined) markPresetClean();
+  else updateDirtyUi();
+}
+
+async function buildPresetOnCanvas(data, { fitToView = false, saveMigrations = true } = {}) {
   if (!suppressHistory) {
     // Another preset: undoing into the previous one would save its patch under the new name.
     undoStack = [];
@@ -26358,7 +26629,7 @@ async function applyPresetData(data, { fitToView = false } = {}) {
   
   
   pollAssetLoadProgress();
-  if (removedAudioToValueWidgets || migratedLfoAudioConnections || migratedKnobAudioConnections || migratedButtonAudioConnections || migratedConstAudioConnections || migratedFrequencyDividerCvConnections || migratedLinkBusConnections || migratedLinkBusWidgets || migratedSoundFontMidiConnections || migratedKnobValueConnections || migratedOscilloscopeInConnections) {
+  if (saveMigrations && (removedAudioToValueWidgets || migratedLfoAudioConnections || migratedKnobAudioConnections || migratedButtonAudioConnections || migratedConstAudioConnections || migratedFrequencyDividerCvConnections || migratedLinkBusConnections || migratedLinkBusWidgets || migratedSoundFontMidiConnections || migratedKnobValueConnections || migratedOscilloscopeInConnections)) {
     await saveToServer(currentPresetName);
   }
 }
@@ -26368,22 +26639,26 @@ async function loadPresetOnStartup() {
     const res = await fetchWithRetry("/api/preset");
     const headerName = res.headers.get("X-Preset-Name") || "";
     const data = await res.json();
-    currentPresetName = headerName || null;
-    await applyPresetData(data, { fitToView: true });
+    await applyPresetData(data, { fitToView: true, name: headerName || null, etag: res.headers.get("ETag") });
     await applyDeviceJournal();
+    markPresetClean(); // the journal's values are stored on the device already
     await refreshPresetMenu();
   } catch (err) {
     appendLog(`Preset could not be loaded: ${err.message}`);
-    showToast("Preset could not be loaded — try reloading again");
-    restoringPreset = false;
+    showToast(`Preset could not be loaded: ${err.message}`, 6000);
   }
   audioStartBtn.disabled = false;
 }
 
-async function loadPresetByName(name, { activate = true } = {}) {
+// options.activate: false when the device has switched already and the editor only follows.
+// options.fitToView: false keeps the view where it is (the same preset is read again).
+async function loadPresetByName(name, { activate = true, fitToView = true } = {}) {
   const generation = ++presetLoadGeneration;
   if (activate) pendingPresetName = name || "";
   if (activate) await flushParamAutosave();
+  await presetSaver.idle(); // what is still on its way belongs to the preset that is open now
+  if (generation !== presetLoadGeneration) return;
+  const previousName = currentPresetName;
   try {
     if (activate) {
       const selectUrl = name
@@ -26399,17 +26674,24 @@ async function loadPresetByName(name, { activate = true } = {}) {
     const headerName = res.headers.get("X-Preset-Name") || "";
     const data = await res.json();
     if (generation !== presetLoadGeneration) return;
-    currentPresetName = headerName || null;
-    await applyPresetData(data, { fitToView: true });
+    await applyPresetData(data, { fitToView, name: headerName || null, etag: res.headers.get("ETag") });
     await applyDeviceJournal();
+    if (generation === presetLoadGeneration) markPresetClean(); // the journal's values are stored on the device already
     await refreshPresetMenu();
   } catch (err) {
     if (generation !== presetLoadGeneration) return;
     pendingPresetName = null;
     presetSelect.value = currentPresetName || ""; // the menu already shows the name that failed
     appendLog(`Preset could not be loaded: ${err.message}`);
-    showToast(`Preset could not be loaded: ${err.message}`, 5000);
-    restoringPreset = false;
+    showToast(`Preset could not be loaded: ${err.message}`, 6000);
+    // The editor shows the patch from before again; the device goes back to it too.
+    if (activate && currentPresetName === previousName) {
+      const back = previousName ? `/api/preset/select?name=${encodeURIComponent(previousName)}` : "/api/preset/select";
+      pendingPresetName = previousName || "";
+      fetch(back, { method: "POST" }).catch(() => {}).finally(() => {
+        if (pendingPresetName === (previousName || "")) pendingPresetName = null;
+      });
+    }
   }
 }
 
@@ -26672,11 +26954,52 @@ function requestFsInfo(volume) {
   });
 }
 
+// WS "presetSaved": the preset this editor shows was written - by this editor (nothing to do) or
+// by somebody else. Without edits of its own the editor simply follows; with them it keeps its
+// patch and the next save asks which version to keep (HTTP 409, see askPresetConflict()).
+function handlePresetSavedElsewhere(data) {
+  if (presetSaver.noteSaved(data.name, data.etag) !== "foreign" || restoringPreset) return;
+  if (editRevision > savedRevision) {
+    if (!presetStale) showToast("This preset was changed somewhere else. Saving will ask which version to keep.", 7000);
+    presetStale = true;
+    updateDirtyUi();
+    return;
+  }
+  loadPresetByName(data.name || "", { activate: false, fitToView: false });
+}
+
+// Shown instead of reloading when the connection comes back and there are unsaved changes: the
+// device may have restarted and plays the stored preset, the editor still holds the edited one.
+const reconnectNotice = document.getElementById("reconnectNotice");
+document.getElementById("reconnectSave").addEventListener("click", async () => {
+  // A full save: the device rebuilds its graph from the editor's patch, both match again.
+  if (await saveToServer(currentPresetName)) {
+    reconnectNotice.hidden = true;
+    showToast("Saved. Editor and device match again.");
+  }
+});
+document.getElementById("reconnectDiscard").addEventListener("click", () => {
+  if (confirm("Throw away the unsaved changes and load what the device has?")) reloadPage();
+});
+
+// The login dialog is done: the connection the device refused before can be made now.
+let wsEverOpened = false;
+function handleLogin() {
+  if (!wsEverOpened) { // the page has only just loaded, there is nothing to catch up with
+    clearTimeout(connectionLostUiTimer);
+    connectionLostUiTimer = null;
+    wsHasBeenDisconnected = false;
+    connectionLostOverlay?.classList.add("hidden");
+  }
+  if (currentSocket?.readyState !== WebSocket.OPEN) connectWs();
+}
+
 function connectWs() {
   clearTimeout(reconnectTimer);
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
   currentSocket = socket;
+  let opened = false;
 
   socket.addEventListener("message", (event) => {
     lastWsMessageAt = Date.now();
@@ -26695,6 +27018,12 @@ function connectWs() {
       if (incomingName !== (currentPresetName || "")) {
         loadPresetByName(incomingName, { activate: false });
       }
+    } else if (data.type === "presetSaved") {
+      handlePresetSavedElsewhere(data);
+    } else if (data.type === "presetSaveFailed") {
+      const what = data.name ? `preset "${data.name}"` : "the unsaved preset";
+      appendLog(`The device could not write ${what} to its storage yet and keeps trying.`);
+      showToast(`The device could not store ${what} yet (storage busy or full). It keeps trying.`, 8000);
     } else if (data.type === "presetListChanged") {
       refreshPresetMenu(); // saved, renamed or deleted on the device or in another browser
     } else if (data.type === "masterClock") {
@@ -26714,9 +27043,10 @@ function connectWs() {
     } else if (data.type === "midiSettings") {
       if (!settingsOverlay.classList.contains("hidden")) midiClock.load(); // changed on the display
     } else if (data.type === "deviceSettings") {
-      // Changed on the device's touch screen: Autosave or the Global MIDI Controls.
+      // Changed on the device's touch screen: Autosave, the Panic button or the Global MIDI Controls.
       if ("prevCc" in data) applyGlobalMidiDeviceSettings(data);
       else if (typeof data.paramAutosave === "boolean") setParamAutosaveUi(data.paramAutosave);
+      else if (typeof data.showPanic === "boolean") showPanicSetting.checked = data.showPanic;
     } else if (data.type === "deviceParamUpdate") {
       followDeviceMessage();
       applyDeviceParamUpdate(data.widgetId, data.params || {});
@@ -26778,6 +27108,8 @@ function connectWs() {
 
   socket.addEventListener("open", () => {
     if (currentSocket !== socket) return;
+    opened = true;
+    wsEverOpened = true;
     mcpHost?.hello();
     lastWsMessageAt = 0;
     wsLastGoodAt = Date.now();
@@ -26789,8 +27121,17 @@ function connectWs() {
     // fires "open" and must NOT reload, or the page would reload forever.
     // During an update update.js reloads, once the device has settled on a version.
     if (wsHasBeenDisconnected && !isUpdating()) {
-      location.reload();
-      return;
+      if (!hasUnsavedChanges()) {
+        reloadPage();
+        return;
+      }
+      // Reloading would throw the unsaved changes away: the user decides.
+      wsHasBeenDisconnected = false;
+      reconnectNotice.hidden = false;
+      refreshPresetMenu();
+    } else {
+      flushUnsentLiveParams();
+      presetSaver.retry();
     }
     connectionLostOverlay?.classList.add("hidden");
   });
@@ -26798,6 +27139,8 @@ function connectWs() {
   socket.addEventListener("close", () => {
     if (!markWsLost(socket)) return;
     reconnectTimer = setTimeout(connectWs, RECONNECT_DELAY);
+    // Refused before it began: with a password set the device wants the login first (handleLogin()).
+    if (!opened) loginIfNeeded();
   });
 
   socket.addEventListener("error", () => {
@@ -27126,6 +27469,12 @@ var mcpHost = createMcpHost({
     device: lastCpuLoad,
   }),
   newPreset: (template) => handleNewPreset({ template, skipConfirm: true }),
+  // Words for work that exists only in this editor, "" if there is none.
+  unsavedWork: () => {
+    if (currentPresetName === null && placedWidgetCount() > 0) return `a patch of ${placedWidgetCount()} widget(s) that was never saved under a name`;
+    if (editRevision > savedRevision && !(paramAutosaveEnabled && currentPresetName !== null)) return `unsaved changes to "${currentPresetName}"`;
+    return "";
+  },
   addWidget: (type, page, x, y, label) => {
     const candidates = Object.keys(pages).filter((name) => (pages[name].allowedTypes || []).includes(type));
     if (candidates.length === 0) throw new Error(`The widget type "${type}" cannot be placed on any page.`);

@@ -211,6 +211,8 @@ void ui_restart(bool for_flashing);      // for_flashing: the USB port is the co
 // Settings page and Save button (800x480 layout). Autosave is DeviceSettings.h's paramAutosave.
 bool ui_autosave_get(void);
 void ui_autosave_set(bool on);
+bool ui_panic_visible(void); // Panic button in the sidebar (DeviceSettings.h showPanic)
+void ui_panic_visible_set(bool on);
 // Stores the Knob, Button and Up/Down changes made since the last save with the current preset
 // (ParamJournal.hpp). False when nothing had changed.
 bool ui_save_parameters(void);
@@ -225,6 +227,30 @@ typedef struct UiWifiScan {
     uint16_t count;
     UiWifiNetwork networks[UI_WIFI_SCAN_CAPACITY];
 } UiWifiScan;
+// Setup hotspot: false = closed. The buffers may be null to only ask; password "" = open hotspot.
+bool ui_hotspot(char *ssid, size_t ssid_size, char *password, size_t password_size);
+bool ui_device_password_set(void);   // the browser asks for a password (features/web/guard.hpp)
+void ui_device_password_clear(void);
+
+int ui_brightness(void);                        // 5..100 percent, -1 = the board cannot
+void ui_brightness_set(int percent, bool final); // final = finger lifted: save it
+int ui_dim_after(void);                         // minutes without a touch, 0 = never, -1 = the board cannot
+void ui_dim_after_set(int minutes);
+
+typedef struct UiBattery {
+    uint8_t percent;
+    bool charging; // or full, on the charger
+} UiBattery;
+bool ui_battery_read(UiBattery *out); // false = none. Reads over I2C: not on the LVGL task
+
+// Recording of the output to the SD card (features/recording).
+typedef struct UiRecord {
+    bool available, recording;
+    uint32_t seconds;
+} UiRecord;
+void ui_record_state(UiRecord *out);
+bool ui_record_toggle(void); // false = could not be started
+
 bool ui_wifi_available(void);                         // firmware built with Wi-Fi
 void ui_wifi_configured_ssid(char *out, size_t out_size);
 void ui_wifi_status(char *out, size_t out_size);      // one line for the status label

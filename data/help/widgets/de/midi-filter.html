@@ -1,0 +1,25 @@
+<h2>Wofür es da ist</h2>
+<p>Lässt nur einen Teil eines MIDI-Datenstroms durch: einen Kanal, eine Note oder eine Note auf einem
+Kanal. Typische Anwendungen: jedem Drum-Sound eine eigene Taste geben oder zwei Keyboards trennen, die
+auf verschiedenen Kanälen senden.</p>
+<h2>Eingang</h2>
+<p><span class="port-label">MIDI-In</span> — ein MIDI-Datenstrom, vom MIDI-Ausgang eines Midi-In oder eines anderen MIDI-Filter.</p>
+<h2>Ausgänge</h2>
+<ul>
+<li><span class="port-label">MIDI-Out</span> — der gefilterte Datenstrom, für andere MIDI-fähige Nodes.</li>
+<li><span class="port-label">Pitch</span> — die Note als Steuerspannung (CV) für die Tonhöhe (1 V pro Oktave).</li>
+<li><span class="port-label">Note (0–127)</span> — die MIDI-Notennummer.</li>
+<li><span class="port-label">Velocity</span> — wie hart die Taste angeschlagen wurde, als CV.</li>
+<li><span class="port-label">Gate</span> — high, solange eine passende Taste gehalten wird. Patche es in einen ADSR oder einen Drum-Sound.</li>
+</ul>
+<h2>Einstellungen</h2>
+<ul>
+<li><span class="port-label">Channel</span> — All oder ein MIDI-Kanal von 1 bis 16.</li>
+<li><span class="port-label">Note</span> — All oder eine einzelne Note.</li>
+</ul>
+<h2>Gut zu wissen</h2>
+<ul>
+<li>Die Einstellung Note filtert nur Noten. Controller, Pedal und Pitch Bend des gewählten Kanals kommen immer durch.</li>
+<li>Änderst du eine Einstellung, während eine Taste gehalten wird, kommt ihr Loslassen trotzdem noch durch, damit keine Note hängen bleibt.</li>
+<li>Die Anzahl der Stimmen kommt vom Midi-In vor dem Filter.</li>
+</ul>

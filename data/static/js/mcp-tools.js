@@ -10,7 +10,8 @@
 const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS = `Espressynth is a modular synthesizer. A patch is a graph of widgets (modules) joined by cables.
-Typical order: new_preset with template "default" (a playable voice: midi-in, oscillator, adsr, outputs), then add_widget (for example a filter), connect, set_params, play_note, then save_preset.
+Look first: get_status and get_graph show what the user has open. To build something new: new_preset with template "default" (a playable voice: midi-in, oscillator, adsr, outputs), then add_widget (for example a filter), connect, set_params, play_note, then save_preset. To change what is open, edit it directly instead of starting a new preset.
+new_preset and load_preset replace the patch in the editor. If it holds work that is not stored under a name they refuse; ask the user, then save_preset it or pass discard_unsaved: true.
 The "empty" template has only the To Master widget and the FX page input; you must add a midi-in and an output yourself.
 Use describe_widget before wiring a type you do not know: it lists the exact port ids.
 Cables run from an output port to an input port. Control voltages are 0-10 V, audio is -1..1.
@@ -52,6 +53,16 @@ export function createMcpHost(api) {
     if (name !== null && args.edit_loaded !== true) {
       throw new ToolError(`The saved preset "${name}" is loaded, and every edit would be saved into it. ` +
         "Call new_preset first to work on a fresh preset (or pass edit_loaded: true to edit this one on purpose).");
+    }
+  }
+
+  // Replacing the open patch must not cost work that exists nowhere else.
+  function requireNothingUnsaved(args) {
+    if (args.discard_unsaved === true) return;
+    const unsaved = api.unsavedWork();
+    if (unsaved) {
+      throw new ToolError(`The editor holds ${unsaved} that would be lost. Ask the user; then store it with save_preset, ` +
+        "or pass discard_unsaved: true to throw it away.");
     }
   }
 
@@ -119,8 +130,9 @@ export function createMcpHost(api) {
     {
       name: "new_preset",
       description: "Start a new unsaved preset. template \"default\" is a playable starting voice (MIDI in, oscillator, ADSR, all outputs wired); \"empty\" (the default value) has only the permanent To Master and FX input widgets.",
-      inputSchema: { type: "object", properties: { template: { type: "string", enum: ["empty", "default"] } } },
+      inputSchema: { type: "object", properties: { template: { type: "string", enum: ["empty", "default"] }, discard_unsaved: { type: "boolean" } } },
       run: async (args) => {
+        requireNothingUnsaved(args);
         await api.newPreset(args.template === "default" ? "default" : "empty");
         return text({ ok: true, graph: api.graph() });
       },
@@ -262,10 +274,11 @@ export function createMcpHost(api) {
     {
       name: "load_preset",
       description: "Load a stored preset (it plays right away). Edits afterwards are saved into it.",
-      inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+      inputSchema: { type: "object", properties: { name: { type: "string" }, discard_unsaved: { type: "boolean" } }, required: ["name"] },
       run: async (args) => {
         const name = requireString(args, "name");
         if (!(await api.listPresets()).includes(name)) throw new ToolError(`There is no preset "${name}". See list_presets.`);
+        requireNothingUnsaved(args);
         await api.loadPreset(name);
         return text({ ok: true, graph: api.graph() });
       },

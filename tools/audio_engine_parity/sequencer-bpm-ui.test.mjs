@@ -62,8 +62,8 @@ try {
       value: t.createWidget('const', 'BPM Value', 800, 700).id };
   });
   const labels = (id, selector) => page.locator(`#${id} ${selector}`).allTextContents();
-  assert.deepEqual(await labels(ids.clock, '.port-row-out .port-label'), ['Trigger', 'BPM']);
-  assert.deepEqual(await labels(ids.arp, '.step-arp-io-line-in .port-label'), ['Trigger', 'BPM', 'Gate', 'Pitch', 'Direction', 'Gate-Out-Time', 'Pattern', 'Switch at End']);
+  assert.deepEqual(await labels(ids.clock, '.port-row-out .port-label'), ['Trigger', 'BPM', 'Run']);
+  assert.deepEqual(await labels(ids.arp, '.step-arp-io-line-in .port-label'), ['Pitch', 'Gate', 'Trigger', 'BPM', 'Direction', 'Gate-Out-Time', 'Pattern', 'Switch at End']);
   assert.deepEqual(await labels(ids.drum, '.drum-sequencer-port-in .port-label'), ['Trigger', 'BPM', 'Gate', 'Pattern', 'Switch at End']);
   assert.equal(await page.locator(`#${ids.arp} [data-port-id="rate"] input`).count(), 0);
   assert.equal(await page.locator(`#${ids.drum} [data-port-id="rate"] input`).count(), 0);
@@ -336,7 +336,7 @@ try {
   await page.evaluate((preset) => window.__bpmTest.applyPresetData(preset), tempoPreset);
   assert.equal(await page.locator('#masterClockBpmLabel').textContent(), '91.50');
   assert.deepEqual(errors, []);
-  await page.locator('#masterClockBadge').click();
+  await page.locator('#masterClockMeter').dblclick(); // click opens the slider, double-click the settings
   await page.locator('#masterClockRoundBpmInput').uncheck();
   await page.locator('#masterClockBpmInput').fill('143.75');
   await page.locator('#masterClockSettingsSave').click();
@@ -347,7 +347,7 @@ try {
   savedPresets.set('Tempo B', { ...tempoPreset, masterClock: { bpm: 160 } });
   for (const [name, bpm] of [['Tempo A', 87.5], ['Tempo B', 155]]) {
     await page.evaluate((name) => window.__bpmTest.loadPresetByName(name), name);
-    await page.locator('#masterClockBadge').click();
+    await page.locator('#masterClockMeter').dblclick(); // click opens the slider, double-click the settings
     await page.locator('#masterClockBpmInput').fill(String(bpm));
     const saveRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/preset');
     await page.locator('#masterClockSettingsSave').click();

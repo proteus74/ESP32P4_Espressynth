@@ -1,0 +1,13 @@
+<h2>Wofür es da ist</h2>
+<p>Gibt einen gleichmäßigen Strom von Taktimpulsen aus, synchron zum einzigen Master-Tempo von
+ESPRESSYNTH (eingestellt über Master Clock in der Tab-Leiste). Treibe damit Sequencer, Arpeggiatoren,
+getaktete LFOs oder alles andere an, das im Tempo deines Songs bleiben soll.</p>
+<h2>Ausgänge</h2>
+<ul>
+<li><span class="port-label">Trigger</span> — vier Trigger pro BPM-Schlag (Sechzehntelnoten): bei 60 BPM vier Trigger pro Sekunde. Verbinde ihn mit dem Trigger-Eingang eines Step Arpeggiator oder Drum Sequencer. Der verbundene Ausgang blinkt bei jedem Trigger grün auf.</li>
+<li><span class="port-label">BPM</span> — das aktuelle Tempo der Master Clock als direkter Zahlenwert (120 bedeutet 120 BPM). Verbinde ihn mit dem BPM-Eingang eines Step Arpeggiator oder Drum Sequencer; dieser Ausgang ist nicht auf 0–10 V skaliert.</li>
+<li><span class="port-label">Run</span> — high, solange der Synth spielt: über den Play-Button neben dem Tempo und auf dem Display oder über Start und Stopp einer externen MIDI-Clock. Verbinde ihn mit dem Gate eines Pattern Sequencer oder Step Arpeggiator, dann starten und stoppen sie gemeinsam auf Schritt eins.</li>
+</ul>
+<p>Trigger Duration legt die Impulsbreite fest, begrenzt auf den halben Trigger-Abstand, damit jeder Trigger eine eigene steigende Flanke hat. Das Tempo selbst kommt von der gemeinsamen Master Clock,
+sodass alle Clock-Nodes in deinem Patch synchron bleiben.</p>
+<p>Steht unter Settings, MIDI &amp; Clock, Clock source auf „External“, kommt das Tempo von einer eingehenden MIDI-Clock. Trigger läuft weiter, während der Synth gestoppt ist.</p>

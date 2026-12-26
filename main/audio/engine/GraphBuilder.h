@@ -487,6 +487,52 @@ inline void classifyVoiced(const PresetDoc &doc, bool *voiced)
     }
 }
 
+// Voice groups: per-voice widgets joined by cables, with the MIDI In / MIDI Split driving them,
+// share one row of Graph::voiceStillSounding. Group 0 is everything that is not per voice.
+// More chains than rows share the last row, which is how all of them behaved before.
+inline uint8_t classifyVoiceGroups(const PresetDoc &doc, const bool *voiced, uint8_t *group)
+{
+    uint8_t parent[synth::kMaxWidgets];
+    for (uint16_t i = 0; i < doc.widgetCount; ++i) parent[i] = static_cast<uint8_t>(i);
+    auto find = [&](int i)
+    {
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
+        return i;
+    };
+    auto member = [&](int i)
+    {
+        return i >= 0 && (voiced[i] || doc.widgets[i].type == NodeType::MidiIn ||
+                          doc.widgets[i].type == NodeType::MidiSplit);
+    };
+    auto join = [&](int a, int b)
+    {
+        if (!member(a) || !member(b)) return;
+        const int rootA = find(a), rootB = find(b);
+        if (rootA != rootB) parent[rootA > rootB ? rootA : rootB] = static_cast<uint8_t>(rootA > rootB ? rootB : rootA);
+    };
+    for (uint16_t c = 0; c < doc.connectionCount; ++c)
+        join(findWidgetIndex(doc, doc.connections[c].fromWidget), findWidgetIndex(doc, doc.connections[c].toWidget));
+    for (uint16_t i = 0; i < doc.widgetCount; ++i)
+    {
+        if (doc.widgets[i].type != NodeType::LinkedInput || doc.widgets[i].params.linkId[0] == '\0') continue;
+        for (uint16_t j = 0; j < doc.widgetCount; ++j)
+            if (doc.widgets[j].type == NodeType::LinkedOutput &&
+                strcmp(doc.widgets[j].params.sourceLinkId, doc.widgets[i].params.linkId) == 0)
+                join(i, j);
+    }
+
+    uint8_t groupOfRoot[synth::kMaxWidgets] = {};
+    uint8_t count = 1;
+    for (uint16_t i = 0; i < doc.widgetCount; ++i)
+    {
+        if (!voiced[i]) continue; // a MIDI In that drives nothing per voice stays in group 0
+        uint8_t &id = groupOfRoot[find(i)];
+        if (id == 0) id = count < Graph::kMaxVoiceGroups ? count++ : static_cast<uint8_t>(Graph::kMaxVoiceGroups - 1);
+    }
+    for (uint16_t i = 0; i < doc.widgetCount; ++i) group[i] = member(i) ? groupOfRoot[find(i)] : 0;
+    return count;
+}
+
 inline void classifyIdleRendered(const PresetDoc &doc, const bool *voiced, bool *renderWhenIdle)
 {
     // Comb resonances must decay after the upstream voice envelope has ended. MIDI-Out has to send
@@ -652,7 +698,8 @@ inline const WaveSampleCache &resolveWaveSample(Graph &g, uint16_t widgetIndex, 
 inline void initWavePlayer(Graph &g, uint16_t widgetIndex, NodeInstance &inst, const WidgetParams &p)
 {
     inst.wavePlayer.rootNoteMidi = p.rootNoteMidi;
-    inst.wavePlayer.position = 0.0f;
+    inst.wavePlayer.index = 0;
+    inst.wavePlayer.frac = 0.0f;
     inst.wavePlayer.playing = false;
     inst.wavePlayer.gatePrev = false;
     inst.wavePlayer.gainCv = p.gain;
@@ -973,6 +1020,8 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
     classifyVoiced(doc, voiced);
     bool renderWhenIdle[synth::kMaxWidgets] = {};
     classifyIdleRendered(doc, voiced, renderWhenIdle);
+    uint8_t voiceGroup[synth::kMaxWidgets] = {};
+    g->voiceGroupCount = classifyVoiceGroups(doc, voiced, voiceGroup);
 
     uint16_t voiceCount = 1;
     for (uint16_t i = 0; i < doc.widgetCount; ++i)
@@ -1002,6 +1051,7 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
         w.type = doc.widgets[i].type;
         w.voiced = voiced[i];
         w.renderWhenIdle = renderWhenIdle[i];
+        w.voiceGroup = voiceGroup[i];
         w.instanceCount = voiced[i] && w.type != NodeType::MidiFilter ? voiceCount : 1;
         w.instanceBase = total;
         total += w.instanceCount;
@@ -1811,8 +1861,9 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
     // Linked-IO resolution: freely-placeable linked-input/linked-output
     // widgets, keyed by linkId rather than a fixed bus index - unrelated to
     // the fixed 8-bus bridge above. First-linkId-wins, deterministic (preset
-    // widget order); duplicate linkId or a hidden cycle -> warn and skip,
-    // never crash or silently misconnect. Must run before the input-port
+    // widget order); duplicate linkId -> warn and skip, never crash or
+    // silently misconnect. A pair that closes a cycle is a feedback cable like
+    // any other (see the feedback pass below). Must run before the input-port
     // allocation loop below (it needs audioConnectedPortMask already set)
     // and while adjacency/markDependency are still alive.
     {
@@ -1851,35 +1902,6 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
             ++liCount;
         }
 
-        // Can `from` already reach `to` via the widget-dependency adjacency
-        // matrix built above? Used to reject a hidden linked-io edge that
-        // would otherwise close a cycle, regardless of preset widget order.
-        auto canReach = [&](uint16_t from, uint16_t to)
-        {
-            bool visited[synth::kMaxWidgets] = {};
-            uint16_t queue[synth::kMaxWidgets];
-            uint16_t qh = 0, qt = 0;
-            visited[from] = true;
-            queue[qt++] = from;
-            while (qh < qt)
-            {
-                const uint16_t cur = queue[qh++];
-                if (cur == to)
-                {
-                    return true;
-                }
-                for (uint16_t j = 0; j < n; ++j)
-                {
-                    if (adjacency[static_cast<size_t>(cur) * n + j] && !visited[j])
-                    {
-                        visited[j] = true;
-                        queue[qt++] = j;
-                    }
-                }
-            }
-            return false;
-        };
-
         for (uint16_t i = 0; i < doc.widgetCount; ++i)
         {
             if (doc.widgets[i].type != NodeType::LinkedOutput)
@@ -1903,13 +1925,6 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
             if (liIdx < 0)
             {
                 continue; // unresolved linkId - silence, no warning (by design)
-            }
-            if (canReach(i, static_cast<uint16_t>(liIdx)))
-            {
-                ESP_LOGW(kGraphBuilderTag,
-                         "Linked-input '%s' -> linked-output widget '%s' would create a hidden cycle - rejected",
-                         sourceLinkId, doc.widgets[i].id);
-                continue;
             }
             const uint8_t sourceCount = doc.widgets[liIdx].params.linkedIoCount;
             const uint8_t targetCount = doc.widgets[i].params.linkedIoCount;
@@ -1979,12 +1994,99 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
         }
     }
 
+    // Feedback cables: a cable that closes a cycle cannot be sorted. A depth-first walk from
+    // the widgets nothing feeds (then the rest, both in preset order) finds every cable that
+    // leads back onto its own path. Such a cable leaves the sort and delivers one block late
+    // (Edge::feedback, NodeInstance::feedbackPortMask); all other cables keep a proper order.
+    {
+        bool *feedbackPair = new bool[n * n](); // zero-initialized
+        uint8_t state[synth::kMaxWidgets] = {}; // 0 new, 1 on the current path, 2 done
+        uint16_t path[synth::kMaxWidgets];
+        uint16_t nextChild[synth::kMaxWidgets];
+        auto walk = [&](uint16_t start)
+        {
+            if (state[start] != 0)
+            {
+                return;
+            }
+            uint16_t depth = 0;
+            path[0] = start;
+            nextChild[0] = 0;
+            state[start] = 1;
+            for (;;)
+            {
+                const uint16_t cur = path[depth];
+                int16_t descendTo = -1;
+                for (uint16_t j = nextChild[depth]; j < n && descendTo < 0; ++j)
+                {
+                    nextChild[depth] = static_cast<uint16_t>(j + 1);
+                    const size_t cell = static_cast<size_t>(cur) * n + j;
+                    if (!adjacency[cell])
+                    {
+                        continue;
+                    }
+                    if (state[j] == 1)
+                    {
+                        adjacency[cell] = false;
+                        --inDegree[j];
+                        feedbackPair[cell] = true;
+                        ESP_LOGI(kGraphBuilderTag, "Feedback cable %s -> %s: one block late", doc.widgets[cur].id,
+                                 doc.widgets[j].id);
+                    }
+                    else if (state[j] == 0)
+                    {
+                        descendTo = static_cast<int16_t>(j);
+                    }
+                }
+                if (descendTo >= 0)
+                {
+                    state[descendTo] = 1;
+                    path[++depth] = static_cast<uint16_t>(descendTo);
+                    nextChild[depth] = 0;
+                    continue;
+                }
+                state[cur] = 2;
+                if (depth == 0)
+                {
+                    break;
+                }
+                --depth;
+            }
+        };
+        bool fedByNothing[synth::kMaxWidgets];
+        for (uint16_t i = 0; i < doc.widgetCount; ++i)
+        {
+            fedByNothing[i] = inDegree[i] == 0;
+        }
+        for (uint16_t i = 0; i < doc.widgetCount; ++i)
+        {
+            if (fedByNothing[i])
+            {
+                walk(i);
+            }
+        }
+        for (uint16_t i = 0; i < doc.widgetCount; ++i)
+        {
+            walk(i);
+        }
+        for (uint16_t e = 0; e < g->edgeCount; ++e)
+        {
+            Edge &edge = g->edges[e];
+            NodeInstance &dst = g->instances[edge.toInstance];
+            const uint16_t from = g->instances[edge.fromInstance].widgetIndex;
+            if (feedbackPair[static_cast<size_t>(from) * n + dst.widgetIndex])
+            {
+                edge.feedback = true;
+                dst.feedbackPortMask |= synth::portBit(edge.toPort);
+            }
+        }
+        delete[] feedbackPair;
+    }
+
     groupEdgesBySourceWidget(*g);
 
-    // Kahn's algorithm over widgets. Any widget left over (a genuine cycle
-    // not routed through an opaque stateful node like delay/reverb) is
-    // appended in original order as a defensive fallback rather than left
-    // out of rendering entirely.
+    // Kahn's algorithm over widgets. The feedback pass above left no cycle, so every widget
+    // gets sorted; the append loop below is only a guard against a widget left out.
     uint16_t *queue = new uint16_t[n > 0 ? n : 1];
     uint16_t qHead = 0, qTail = 0;
     for (uint16_t i = 0; i < doc.widgetCount; ++i)
@@ -2104,9 +2206,9 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
                     continue; // multi-source accumulator - keep the owned buffer
                 }
                 const Edge &edge = g->edges[targetEdgeIndex[key]];
-                if (edge.scale != 1.0f || edge.monitorTap)
+                if (edge.scale != 1.0f || edge.monitorTap || edge.feedback)
                 {
-                    continue;
+                    continue; // a feedback port must keep last block's data, a view cannot
                 }
                 NodeInstance &src = g->instances[edge.fromInstance];
                 const uint16_t srcPos = widgetRenderPos[src.widgetIndex];

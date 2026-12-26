@@ -3,11 +3,14 @@
 #include "boards/board_init.hpp"
 
 #include "boards/board_config.hpp"
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 #include "esp_err.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_random.h"
 #include "esp_wifi.h"
 #include "lwip/ip4_addr.h"
 #include "nvs.h"
@@ -18,9 +21,20 @@
 #if defined(CONFIG_APP_ENABLE_WIFI_CAPTIVE_PORTAL)
     #include "dns_server.h"
     #include "esp_timer.h"
+    #if defined(CONFIG_APP_ENABLE_LVGL)
+        #include "features/display/touch_ui.hpp" // ui_display_info(): can the hotspot password be shown
+    #endif
 #endif
 
 namespace Feature::WiFi {
+
+namespace detail {
+// State of the setup hotspot. Not in the unnamed namespace below, so that every source file sees
+// the same variables (display, access control).
+inline std::atomic<bool> s_hotspot_active{false};
+inline char s_hotspot_password[65] = {}; // "" = open
+inline esp_netif_ip_info_t s_hotspot_ip{};
+} // namespace detail
 
 namespace {
 constexpr const char* TAG = "FeatureWiFi";
@@ -37,6 +51,36 @@ inline esp_netif_t* ap_netif = nullptr;
 inline dns_server_handle_t dns_handle = nullptr;
 inline esp_timer_handle_t retry_timer = nullptr;
 inline bool captive_portal_active = false;
+
+constexpr const char* HOTSPOT_NVS_NAMESPACE = "wifi_ap";
+
+// The password of the setup hotspot: the one from menuconfig if there is one. Otherwise a device
+// whose display can show it makes a random one, once (NVS). Without a display the hotspot stays
+// open - nobody could read the password - and the web server closes what must not be done over it
+// (features/web/guard.hpp).
+inline void choose_hotspot_password() {
+    char* password = detail::s_hotspot_password;
+    snprintf(password, sizeof(detail::s_hotspot_password), "%s", CONFIG_WIFI_CAPTIVE_PORTAL_PASSWORD);
+    if (password[0] != '\0') return;
+#if defined(CONFIG_APP_ENABLE_LVGL)
+    UiDisplayInfo display{};
+    if (!ui_display_info(&display)) return; // no display running
+    nvs_handle_t nvs;
+    if (nvs_open(HOTSPOT_NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return;
+    size_t size = sizeof(detail::s_hotspot_password);
+    if (nvs_get_str(nvs, "pass", password, &size) != ESP_OK || strlen(password) < 8) {
+        // 10 characters of 32 (50 bit), without those that look alike on a display: 0 o 1 l.
+        static const char alphabet[] = "abcdefghijkmnpqrstuvwxyz23456789";
+        uint8_t random[10];
+        esp_fill_random(random, sizeof(random));
+        for (size_t i = 0; i < sizeof(random); ++i) password[i] = alphabet[random[i] % 32];
+        password[sizeof(random)] = '\0';
+        // Not kept: better open than another password at every start.
+        if (nvs_set_str(nvs, "pass", password) != ESP_OK || nvs_commit(nvs) != ESP_OK) password[0] = '\0';
+    }
+    nvs_close(nvs);
+#endif
+}
 
 // Starts the fallback SoftAP + DNS-redirect-everything captive portal alongside the
 // still-retrying station, and arms a periodic background reconnect attempt so the
@@ -56,9 +100,10 @@ inline void start_captive_portal() {
     std::strncpy(reinterpret_cast<char*>(ap_config.ap.ssid), CONFIG_WIFI_CAPTIVE_PORTAL_SSID,
                  sizeof(ap_config.ap.ssid) - 1);
     ap_config.ap.ssid_len = strlen(CONFIG_WIFI_CAPTIVE_PORTAL_SSID);
-    std::strncpy(reinterpret_cast<char*>(ap_config.ap.password), CONFIG_WIFI_CAPTIVE_PORTAL_PASSWORD,
+    choose_hotspot_password();
+    std::strncpy(reinterpret_cast<char*>(ap_config.ap.password), detail::s_hotspot_password,
                  sizeof(ap_config.ap.password) - 1);
-    ap_config.ap.authmode = strlen(CONFIG_WIFI_CAPTIVE_PORTAL_PASSWORD) == 0 ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    ap_config.ap.authmode = detail::s_hotspot_password[0] == '\0' ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
     ap_config.ap.max_connection = 4;
     // In APSTA mode the driver switches the AP to whatever channel the station ends up on
     // once connected; this is just the (required, must be 1-13) starting channel used while
@@ -79,6 +124,8 @@ inline void start_captive_portal() {
 
     esp_netif_ip_info_t ip_info{};
     esp_netif_get_ip_info(ap_netif, &ip_info);
+    detail::s_hotspot_ip = ip_info;
+    detail::s_hotspot_active.store(true);
     if (sta_ssid[0] != '\0') {
         ESP_LOGW(TAG, "Could not join \"%s\" -- started fallback AP \"%s\" with captive portal at "
                  IPSTR " (retrying \"%s\" every %ds in the background)",
@@ -95,6 +142,7 @@ inline void start_captive_portal() {
 inline void stop_captive_portal() {
     if (!captive_portal_active) return;
 
+    detail::s_hotspot_active.store(false);
     ESP_ERROR_CHECK(esp_timer_stop(retry_timer));
     stop_dns_server(dns_handle);
     dns_handle = nullptr;
@@ -127,6 +175,8 @@ inline void wifi_event_handler(void* arg, esp_event_base_t event_base,
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         connected = false;
         const auto* event = static_cast<wifi_event_sta_disconnected_t*>(event_data);
+        // The network was forgotten (apply_settings("")): the driver still knows it, do not go back.
+        if (sta_ssid[0] == '\0') return;
         if (retry_count < CONFIG_WIFI_MAXIMUM_RETRY) {
             ++retry_count;
             ESP_LOGW(TAG, "Wi-Fi disconnected (reason=%d), retrying (%d/%d)...",
@@ -168,6 +218,30 @@ inline bool is_captive_portal_active() {
     return captive_portal_active;
 }
 #endif
+
+/**
+ * @brief Name and password ("" = none, the hotspot is open) of the setup hotspot, for the display.
+ *        True while the hotspot is up; the password is only known once it has been up.
+ */
+inline bool hotspot_credentials(char* ssid, size_t ssid_size, char* password, size_t password_size) {
+#if defined(CONFIG_APP_ENABLE_WIFI_CAPTIVE_PORTAL)
+    snprintf(ssid, ssid_size, "%s", CONFIG_WIFI_CAPTIVE_PORTAL_SSID);
+#else
+    if (ssid_size > 0) ssid[0] = '\0';
+#endif
+    snprintf(password, password_size, "%s", detail::s_hotspot_password);
+    return detail::s_hotspot_active.load();
+}
+
+/** @brief True while the hotspot is up without a password: everybody in radio range can join it. */
+inline bool hotspot_open() {
+    return detail::s_hotspot_active.load() && detail::s_hotspot_password[0] == '\0';
+}
+
+/** @brief Address and netmask of the hotspot while it is up. */
+inline esp_netif_ip_info_t hotspot_ip() {
+    return detail::s_hotspot_ip;
+}
 
 // Station credentials saved in NVS (web UI Settings -> Network, CLI "wifi connect"). There is no
 // build-time SSID/password: without saved credentials the device opens the setup hotspot.
@@ -212,9 +286,10 @@ inline esp_err_t clear_saved_credentials() {
  */
 inline esp_err_t connect(const char* ssid, const char* password) {
     wifi_config_t wifi_config{};
-    std::strncpy(reinterpret_cast<char*>(wifi_config.sta.ssid), ssid, sizeof(wifi_config.sta.ssid) - 1);
+    // Fields need no terminator at full length (32-char SSID / 64-char PSK are valid).
+    std::memcpy(wifi_config.sta.ssid, ssid, strnlen(ssid, sizeof(wifi_config.sta.ssid)));
     if (password != nullptr) {
-        std::strncpy(reinterpret_cast<char*>(wifi_config.sta.password), password, sizeof(wifi_config.sta.password) - 1);
+        std::memcpy(wifi_config.sta.password, password, strnlen(password, sizeof(wifi_config.sta.password)));
     }
     wifi_config.sta.threshold.authmode = (password == nullptr || password[0] == '\0') ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
 
@@ -333,6 +408,8 @@ inline esp_err_t apply_settings(const char* ssid, const char* password) {
     }
 
     if (sta_ssid[0] == '\0') {
+        wifi_config_t forgotten{};
+        esp_wifi_set_config(WIFI_IF_STA, &forgotten); // nothing left to reconnect to
         esp_wifi_disconnect();
 #if defined(CONFIG_APP_ENABLE_WIFI_CAPTIVE_PORTAL)
         start_captive_portal();

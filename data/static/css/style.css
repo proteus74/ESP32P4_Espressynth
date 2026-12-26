@@ -7592,3 +7592,22 @@ body:has(.keyboard-bar:not(.hidden)) .zoom-indicator { bottom: calc(1.25rem + 18
 .crash-notice[hidden] {
   display: none;
 }
+
+/* Unsaved changes next to the preset name: amber = not saved yet, pulsing = on its way, red = failed. */
+.preset-dirty-mark {
+  color: #f59e0b;
+  font-size: 0.8rem;
+  line-height: 1;
+  cursor: help;
+}
+.preset-dirty-mark[hidden] { display: none; }
+.preset-dirty-mark.saving { opacity: 0.55; }
+.preset-dirty-mark.failed { color: #f87171; }
+
+.reconnect-notice { z-index: 61; border-color: #f59e0b; }
+
+/* Above everything else, also above "Connection lost": nothing works before the login. */
+.login-overlay {
+  z-index: 1002;
+  background: rgba(0, 0, 0, 0.7);
+}

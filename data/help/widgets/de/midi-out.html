@@ -1,0 +1,25 @@
+<h2>Wofür es da ist</h2>
+<p>Spielt andere Instrumente. Der Node macht aus Gates und Tonhöhen des Patches MIDI-Noten und schickt
+sie an alles, was angeschlossen ist: ein USB-Gerät am USB-Host-Port des Synths, ein Bluetooth-MIDI-Gerät
+oder einen Computer am USB-C-Port (Settings, MIDI &amp; Clock). Setz einen Pattern Sequencer oder einen
+Step Arpeggiator davor, und er spielt mit deiner Hardware mit.</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">Gate</span> — eine Note beginnt, wenn es auf high geht, und endet, wenn es auf low geht.</li>
+<li><span class="port-label">Pitch</span> — die Note, 1 V pro Oktave, auf die nächstgelegene Taste gerundet. Gelesen wird sie, wenn das Gate öffnet. Ohne Kabel: C4.</li>
+<li><span class="port-label">Velocity</span> — 0 bis 10 V, ebenfalls gelesen, wenn das Gate öffnet. Ohne Kabel: 100.</li>
+<li><span class="port-label">CC 1</span>, <span class="port-label">CC 2</span> — aus 0 bis 10 V werden Controller-Werte 0 bis 127, zum Beispiel von einem LFO oder einem Knob. Gesendet werden nur Änderungen, höchstens 100 pro Sekunde.</li>
+</ul>
+<h2>Einstellungen</h2>
+<ul>
+<li><span class="port-label">Channel</span> — der MIDI-Kanal der Noten und Controller.</li>
+<li><span class="port-label">Send to</span> — alle Verbindungen oder nur eine davon.</li>
+<li><span class="port-label">CC number</span> — welche Controller die beiden CC-Eingänge bewegen.</li>
+</ul>
+<h2>Gut zu wissen</h2>
+<ul>
+<li>Hinter einem Midi-In ist er polyphon: Jede Stimme sendet ihre eigene Note. Auf der FX-Seite sendet er immer nur eine Note gleichzeitig.</li>
+<li>Bei mehreren Stimmen folgen die Controller der Stimme, die zuletzt gespielt wurde.</li>
+<li>Eine Tonhöhe, die sich bei offenem Gate bewegt, startet keine neue Note.</li>
+<li>Panic, ein anderes Preset und das Löschen des Nodes beenden alle Noten, die er gestartet hat.</li>
+</ul>

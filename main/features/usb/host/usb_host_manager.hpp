@@ -44,10 +44,12 @@ inline esp_err_t init() {
     if constexpr (CurrentBoard::HAS_4PORT_USB_HUB) {
         const gpio_num_t usb_hub_reset_pin = CurrentBoard::PIN_USB_HUB_RST;
         if (usb_hub_reset_pin != GPIO_NUM_NC) {
-            ESP_ERROR_CHECK(gpio_set_direction(usb_hub_reset_pin, GPIO_MODE_OUTPUT));
-            ESP_ERROR_CHECK(gpio_set_pull_mode(usb_hub_reset_pin, GPIO_PULLUP_ONLY));
-            ESP_ERROR_CHECK(gpio_set_level(usb_hub_reset_pin, 1));
-            hub_reset = true;
+            // A hub that stays in reset means no USB devices, not a reason to stop the start.
+            esp_err_t hub_err = gpio_set_direction(usb_hub_reset_pin, GPIO_MODE_OUTPUT);
+            if (hub_err == ESP_OK) hub_err = gpio_set_pull_mode(usb_hub_reset_pin, GPIO_PULLUP_ONLY);
+            if (hub_err == ESP_OK) hub_err = gpio_set_level(usb_hub_reset_pin, 1);
+            if (hub_err != ESP_OK) ESP_LOGE(TAG, "USB hub reset pin: %s", esp_err_to_name(hub_err));
+            hub_reset = hub_err == ESP_OK;
         }
     } else {
         ESP_LOGW(TAG, "4-Port USB Hub is enabled in config, but not present on board: %s", CurrentBoard::BOARD_NAME);
@@ -89,7 +91,10 @@ inline esp_err_t init() {
 
     // Keyboard/mouse HID polling lives here too, so this stays on the main core rather
     // than the audio core (see app_core.hpp) -- input responsiveness wins that trade-off.
-    xTaskCreatePinnedToCore(task, "usb_host_task", 4096, nullptr, 8, nullptr, App::MAIN_CORE);
+    if (xTaskCreatePinnedToCore(task, "usb_host_task", 4096, nullptr, 8, nullptr, App::MAIN_CORE) != pdPASS) {
+        ESP_LOGE(TAG, "USB host task not started");
+        return ESP_ERR_NO_MEM;
+    }
 
     const char* classes =
 #if CONFIG_USB_HOST_CLASS_MIDI && CONFIG_USB_HOST_CLASS_HID

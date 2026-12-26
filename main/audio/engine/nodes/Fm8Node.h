@@ -118,6 +118,14 @@ inline void gateOn(Fm8State &s, int note, int velocity127)
     s.appliedOctaves = static_cast<int8_t>(detail::tuneOctaves(s));
 }
 
+// A mono voice returns to a held key: new pitch and velocity, envelopes and phases keep running.
+inline void legatoNote(Fm8State &s, int note, int velocity127)
+{
+    s.note = static_cast<uint8_t>(note < 0 ? 0 : (note > 127 ? 127 : note));
+    s.velocity = static_cast<uint8_t>(velocity127 < 1 ? 1 : (velocity127 > 127 ? 127 : velocity127));
+    s.appliedVersion = 0; // render() re-applies the voice
+}
+
 inline void gateOff(Fm8State &s)
 {
     s.gate = false;

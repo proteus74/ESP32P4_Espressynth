@@ -94,7 +94,8 @@ try {
   assert.deepEqual(result.buttonValues, [true, true, true, true, false, true]);
   assert.deepEqual(result.upDownValues, [1, 2, 2, 2, 2, 1, 0, 0]);
   assert.equal(result.restored[0].channel, 2);
-  assert.equal(result.restored[0].program, 127);
+  // The learn and button events above were Program Changes on channel 2 as well, the last one 11.
+  assert.equal(result.restored[0].program, 11);
   assert.deepEqual(result.restored[1], result.binding);
   assert.equal(result.restored[2].midiTypeUp, "program");
   assert.equal(result.restored[2].midiTypeDown, "program");

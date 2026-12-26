@@ -75,6 +75,9 @@ inline bool paramDispatchIs(const char *a, const char *b)
 // waveType/filterType that the WS path handles separately).
 inline bool setFloatFieldByName(NodeInstance &inst, NodeType type, const char *name, float value)
 {
+    // Inf/NaN (1e999 in a live message, a CV that overflowed) must never reach DSP state.
+    if (!std::isfinite(value))
+        return false;
     switch (type)
     {
     case NodeType::Lfo:

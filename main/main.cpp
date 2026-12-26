@@ -665,6 +665,94 @@ extern "C" bool ui_autosave_get(void) {
 #endif
 }
 
+extern "C" bool ui_panic_visible(void) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return synth::deviceSettings().showPanic;
+#else
+    return false;
+#endif
+}
+
+extern "C" void ui_panic_visible_set(bool on) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    synth::deviceSettings().showPanic = on;
+    Feature::Synth::request_device_settings_save(); // written in the next output pause
+#if defined(CONFIG_APP_ENABLE_WEBSERVER)
+    Feature::Synth::broadcast_json(on ? "{\"type\":\"deviceSettings\",\"showPanic\":true}"
+                                      : "{\"type\":\"deviceSettings\",\"showPanic\":false}");
+#endif
+#else
+    (void)on;
+#endif
+}
+
+extern "C" bool ui_hotspot(char *ssid, size_t ssid_size, char *password, size_t password_size) {
+#if defined(CONFIG_APP_ENABLE_WIFI_CAPTIVE_PORTAL)
+    if (!Feature::WiFi::is_captive_portal_active()) return false;
+    return ssid == nullptr || Feature::WiFi::hotspot_credentials(ssid, ssid_size, password, password_size);
+#else
+    (void)ssid, (void)ssid_size, (void)password, (void)password_size;
+    return false;
+#endif
+}
+
+extern "C" bool ui_device_password_set(void) {
+#if defined(CONFIG_APP_ENABLE_WEBSERVER)
+    return Feature::Web::Guard::password_set();
+#else
+    return false;
+#endif
+}
+
+extern "C" void ui_device_password_clear(void) {
+#if defined(CONFIG_APP_ENABLE_WEBSERVER)
+    Feature::Web::Guard::clear_password();
+#endif
+}
+
+#if defined(CONFIG_APP_ENABLE_LVGL)
+extern "C" int ui_brightness(void) {
+    return Feature::LVGL::brightness_available() ? Feature::LVGL::brightness() : -1;
+}
+
+extern "C" void ui_brightness_set(int percent, bool final) { Feature::LVGL::set_brightness(percent, final); }
+
+extern "C" int ui_dim_after(void) { return Feature::LVGL::dim_after(); }
+
+extern "C" void ui_dim_after_set(int minutes) { Feature::LVGL::set_dim_after(minutes); }
+#endif
+
+extern "C" bool ui_battery_read(UiBattery *out) {
+#if defined(CONFIG_CROWPANEL_BATTERY_STATUS)
+    Board::BatteryStatus status{};
+    // Without a battery the charger reports a voltage no cell has.
+    if (Board::read_battery(status) != ESP_OK || status.millivolts < 2500) return false;
+    *out = {status.percent, status.state == 1 || status.state == 2};
+    return true;
+#else
+    (void)out;
+    return false;
+#endif
+}
+
+extern "C" void ui_record_state(UiRecord *out) {
+    *out = {};
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    const Feature::Recorder::State state = Feature::Recorder::state();
+    *out = {Feature::Recorder::available(), state.recording, state.seconds};
+#endif
+}
+
+extern "C" bool ui_record_toggle(void) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    if (!Feature::Recorder::state().recording) return Feature::Recorder::start() == ESP_OK;
+    Feature::Recorder::stop();
+    return true;
+#else
+    return false;
+#endif
+}
+
 extern "C" void ui_autosave_set(bool on) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     synth::deviceSettings().paramAutosave = on;

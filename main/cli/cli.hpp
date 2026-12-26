@@ -69,7 +69,12 @@ inline int cli_cmd_help(int argc, char** argv) {
  *        "help" command's listing.
  */
 inline void register_command(const esp_console_cmd_t& cmd) {
-    ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
+    // A command that cannot be registered is missing from the console, nothing more.
+    const esp_err_t err = esp_console_cmd_register(&cmd);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Command '%s' not registered: %s", cmd.command, esp_err_to_name(err));
+        return;
+    }
     if (registered_command_count < MAX_COMMANDS) {
         registered_commands[registered_command_count++] = CommandInfo{cmd.command, cmd.hint, cmd.help};
     }

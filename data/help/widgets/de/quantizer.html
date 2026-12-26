@@ -1,0 +1,26 @@
+<h2>Wofür es da ist</h2>
+<p>Zieht jede Steuerspannung (CV) auf den nächstgelegenen Ton einer Tonleiter, damit
+Zufallsspannungen, LFOs oder Regler immer in der Tonart spielen. Verbinde Out mit dem Pitch eines
+Oszillators.</p>
+<h2>Tonleiter</h2>
+<p>Wähle einen Grundton und eine Tonleiter, oder klicke auf die Tasten, um einzelne Töne ein- und
+auszuschalten: Dadurch wird die Tonleiter zu „Custom“. Die orange Markierung ist der Grundton, die
+blaue Taste ist der Ton, der gerade klingt (bei mehreren Stimmen der, der sich zuletzt bewegt hat).</p>
+<h2>Eingänge</h2>
+<ul>
+<li><span class="port-label">In</span> — die CV, die quantisiert wird, 1 V pro Oktave, 5 V = C4.</li>
+<li><span class="port-label">Trigger</span> — ohne Kabel folgt der Ausgang ständig dem Eingang In. Mit Kabel wird In nur gelesen, wenn der Trigger über 5 V steigt.</li>
+<li><span class="port-label">Root</span> — 0-10 V wählt C bis H (im Editor: B) und hat Vorrang vor der Einstellung.</li>
+<li><span class="port-label">Scale</span> — 0-10 V wählt die Tonleiter in der Reihenfolge der Liste und hat Vorrang vor der Einstellung.</li>
+<li><span class="port-label">Transpose</span> — 5 V = keine Änderung, 0 V = 24 Halbtöne nach unten, 10 V = 24 nach oben. Hat Vorrang vor Semitones.</li>
+</ul>
+<h2>Bedienelemente</h2>
+<ul>
+<li><span class="port-label">Range</span> — wie viele Oktaven ein volles Eingangssignal von 0-10 V abdeckt, mit C4 in der Mitte. 10 lässt ein Tonhöhen-Kabel unverändert; 2 ist ein guter Startwert für einen LFO.</li>
+<li><span class="port-label">Semitones</span> — verschiebt das Ergebnis nach dem Quantisieren. Die Tonleiter wandert mit.</li>
+</ul>
+<h2>Ausgänge</h2>
+<ul>
+<li><span class="port-label">Out</span> — die Tonhöhen-CV.</li>
+<li><span class="port-label">Trigger</span> — ein Impuls von 10 ms bei jedem neuen Ton, zum Beispiel für eine Hüllkurve.</li>
+</ul>
