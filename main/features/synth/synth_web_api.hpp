@@ -50,6 +50,7 @@
     #include "features/wifi/wifi_manager.hpp"
 #endif
 #include "synth_manager.hpp"
+#include "preset_actions.hpp"
 #include "features/display/touch_ui.hpp"
 #include "version.h"
 
@@ -400,6 +401,13 @@ inline void broadcast_status_tick() {
         static char json[160];
         snprintf(json, sizeof(json), "{\"type\":\"presetChanged\",\"name\":\"%s\"}", preset_name);
         broadcast_json(json);
+    }
+
+    static uint32_t last_names_sequence = 1;
+    const uint32_t names_sequence = presetnames::gNamesSequence.load();
+    if (names_sequence != last_names_sequence) {
+        last_names_sequence = names_sequence;
+        broadcast_json("{\"type\":\"presetListChanged\"}");
     }
 
     // Master Clock (MasterClock.h) - device-wide, not tied to any preset, so
@@ -851,6 +859,7 @@ esp_err_t files_upload_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
+    presetnames::namesChanged(fs_path);
     httpd_resp_sendstr(req, "{\"saved\":true}");
     return ESP_OK;
 }
@@ -883,6 +892,7 @@ esp_err_t files_delete_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
     paramjournal::forget(fs_path); // a deleted preset must not leave journaled values behind
+    presetnames::namesChanged(nullptr);
     httpd_resp_sendstr(req, "{\"deleted\":true}");
     return ESP_OK;
 }
@@ -977,6 +987,7 @@ esp_err_t files_rename_handler(httpd_req_t *req) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "could not rename file");
         return ESP_FAIL;
     }
+    presetnames::namesChanged(new_fs_path);
     httpd_resp_sendstr(req, "{\"renamed\":true}");
     return ESP_OK;
 }
@@ -1359,27 +1370,15 @@ esp_err_t preset_delete_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    char preset_path[kMaxPathLen] = {};
-    presetpaths::pathForName(raw_name, preset_path, sizeof(preset_path));
-    struct stat preset_stat = {};
-    if (stat(preset_path, &preset_stat) != 0 || S_ISDIR(preset_stat.st_mode)) {
+    bool wasActive = false;
+    const auto result = presetactions::remove(raw_name, false, &wasActive);
+    if (result == presetactions::Result::NotFound) {
         httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "preset not found");
         return ESP_FAIL;
     }
-
-    char active_path[kMaxPathLen] = {};
-    char active_name[presetpaths::kMaxNameLen] = {};
-    presetpaths::resolveActivePath(active_path, sizeof(active_path), active_name, sizeof(active_name));
-    const bool wasActive = strcmp(active_name, raw_name) == 0;
-
-    presetcache::discard(preset_path); // a parked write must not bring the file back
-    if (unlink(preset_path) != 0) {
+    if (result != presetactions::Result::Ok) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "could not delete preset");
         return ESP_FAIL;
-    }
-    paramjournal::forget(preset_path);
-    if (wasActive) {
-        Feature::Synth::request_current_preset(); // also resets the "last active" marker
     }
 
     httpd_resp_set_type(req, "application/json");
@@ -1405,40 +1404,22 @@ esp_err_t preset_rename_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    char old_path[kMaxPathLen] = {};
-    char new_path[kMaxPathLen] = {};
-    presetpaths::pathForName(old_name, old_path, sizeof(old_path));
-    presetpaths::pathForName(new_name, new_path, sizeof(new_path));
-    struct stat st = {};
-    if (stat(old_path, &st) != 0 || S_ISDIR(st.st_mode)) {
+    bool wasActive = false;
+    switch (presetactions::rename(old_name, new_name, &wasActive)) {
+    case presetactions::Result::Ok: break;
+    case presetactions::Result::InvalidName:
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid preset name");
+        return ESP_FAIL;
+    case presetactions::Result::NotFound:
         httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "preset not found");
         return ESP_FAIL;
-    }
-    if (stat(new_path, &st) == 0) {
+    case presetactions::Result::NameTaken:
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req, "a preset with that name already exists");
         return ESP_OK;
-    }
-
-    char active_path[kMaxPathLen] = {};
-    char active_name[presetpaths::kMaxNameLen] = {};
-    presetpaths::resolveActivePath(active_path, sizeof(active_path), active_name, sizeof(active_name));
-    const bool wasActive = strcmp(active_name, old_name) == 0;
-
-    paramjournal::saveNow(); // journaled knob values go to the sidecar first
-    presetcache::flushAll(); // parked writes must be on flash before the files move
-    if (rename(old_path, new_path) != 0) {
+    default:
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "could not rename preset");
         return ESP_FAIL;
-    }
-    char old_live[kMaxPathLen + 8] = {};
-    char new_live[kMaxPathLen + 8] = {};
-    snprintf(old_live, sizeof(old_live), "%s.live", old_path);
-    snprintf(new_live, sizeof(new_live), "%s.live", new_path);
-    if (stat(old_live, &st) == 0) rename(old_live, new_live);
-    paramjournal::forget(old_path); // in-memory journal state of the old name; the sidecar already moved
-    if (wasActive) {
-        Feature::Synth::request_preset_name(new_name); // reload under the new name, sets the "last active" marker
     }
 
     httpd_resp_set_type(req, "application/json");
@@ -1504,7 +1485,12 @@ esp_err_t preset_post_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
     // A brand-new preset must exist on flash right away (preset list, select's stat check).
-    if (is_new_file) presetcache::flushAll();
+    if (is_new_file) {
+        presetcache::flushAll();
+        presetnames::namesChanged(target_path);
+    } else {
+        presetnames::contentChanged(target_path);
+    }
 
     // The browser's full state replaces whatever the device journaled for this preset.
     paramjournal::clear(target_path);
@@ -1603,49 +1589,6 @@ esp_err_t wavetable_live_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
-esp_err_t presets_list_handler(httpd_req_t *req) {
-    httpd_resp_set_type(req, "application/json");
-
-    DIR *dir = opendir(presetpaths::kDir);
-    if (dir == nullptr) {
-        httpd_resp_sendstr(req, "{\"presets\":[]}");
-        return ESP_OK;
-    }
-
-    char json[1024];
-    int offset = snprintf(json, sizeof(json), "{\"presets\":[");
-    bool first = true;
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != nullptr && offset > 0 && static_cast<size_t>(offset) < sizeof(json)) {
-        const char *fname = entry->d_name;
-        if (fname[0] == '.') continue;
-        const size_t len = strlen(fname);
-        if (len < 6 || strcmp(fname + len - 5, ".json") != 0) continue;
-        if (strcmp(fname, "current.json") == 0) continue; // unnamed slot is not a "named" preset
-
-        char name_only[presetpaths::kMaxNameLen];
-        size_t name_len = len - 5;
-        if (name_len >= sizeof(name_only)) name_len = sizeof(name_only) - 1;
-        memcpy(name_only, fname, name_len);
-        name_only[name_len] = '\0';
-
-        offset += snprintf(json + offset, sizeof(json) - static_cast<size_t>(offset), "%s\"%s\"",
-                            first ? "" : ",", name_only);
-        first = false;
-    }
-    closedir(dir);
-
-    if (offset > 0 && static_cast<size_t>(offset) < sizeof(json)) {
-        snprintf(json + offset, sizeof(json) - static_cast<size_t>(offset), "]}");
-        httpd_resp_sendstr(req, json);
-    } else {
-        httpd_resp_sendstr(req, "{\"presets\":[]}");
-    }
-    return ESP_OK;
-}
-
-// ---- /api/backup (full system backup: named presets + current + last-active marker) ----
-
 namespace {
 // Escapes '"' and '\' so a preset/marker name is safe to embed inside a JSON string literal.
 // presetpaths::isSafeName() already excludes control characters and path separators but not
@@ -1661,6 +1604,22 @@ void json_escape_to_buf(const char *s, char *out, size_t out_size) {
     out[o] = '\0';
 }
 } // namespace
+
+esp_err_t presets_list_handler(httpd_req_t *req) {
+    httpd_resp_set_type(req, "application/json");
+    const presetnames::List names;
+    httpd_resp_sendstr_chunk(req, "{\"presets\":[");
+    for (size_t i = 0; i < names.count(); ++i) {
+        char name[2 * presetpaths::kMaxNameLen], item[sizeof(name) + 4];
+        json_escape_to_buf(names[i], name, sizeof(name));
+        snprintf(item, sizeof(item), "%s\"%s\"", i == 0 ? "" : ",", name);
+        httpd_resp_sendstr_chunk(req, item);
+    }
+    httpd_resp_sendstr_chunk(req, "]}");
+    return httpd_resp_sendstr_chunk(req, nullptr);
+}
+
+// ---- /api/backup (full system backup: named presets + current + last-active marker) ----
 
 esp_err_t backup_export_handler(httpd_req_t *req) {
     presetcache::flushAll(); // the export reads files - deferred saves must be on flash first
@@ -1842,6 +1801,7 @@ esp_err_t backup_restore_handler(httpd_req_t *req) {
     }
 
     char response[64];
+    presetnames::everythingChanged();
     snprintf(response, sizeof(response), "{\"restored\":true,\"count\":%d}", restored_count);
     httpd_resp_sendstr(req, response);
     return ESP_OK;

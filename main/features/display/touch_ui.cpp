@@ -11,6 +11,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "src/widgets/table/lv_table_private.h" // row heights
 #include "MemoryDiagnostics.h"
 #include "KnobActivityOverlay.h"
 #include "PageControlsView.h"
@@ -22,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <strings.h>
 
 // The touch UI is built here at start-up from the display resolution - one layout for every
 // panel from 800x480 up. Element sizes are fixed pixels (those of the former 800x480 EEZ
@@ -41,6 +43,8 @@ struct Ui {
     lv_obj_t *main, *settings;  // the two screens
     lv_obj_t *preset, *page;    // header display: preset number and name | name of the page shown
     lv_obj_t *window, *presets; // content window and the preset table inside it
+    lv_obj_t *search, *search_keys; // filter of the preset table and its keyboard
+    lv_obj_t *name_page, *name_title, *name_field, *name_message, *name_keys; // enter a preset name
     lv_obj_t *save;             // saves the Knob/Button changes
     lv_obj_t *bpm, *volume, *midi, *ip, *voices, *underruns, *psram, *sysram;
     lv_obj_t *core_label[2], *core_bar[2];
@@ -53,7 +57,7 @@ int32_t popup_width() { return std::min<int32_t>(560, ui.width - 40); }
 int32_t popup_list_height() { return ui.height - 100; }
 
 lv_timer_t *s_timer = nullptr;
-// PSRAM, allocated on first use: 8.7 KB that only the preset table reads.
+// PSRAM, allocated on first use: only the preset table reads it.
 UiPresetList &preset_list()
 {
     static auto *list = static_cast<UiPresetList *>(heap_caps_calloc(1, sizeof(UiPresetList), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -70,7 +74,16 @@ uint32_t s_shown_layout_sequence = 0;
 UiPageControls *s_cached_pages[UI_TAB_CAPACITY] = {};
 bool s_page_requested[UI_TAB_CAPACITY] = {};
 bool s_page_fetching = false, s_tabs_fetching = false, s_presets_ready = false;
-int64_t s_presets_loaded_us = 0;
+uint16_t s_preset_rows[UI_PRESET_CAPACITY]; // entry shown in each row of the table (below the heading)
+uint16_t s_preset_row_count = 0;
+int s_loaded_preset = -1;                   // entry of the loaded preset
+char s_reveal_preset[64] = {};              // to be scrolled to with the next preset list, "" = none
+bool s_reveal_loaded = false;               // the same for the loaded preset
+lv_obj_t *s_preset_box = nullptr;           // open menu, question or message about a preset
+UiPresetRequest s_file_request{};           // belongs to the storage worker while s_file_busy
+bool s_file_busy = false;
+bool s_naming_rename = false;               // the name page renames s_naming_preset, or saves as
+char s_naming_preset[64] = {};
 
 int cached_page_index(const char *pageId)
 {
@@ -99,7 +112,8 @@ void clear_page_cache()
     s_tabs_fetching = false;
 }
 
-enum class DataKind : uint8_t { Page, Tabs, Presets };
+enum class DataKind : uint8_t { Page, Tabs, Presets, File };
+constexpr unsigned kDataKinds = 4;
 struct DataRequest {
     DataKind kind;
     uint32_t generation;
@@ -112,9 +126,9 @@ struct DataResult {
     void *data;
 };
 QueueHandle_t s_data_requests = nullptr, s_data_results = nullptr;
-std::atomic<uint32_t> s_data_generation[3]{};
-DataRequest s_pending_data[3]{};
-bool s_data_pending[3]{};
+std::atomic<uint32_t> s_data_generation[kDataKinds]{};
+DataRequest s_pending_data[kDataKinds]{};
+bool s_data_pending[kDataKinds]{};
 
 // UI owns pending requests. Queue writes never block LVGL; newer selections replace
 // requests not yet sent. The worker only owns file I/O and its result allocation.
@@ -144,7 +158,7 @@ void prefetch_pages()
 void dispatch_data_requests()
 {
     if (s_data_requests == nullptr) return;
-    for (unsigned i = 0; i < 3; ++i)
+    for (unsigned i = 0; i < kDataKinds; ++i)
         if (s_data_pending[i] && xQueueSend(s_data_requests, &s_pending_data[i], 0) == pdTRUE)
             s_data_pending[i] = false;
 }
@@ -156,6 +170,12 @@ void data_worker(void *)
         xQueueReceive(s_data_requests, &request, portMAX_DELAY);
         const unsigned index = static_cast<unsigned>(request.kind);
         if (request.generation != s_data_generation[index].load()) continue;
+        if (request.kind == DataKind::File) {
+            ui_preset_action(&s_file_request);
+            const DataResult done{request, nullptr};
+            xQueueSend(s_data_results, &done, portMAX_DELAY);
+            continue;
+        }
         const size_t size = request.kind == DataKind::Page ? sizeof(UiPageControls)
                           : request.kind == DataKind::Tabs ? sizeof(UiTabList) : sizeof(UiPresetList);
         void *data = heap_caps_calloc(1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -165,6 +185,7 @@ void data_worker(void *)
             case DataKind::Page: loaded = ui_list_page_controls(request.pageId, static_cast<UiPageControls *>(data)); break;
             case DataKind::Tabs: loaded = ui_list_tabs(static_cast<UiTabList *>(data)); break;
             case DataKind::Presets: loaded = ui_list_presets(static_cast<UiPresetList *>(data)); break;
+            case DataKind::File: break;
             }
         }
         if (!loaded) {
@@ -187,8 +208,17 @@ void action_open_preset_list(lv_event_t *)
     Feature::TouchUI::show_preset_list();
 }
 
+void hide_search_keys()
+{
+    if (lv_obj_has_flag(ui.search_keys, LV_OBJ_FLAG_HIDDEN)) return;
+    const UiStripRedraw strips(ui.window);
+    lv_obj_add_flag(ui.search_keys, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_state(ui.search, LV_STATE_FOCUSED);
+}
+
 void action_back_to_main(lv_event_t *)
 {
+    hide_search_keys();
     const UiStripRedraw strips(ui.window);
     lv_obj_add_flag(lv_win_get_header(ui.window), LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ui.presets, LV_OBJ_FLAG_HIDDEN);
@@ -305,33 +335,293 @@ void populate_pages()
     for (uint16_t i = 0; i < s_tab_list->count; ++i) {
         lv_obj_t *button = lv_list_add_button(list, nullptr, s_tab_list->titles[i]);
         lv_obj_set_height(button, 60);
+        lv_obj_set_flex_align(button, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_text_font(button, &lv_font_montserrat_18, 0);
         lv_obj_add_event_cb(button, action_select_page, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<uintptr_t>(i)));
     }
 }
 
+constexpr uint32_t kPresetMenuColumn = 4;
+
+const char *preset_label(const UiPresetEntry &preset)
+{
+    return preset.file_name[0] != '\0' ? preset.file_name : ui_safe_start() ? "Safe start" : "Current";
+}
+
+// Fills the table with the presets that match the search field.
 void populate_presets()
 {
+    const char *wanted = lv_textarea_get_text(ui.search);
+    const auto matches = [wanted](const char *text) { return strcasestr(text, wanted) != nullptr; };
+    const UiPresetList &list = preset_list();
+    s_preset_row_count = 0;
+    for (uint16_t i = 0; i < list.count; ++i) {
+        const UiPresetEntry &preset = list.entries[i];
+        if (matches(preset_label(preset)) || matches(preset.description) || matches(preset.author))
+            s_preset_rows[s_preset_row_count++] = i;
+    }
+
     lv_obj_t *table = ui.presets;
-    lv_table_set_row_count(table, preset_list().count + 1);
-    lv_table_set_column_count(table, 4);
-    // "#" fixed, the rest shares the window width: no horizontal scrolling, long texts wrap.
-    const int32_t rest = content_width() - 55;
-    lv_table_set_column_width(table, 0, 55);
-    lv_table_set_column_width(table, 1, rest * 30 / 100);
-    lv_table_set_column_width(table, 2, rest * 45 / 100);
-    lv_table_set_column_width(table, 3, rest - rest * 30 / 100 - rest * 45 / 100);
+    const UiStripRedraw strips(ui.window);
+    const bool hint = s_preset_row_count == 0 || list.omitted != 0;
+    lv_table_set_row_count(table, s_preset_row_count + 1 + (hint ? 1 : 0));
+    lv_table_set_column_count(table, kPresetMenuColumn + 1);
+    // "#" and the menu fixed, the rest shares the window width: no horizontal scrolling, long
+    // texts wrap.
+    constexpr int32_t kNumberWidth = 55, kMenuWidth = 72;
+    const int32_t rest = content_width() - kNumberWidth - kMenuWidth;
+    lv_table_set_column_width(table, 0, kNumberWidth);
+    lv_table_set_column_width(table, 1, rest * 32 / 100);
+    lv_table_set_column_width(table, 2, rest * 44 / 100);
+    lv_table_set_column_width(table, 3, rest - rest * 32 / 100 - rest * 44 / 100);
+    lv_table_set_column_width(table, kPresetMenuColumn, kMenuWidth);
     lv_table_set_cell_value(table, 0, 0, "#");
     lv_table_set_cell_value(table, 0, 1, "Preset");
     lv_table_set_cell_value(table, 0, 2, "Short Description");
     lv_table_set_cell_value(table, 0, 3, "Author");
-    for (uint16_t i = 0; i < preset_list().count; ++i) {
-        const UiPresetEntry *preset = &preset_list().entries[i];
-        lv_table_set_cell_value_fmt(table, i + 1, 0, "%u", static_cast<unsigned>(i + 1));
-        lv_table_set_cell_value(table, i + 1, 1, preset->display_name);
-        lv_table_set_cell_value(table, i + 1, 2, preset->description);
-        lv_table_set_cell_value(table, i + 1, 3, preset->author);
+    lv_table_set_cell_value(table, 0, kPresetMenuColumn, "");
+    for (uint16_t row = 1; row <= s_preset_row_count; ++row) {
+        const uint16_t index = s_preset_rows[row - 1];
+        const UiPresetEntry &preset = list.entries[index];
+        lv_table_set_cell_value_fmt(table, row, 0, "%u", static_cast<unsigned>(index + 1));
+        lv_table_set_cell_value(table, row, 1, preset_label(preset));
+        lv_table_set_cell_value(table, row, 2, preset.description);
+        lv_table_set_cell_value(table, row, 3, preset.author);
+        lv_table_set_cell_value(table, row, kPresetMenuColumn, LV_SYMBOL_BULLET LV_SYMBOL_BULLET LV_SYMBOL_BULLET);
     }
+    if (hint) {
+        const uint16_t row = s_preset_row_count + 1;
+        for (uint16_t column = 0; column <= kPresetMenuColumn; ++column) lv_table_set_cell_value(table, row, column, "");
+        if (list.omitted != 0) lv_table_set_cell_value_fmt(table, row, 2, "%u more presets are not shown", list.omitted);
+        else lv_table_set_cell_value(table, row, 2, "No preset matches");
+    }
+}
+
+void reveal_preset_row(uint16_t row)
+{
+    lv_obj_update_layout(ui.presets);
+    const auto *table = reinterpret_cast<const lv_table_t *>(ui.presets);
+    int32_t top = 0;
+    for (uint32_t i = 0; i < row && i < table->row_cnt; ++i) top += table->row_h[i];
+    lv_obj_scroll_to_y(ui.presets, std::max<int32_t>(0, top - lv_obj_get_height(ui.presets) / 3), LV_ANIM_OFF);
+}
+
+// Scrolls to the preset asked for, as soon as the list has it.
+void reveal_preset()
+{
+    if (!s_presets_ready || (!s_reveal_loaded && s_reveal_preset[0] == '\0')) return;
+    for (uint16_t i = 0; i < s_preset_row_count; ++i) {
+        const uint16_t index = s_preset_rows[i];
+        if (s_reveal_preset[0] != '\0' ? strcmp(preset_list().entries[index].file_name, s_reveal_preset) != 0
+                                       : index != s_loaded_preset)
+            continue;
+        s_reveal_preset[0] = '\0';
+        s_reveal_loaded = false;
+        reveal_preset_row(i + 1);
+        return;
+    }
+}
+
+void action_search_changed(lv_event_t *)
+{
+    if (!s_presets_ready) return;
+    populate_presets();
+    lv_obj_scroll_to_y(ui.presets, 0, LV_ANIM_OFF);
+}
+
+void action_search_tapped(lv_event_t *)
+{
+    if (!lv_obj_has_flag(ui.search_keys, LV_OBJ_FLAG_HIDDEN)) return;
+    const UiStripRedraw strips(ui.window);
+    lv_keyboard_set_mode(ui.search_keys, LV_KEYBOARD_MODE_TEXT_LOWER);
+    lv_obj_remove_flag(ui.search_keys, LV_OBJ_FLAG_HIDDEN);
+}
+
+// ---- Preset files: row menu, questions, name page ----
+
+const char *preset_error(UiPresetResult result)
+{
+    switch (result) {
+    case UI_PRESET_INVALID_NAME: return "This name is not possible. / \\ \" and a dot at the start are not allowed.";
+    case UI_PRESET_NOT_FOUND: return "The preset does not exist any more.";
+    case UI_PRESET_NAME_TAKEN: return "There already is a preset with this name.";
+    case UI_PRESET_STORAGE_FULL: return "The storage is full. Delete something first.";
+    default: return "The preset could not be written.";
+    }
+}
+
+void start_file_action(UiPresetAction action, const char *name, const char *new_name = "", bool overwrite = false)
+{
+    if (s_file_busy) return;
+    s_file_request = {};
+    s_file_request.action = action;
+    s_file_request.overwrite = overwrite;
+    snprintf(s_file_request.name, sizeof(s_file_request.name), "%s", name);
+    snprintf(s_file_request.new_name, sizeof(s_file_request.new_name), "%s", new_name);
+    s_file_busy = request_data(DataKind::File);
+}
+
+lv_obj_t *preset_popup(const char *title, bool close_button = false)
+{
+    lv_obj_t *box = create_popup(title, close_button);
+    s_preset_box = box;
+    lv_obj_add_event_cb(box, [](lv_event_t *e) {
+        if (s_preset_box == lv_event_get_target(e)) s_preset_box = nullptr;
+    }, LV_EVENT_DELETE, nullptr);
+    return box;
+}
+
+lv_obj_t *preset_popup_text(lv_obj_t *box, const char *text)
+{
+    lv_obj_t *label = ui_label(lv_msgbox_get_content(box), text, &lv_font_montserrat_18);
+    lv_obj_set_width(label, LV_PCT(100));
+    return label;
+}
+
+// Cancel, or the red button that cannot be undone.
+void ask_preset(const char *text, const char *caption, lv_event_cb_t action)
+{
+    lv_obj_t *box = preset_popup("Presets");
+    lv_obj_set_style_margin_bottom(preset_popup_text(box, text), 16, 0);
+    lv_obj_t *row = ui_flex(lv_msgbox_get_content(box), LV_FLEX_FLOW_ROW, 12);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    const auto button = [row](const char *name) {
+        lv_obj_t *obj = ui_button(row, name, &lv_font_montserrat_18);
+        lv_obj_set_size(obj, 150, 56);
+        lv_obj_add_event_cb(obj, [](lv_event_t *) {
+            if (s_preset_box != nullptr) ui_popup_close_async(s_preset_box);
+        }, LV_EVENT_CLICKED, nullptr);
+        return obj;
+    };
+    button("Cancel");
+    lv_obj_t *confirm = button(caption);
+    lv_obj_set_style_bg_color(confirm, UI_C_PANIC, 0);
+    lv_obj_add_event_cb(confirm, action, LV_EVENT_CLICKED, nullptr);
+    ui_popup_show(box);
+}
+
+void open_name_page(bool rename, const char *preset)
+{
+    s_naming_rename = rename;
+    snprintf(s_naming_preset, sizeof(s_naming_preset), "%s", preset);
+    char name[64];
+    if (rename) snprintf(name, sizeof(name), "%s", preset);
+    else ui_preset_free_name(preset, name, sizeof(name));
+    if (rename) lv_label_set_text_fmt(ui.name_title, "Rename \"%s\" to:", preset);
+    else lv_label_set_text(ui.name_title, "Save the sound as it is now, with all changed controls, as:");
+    lv_label_set_text(ui.name_message, "");
+    // An older name may be longer than what can be typed here.
+    const auto characters = std::count_if(name, name + strlen(name), [](char c) { return (c & 0xC0) != 0x80; }); // UTF-8
+    lv_textarea_set_max_length(ui.name_field, std::max<uint32_t>(40, characters));
+    lv_textarea_set_text(ui.name_field, name);
+    lv_keyboard_set_mode(ui.name_keys, LV_KEYBOARD_MODE_TEXT_LOWER);
+    hide_search_keys();
+    ui_screen_load(ui.name_page);
+}
+
+void action_apply_name(lv_event_t *)
+{
+    if (s_file_busy) return;
+    char name[sizeof(s_file_request.new_name)];
+    const char *text = lv_textarea_get_text(ui.name_field);
+    while (*text == ' ') ++text;
+    size_t length = strlen(text);
+    while (length > 0 && text[length - 1] == ' ') --length;
+    if (length == 0 || length >= sizeof(name)) {
+        lv_label_set_text(ui.name_message, length == 0 ? "Please enter a name." : "This name is too long.");
+        return;
+    }
+    memcpy(name, text, length);
+    name[length] = '\0';
+    if (s_naming_rename && strcmp(name, s_naming_preset) == 0) {
+        ui_screen_load(ui.main);
+        return;
+    }
+    lv_label_set_text(ui.name_message, "Saving...");
+    start_file_action(s_naming_rename ? UI_PRESET_RENAME : UI_PRESET_SAVE_AS, s_naming_preset, name);
+}
+
+void action_save_as(lv_event_t *)
+{
+    if (!s_presets_ready || s_file_busy) return;
+    open_name_page(false, s_loaded_preset > 0 ? preset_list().entries[s_loaded_preset].file_name : "");
+}
+
+void action_preset_menu(lv_event_t *e)
+{
+    const auto choice = reinterpret_cast<intptr_t>(lv_event_get_user_data(e));
+    if (s_preset_box != nullptr) ui_popup_close_async(s_preset_box);
+    if (choice < 0) {
+        if (ui_synth_load_preset(s_naming_preset)) action_back_to_main(nullptr);
+    } else if (choice == UI_PRESET_RENAME) {
+        char name[sizeof(s_naming_preset)];
+        memcpy(name, s_naming_preset, sizeof(name));
+        open_name_page(true, name);
+    } else if (choice == UI_PRESET_DUPLICATE) {
+        start_file_action(UI_PRESET_DUPLICATE, s_naming_preset);
+    } else if (choice == UI_PRESET_DELETE) {
+        char text[128];
+        snprintf(text, sizeof(text), "Delete \"%s\"? This cannot be undone.", s_naming_preset);
+        ask_preset(text, "Delete", [](lv_event_t *) { start_file_action(UI_PRESET_DELETE, s_naming_preset); });
+    }
+}
+
+void open_preset_menu(const UiPresetEntry &preset)
+{
+    if (s_preset_box != nullptr || s_file_busy) return;
+    // By name: the list may be read again while the menu is open.
+    snprintf(s_naming_preset, sizeof(s_naming_preset), "%s", preset.file_name);
+    lv_obj_t *box = preset_popup(preset_label(preset));
+    lv_obj_t *list = lv_list_create(lv_msgbox_get_content(box));
+    lv_obj_set_size(list, LV_PCT(100), LV_SIZE_CONTENT);
+    const auto item = [list](const char *icon, const char *text, intptr_t choice) {
+        lv_obj_t *button = lv_list_add_button(list, icon, text);
+        lv_obj_set_height(button, 60);
+        lv_obj_set_flex_align(button, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_text_font(button, &lv_font_montserrat_18, 0);
+        lv_obj_add_event_cb(button, action_preset_menu, LV_EVENT_CLICKED, reinterpret_cast<void *>(choice));
+    };
+    const bool named = preset.file_name[0] != '\0';
+    item(LV_SYMBOL_PLAY, "Load", -1);
+    if (named) item(LV_SYMBOL_EDIT, "Rename", UI_PRESET_RENAME);
+    item(LV_SYMBOL_COPY, "Duplicate", UI_PRESET_DUPLICATE);
+    if (named) item(LV_SYMBOL_TRASH, "Delete", UI_PRESET_DELETE);
+    ui_popup_show(box);
+}
+
+// The storage worker has finished s_file_request. The list follows with ui_preset_names_sequence().
+void finish_file_action()
+{
+    s_file_busy = false;
+    const UiPresetRequest &done = s_file_request;
+    const bool naming = lv_screen_active() == ui.name_page;
+    if (done.result == UI_PRESET_OK) {
+        if (done.action == UI_PRESET_RENAME || done.action == UI_PRESET_DUPLICATE)
+            memcpy(s_reveal_preset, done.new_name, sizeof(s_reveal_preset));
+        if (naming) ui_screen_load(ui.main);
+        if (done.action == UI_PRESET_SAVE_AS) action_back_to_main(nullptr);
+        return;
+    }
+    if (done.action == UI_PRESET_SAVE_AS && done.result == UI_PRESET_NAME_TAKEN && naming) {
+        lv_label_set_text(ui.name_message, "");
+        char text[160];
+        snprintf(text, sizeof(text), "There already is a preset \"%s\". Overwrite it?", done.new_name);
+        ask_preset(text, "Overwrite", [](lv_event_t *) {
+            char name[sizeof(s_file_request.new_name)];
+            memcpy(name, s_file_request.new_name, sizeof(name));
+            start_file_action(UI_PRESET_SAVE_AS, s_naming_preset, name, true);
+        });
+        return;
+    }
+    if (naming) {
+        lv_label_set_text(ui.name_message, preset_error(done.result));
+        return;
+    }
+    if (s_preset_box != nullptr) ui_popup_close(s_preset_box);
+    lv_obj_t *box = preset_popup("Presets", true);
+    preset_popup_text(box, preset_error(done.result));
+    ui_popup_show(box);
 }
 
 void apply_data_results()
@@ -341,6 +631,10 @@ void apply_data_results()
     while (xQueueReceive(s_data_results, &result, 0) == pdTRUE) {
         const auto &request = result.request;
         const unsigned index = static_cast<unsigned>(request.kind);
+        if (request.kind == DataKind::File) { // counts whatever preset is loaded by now
+            finish_file_action();
+            continue;
+        }
         if ((request.kind != DataKind::Page && request.generation != s_data_generation[index].load()) ||
             request.presetSequence != s_knob_preset_sequence ||
             (request.kind == DataKind::Page && request.layoutSequence != s_shown_layout_sequence)) {
@@ -394,26 +688,44 @@ void apply_data_results()
                 const bool changed = !s_presets_ready || memcmp(&preset_list(), result.data, sizeof(preset_list())) != 0;
                 preset_list() = *static_cast<UiPresetList *>(result.data);
                 s_presets_ready = true;
-                s_presets_loaded_us = esp_timer_get_time();
                 if (changed) populate_presets();
+                reveal_preset();
             } else if (!s_presets_ready) {
                 preset_list().count = 0;
                 lv_table_set_cell_value(ui.presets, 0, 0, "Could not load the presets");
             }
             break;
+        case DataKind::File: break;
         }
         heap_caps_free(result.data);
     }
 }
 
+lv_point_t s_preset_press = {}; // where the finger went down on the preset table
+
+// A list that fits on the screen does not scroll, so a swipe over it would count as a tap.
+bool preset_swiped()
+{
+    lv_indev_t *finger = lv_indev_active();
+    if (finger == nullptr) return false;
+    lv_point_t point;
+    lv_indev_get_point(finger, &point);
+    return std::abs(point.x - s_preset_press.x) > 20 || std::abs(point.y - s_preset_press.y) > 20;
+}
+
 void action_select_preset(lv_event_t *)
 {
+    if (preset_swiped()) {
+        hide_search_keys();
+        return;
+    }
     uint32_t row = LV_TABLE_CELL_NONE;
     uint32_t column = LV_TABLE_CELL_NONE;
     lv_table_get_selected_cell(ui.presets, &row, &column);
-    (void)column;
-    if (row == LV_TABLE_CELL_NONE || row == 0 || row > preset_list().count) return;
-    if (ui_synth_load_preset(preset_list().entries[row - 1].file_name)) action_back_to_main(nullptr);
+    if (row == LV_TABLE_CELL_NONE || row == 0 || row > s_preset_row_count) return;
+    const UiPresetEntry &preset = preset_list().entries[s_preset_rows[row - 1]];
+    if (column == kPresetMenuColumn) open_preset_menu(preset);
+    else if (ui_synth_load_preset(preset.file_name)) action_back_to_main(nullptr);
 }
 
 // lv_label_set_text() always invalidates (and so re-renders) the label, even for identical
@@ -487,14 +799,24 @@ void update_runtime_labels()
         if (s_pages_box != nullptr) ui_popup_close(s_pages_box);
         request_data(DataKind::Tabs);
     }
+    static uint32_t names_sequence = 0;
+    if (const uint32_t sequence = ui_preset_names_sequence(); sequence != names_sequence) {
+        names_sequence = sequence;
+        request_data(DataKind::Presets);
+    }
     apply_data_results();
+    if (const int loaded = static_cast<int>(synth.preset_number) - 1; loaded != s_loaded_preset) {
+        s_loaded_preset = loaded;
+        if (!lv_obj_has_flag(ui.presets, LV_OBJ_FLAG_HIDDEN)) lv_obj_invalidate(ui.presets);
+        reveal_preset();
+    }
     prefetch_pages();
     dispatch_data_requests();
     update_control_activity(synth.preset_change_sequence);
     set_label_text(ui.midi, synth.midi_name[0] != '\0' ? synth.midi_name : "No MIDI");
 
-    if (synth.preset_name[0] != '\0')
-        set_label_fmt(ui.preset, "%u - %s", static_cast<unsigned>(synth.preset_number), synth.preset_name);
+    set_label_fmt(ui.preset, "%u - %s", static_cast<unsigned>(synth.preset_number),
+                  synth.preset_name[0] != '\0' ? synth.preset_name : ui_safe_start() ? "Safe start" : "Current");
     // Kept while the tabs are loading, so that a saved layout does not redraw it.
     if (const int page = cached_page_index(s_page_id); page >= 0) set_label_text(ui.page, s_tab_list->titles[page]);
     set_label_fmt(ui.voices, "Voices: %u / %u", synth.active_voices, synth.maximum_voices);
@@ -996,14 +1318,21 @@ lv_obj_t *status_meter(lv_obj_t *row, int32_t width)
     return meter;
 }
 
-// The first row of the preset table is its heading.
-void draw_preset_heading(lv_event_t *e)
+// The first row of the preset table is its heading; the loaded preset is lit.
+void draw_preset_row(lv_event_t *e)
 {
     lv_draw_task_t *task = lv_event_get_draw_task(e);
     const auto *base = static_cast<lv_draw_dsc_base_t *>(lv_draw_task_get_draw_dsc(task));
-    if (base->part != LV_PART_ITEMS || base->id1 != 0) return;
-    if (lv_draw_fill_dsc_t *fill = lv_draw_task_get_fill_dsc(task)) fill->color = UI_C_RAISED;
-    if (lv_draw_label_dsc_t *label = lv_draw_task_get_label_dsc(task)) label->color = UI_C_DIM;
+    if (base->part != LV_PART_ITEMS) return;
+    const bool heading = base->id1 == 0;
+    if (!heading && lv_obj_has_state(ui.presets, LV_STATE_PRESSED)) return; // keeps the pressed look readable
+    if (!heading && (base->id1 > s_preset_row_count || s_preset_rows[base->id1 - 1] != s_loaded_preset)) {
+        // The table's own background has the same colour: drawing it twice costs time while scrolling.
+        if (lv_draw_fill_dsc_t *fill = lv_draw_task_get_fill_dsc(task)) fill->opa = LV_OPA_TRANSP;
+        return;
+    }
+    if (lv_draw_fill_dsc_t *fill = lv_draw_task_get_fill_dsc(task)) fill->color = heading ? UI_C_RAISED : lv_color_hex(0x2f2214);
+    if (lv_draw_label_dsc_t *label = lv_draw_task_get_label_dsc(task)) label->color = heading ? UI_C_DIM : UI_C_ACCENT;
 }
 
 void build_main_screen()
@@ -1080,16 +1409,47 @@ void build_main_screen()
     lv_obj_t *back = lv_win_add_button(ui.window, LV_SYMBOL_LEFT, kBackButtonWidth);
     lv_obj_set_style_text_font(back, &lv_font_montserrat_30, 0);
     lv_obj_add_event_cb(back, action_back_to_main, LV_EVENT_CLICKED, nullptr);
-    lv_obj_set_style_text_font(lv_win_add_title(ui.window, "Presets"), &lv_font_montserrat_30, 0);
+    ui.search = lv_textarea_create(title_bar);
+    lv_obj_set_flex_grow(ui.search, 1);
+    lv_textarea_set_one_line(ui.search, true);
+    lv_textarea_set_max_length(ui.search, 40);
+    lv_textarea_set_placeholder_text(ui.search, "Search presets");
+    lv_obj_set_style_text_font(ui.search, &lv_font_montserrat_18, 0);
+    lv_obj_add_event_cb(ui.search, action_search_tapped, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(ui.search, action_search_changed, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_t *clear = ui_button(title_bar, LV_SYMBOL_CLOSE, &lv_font_montserrat_18);
+    lv_obj_set_size(clear, 56, LV_PCT(100));
+    lv_obj_add_event_cb(clear, [](lv_event_t *) { lv_textarea_set_text(ui.search, ""); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *save_as = ui_button(title_bar, "Save as", &lv_font_montserrat_18);
+    lv_obj_set_size(save_as, 110, LV_PCT(100));
+    lv_obj_add_event_cb(save_as, action_save_as, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *content = lv_win_get_content(ui.window);
     lv_obj_set_style_pad_all(content, 0, 0);
     lv_obj_set_style_bg_opa(content, LV_OPA_TRANSP, 0);
     ui.presets = lv_table_create(content);
     lv_obj_set_size(ui.presets, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_text_font(ui.presets, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_pad_ver(ui.presets, 15, LV_PART_ITEMS); // rows a finger can hit
     lv_obj_add_flag(ui.presets, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
-    lv_obj_add_event_cb(ui.presets, draw_preset_heading, LV_EVENT_DRAW_TASK_ADDED, nullptr);
+    lv_obj_add_event_cb(ui.presets, draw_preset_row, LV_EVENT_DRAW_TASK_ADDED, nullptr);
+    lv_obj_add_event_cb(ui.presets, [](lv_event_t *) {
+        if (lv_indev_t *finger = lv_indev_active()) lv_indev_get_point(finger, &s_preset_press);
+    }, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(ui.presets, action_select_preset, LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_add_event_cb(ui.presets, [](lv_event_t *) {
+        // Only a finger that scrolls the table, not the jump to the top after typing.
+        lv_indev_t *finger = lv_indev_active();
+        if (finger != nullptr && lv_indev_get_scroll_obj(finger) == ui.presets) hide_search_keys();
+    }, LV_EVENT_SCROLL_BEGIN, nullptr);
+    // Below the table, which gets shorter: every match stays in reach, and so does Panic.
+    ui.search_keys = lv_keyboard_create(ui.window);
+    lv_obj_set_align(ui.search_keys, LV_ALIGN_DEFAULT);
+    lv_obj_set_size(ui.search_keys, LV_PCT(100), ui.height * 46 / 100);
+    lv_obj_set_style_text_font(ui.search_keys, &lv_font_montserrat_18, 0);
+    lv_keyboard_set_textarea(ui.search_keys, ui.search);
+    for (const lv_event_code_t code : {LV_EVENT_READY, LV_EVENT_CANCEL})
+        lv_obj_add_event_cb(ui.search_keys, [](lv_event_t *) { hide_search_keys(); }, code, nullptr);
+    lv_obj_add_flag(ui.search_keys, LV_OBJ_FLAG_HIDDEN);
 
     // Status bar: info blocks packed from the left.
     lv_obj_t *status = ui_flex(ui.main, LV_FLEX_FLOW_ROW, 6);
@@ -1123,7 +1483,7 @@ lv_obj_t *settings_row(lv_obj_t *body, const char *caption)
     return row;
 }
 
-lv_obj_t *settings_field(lv_obj_t *row, uint32_t max_length, const char *placeholder)
+lv_obj_t *text_field(lv_obj_t *row, uint32_t max_length, const char *placeholder)
 {
     lv_obj_t *field = lv_textarea_create(row);
     lv_obj_set_flex_grow(field, 1);
@@ -1131,6 +1491,13 @@ lv_obj_t *settings_field(lv_obj_t *row, uint32_t max_length, const char *placeho
     lv_textarea_set_max_length(field, max_length);
     lv_textarea_set_placeholder_text(field, placeholder);
     lv_obj_set_style_text_font(field, &lv_font_montserrat_18, 0);
+    return field;
+}
+
+// For the WiFi page, whose keyboard serves two fields.
+lv_obj_t *settings_field(lv_obj_t *row, uint32_t max_length, const char *placeholder)
+{
+    lv_obj_t *field = text_field(row, max_length, placeholder);
     lv_obj_add_event_cb(field, action_settings_focus, LV_EVENT_FOCUSED, nullptr);
     lv_obj_add_event_cb(field, action_settings_focus, LV_EVENT_CLICKED, nullptr);
     return field;
@@ -1154,6 +1521,30 @@ lv_obj_t *settings_screen(lv_obj_t *&screen, const char *title, lv_event_cb_t ba
     lv_obj_set_size(body, ui.width, height);
     lv_obj_set_style_pad_all(body, 12, 0);
     return body;
+}
+
+void build_name_screen()
+{
+    const int32_t keyboard_height = ui.height * 46 / 100;
+    lv_obj_t *body = settings_screen(ui.name_page, "Preset name", [](lv_event_t *) { ui_screen_load(ui.main); },
+                                     ui.height - kTitleBarHeight - keyboard_height);
+    ui.name_title = ui_line(body, &lv_font_montserrat_18, LV_PCT(100));
+    lv_label_set_long_mode(ui.name_title, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_t *row = ui_flex(body, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    ui.name_field = text_field(row, 40, "Name");
+    lv_obj_t *ok = ui_button(row, "OK", &lv_font_montserrat_18);
+    lv_obj_set_size(ok, 110, 48);
+    lv_obj_add_event_cb(ok, action_apply_name, LV_EVENT_CLICKED, nullptr);
+    ui.name_message = ui_label(body, "", &lv_font_montserrat_18);
+    lv_obj_set_width(ui.name_message, LV_PCT(100));
+    lv_obj_set_style_text_color(ui.name_message, UI_C_ACCENT, 0);
+
+    lv_obj_t *keyboard = ui.name_keys = lv_keyboard_create(ui.name_page);
+    lv_obj_set_size(keyboard, ui.width, keyboard_height);
+    lv_obj_set_style_text_font(keyboard, &lv_font_montserrat_18, 0);
+    lv_keyboard_set_textarea(keyboard, ui.name_field);
+    lv_obj_add_event_cb(keyboard, action_apply_name, LV_EVENT_READY, nullptr);
 }
 
 void build_wifi_screen()
@@ -1287,8 +1678,8 @@ namespace Feature::TouchUI {
 
 void init()
 {
-    s_data_requests = xQueueCreate(3, sizeof(DataRequest));
-    s_data_results = xQueueCreate(3, sizeof(DataResult));
+    s_data_requests = xQueueCreate(kDataKinds, sizeof(DataRequest));
+    s_data_results = xQueueCreate(kDataKinds, sizeof(DataResult));
     if (s_data_requests == nullptr || s_data_results == nullptr ||
         xTaskCreatePinnedToCore(data_worker, "uiStorage", 6 * 1024, nullptr, 2, nullptr, App::MAIN_CORE) != pdPASS) {
         if (s_data_requests != nullptr) vQueueDelete(s_data_requests);
@@ -1304,6 +1695,7 @@ void init()
     UiWidgetViewCard::onDoubleTap = [](const UiWidgetViewCard &card) { s_page_view.openZoom(card); };
     build_main_screen();
     build_settings_screen();
+    build_name_screen();
     ui_screen_load(ui.main);
     s_knob_overlay.warmup();
     action_back_to_main(nullptr);
@@ -1315,18 +1707,22 @@ void show_preset_list()
 {
     const UiStripRedraw strips(ui.window);
     lv_obj_t *table = ui.presets;
+    if (lv_textarea_get_text(ui.search)[0] != '\0') lv_textarea_set_text(ui.search, "");
+    const bool requested = request_data(DataKind::Presets); // cached rows stay until it is there
     if (!s_presets_ready) {
         lv_table_set_row_count(table, 1);
         lv_table_set_column_count(table, 1);
         lv_table_set_column_width(table, 0, content_width());
-        lv_table_set_cell_value(table, 0, 0, request_data(DataKind::Presets) ? "Loading presets..." : "Could not load the presets");
-    } else if (esp_timer_get_time() - s_presets_loaded_us > 5000000) {
-        request_data(DataKind::Presets); // Refresh stale metadata without hiding cached rows.
+        lv_table_set_cell_value(table, 0, 0, requested ? "Loading presets..." : "Could not load the presets");
     }
     lv_obj_clear_flag(lv_win_get_header(ui.window), LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(table, LV_OBJ_FLAG_HIDDEN);
     s_page_view.setHidden(true);
     if (s_page_loading != nullptr) lv_obj_add_flag(s_page_loading, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_state(ui.search, LV_STATE_FOCUSED); // LVGL focuses the first field on its own
+    s_reveal_preset[0] = '\0';
+    s_reveal_loaded = true;
+    reveal_preset();
 }
 
 void start()

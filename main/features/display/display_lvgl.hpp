@@ -46,6 +46,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "src/display/lv_display_private.h" // the areas of the next frame
 #include "src/display/lv_display_private.h" // frame_buffer()
 // Private on purpose (see draw/lv_draw_buf.h's lv_draw_buf_get_image_handlers() doc comment:
 // "Custom callback can be set on the returned value") - this is LVGL's own documented mechanism
@@ -650,6 +651,29 @@ void on_direct_flush_finished(lv_event_t* event) {
 }
 #endif
 
+// A frame that changes a large area at once (scrolling a list) takes the memory bus from the audio
+// render long enough to be heard. So large areas are drawn as strips with a pause after each; the
+// panel still switches to the new frame only after the last one.
+constexpr int32_t kPacedStripHeight = 48;
+
+void split_large_areas(lv_event_t* event) {
+    auto* display = static_cast<lv_display_t*>(lv_event_get_target(event));
+    for (uint32_t i = 0; i < display->inv_p && display->inv_p < LV_INV_BUF_SIZE; ++i) {
+        lv_area_t& area = display->inv_areas[i];
+        if (lv_area_get_height(&area) <= kPacedStripHeight || lv_area_get_width(&area) < display->hor_res / 2) continue;
+        lv_area_t& rest = display->inv_areas[display->inv_p++];
+        rest = area;
+        area.y2 = area.y1 + kPacedStripHeight - 1;
+        rest.y1 = area.y2 + 1;
+    }
+}
+
+void pause_after_strip(lv_event_t* event) {
+    auto* display = static_cast<lv_display_t*>(lv_event_get_target(event));
+    const auto* area = static_cast<const lv_area_t*>(lv_event_get_param(event));
+    if (lv_area_get_width(area) >= display->hor_res / 2 && !lv_display_flush_is_last(display)) vTaskDelay(pdMS_TO_TICKS(2));
+}
+
 lv_display_t* create_direct_display(esp_lcd_panel_handle_t panel) {
     // Reuse the two DPI framebuffers in PSRAM. DIRECT redraws/synchronizes only dirty
     // areas; screen changes render in one pass, without copying visible half-frames.
@@ -666,6 +690,10 @@ lv_display_t* create_direct_display(esp_lcd_panel_handle_t panel) {
     lvgl_port_display_dsi_cfg_t dsi_config = {};
     dsi_config.flags.avoid_tearing = true;
     lv_display_t* display = lvgl_port_add_disp_dsi(&config, &dsi_config);
+    if (display != nullptr) {
+        lv_display_add_event_cb(display, split_large_areas, LV_EVENT_REFR_START, nullptr);
+        lv_display_add_event_cb(display, pause_after_strip, LV_EVENT_FLUSH_FINISH, nullptr);
+    }
 #if APP_BOOT_SPLASH
     if (display != nullptr) {
         lv_display_add_event_cb(display, on_direct_flush_finished, LV_EVENT_FLUSH_FINISH, nullptr);

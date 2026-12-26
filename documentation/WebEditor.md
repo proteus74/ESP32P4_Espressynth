@@ -134,6 +134,8 @@ Tap **ESPRESSYNTH** at the top right of the display for the firmware version, th
 | File Explorer | Browses the device's flash and SD card |
 | Settings | Device name, MIDI controls, network, Bluetooth, update and backup |
 
+Presets can also be managed on the touch display: tap the preset name at the top left to open the list. "Save as" stores the sound as it is now, including every changed control; "•••" on a row offers Load, Rename, Duplicate and Delete. Nodes and cables that were changed in an open editor but not saved yet are not part of a "Save as" on the display, so save in the editor first. The preset selection in the editor follows changes made on the display.
+
 Both start presets are plain preset files in `data/static/presets/` (`empty.json`, `default.json`); replace them to change what New loads.
 
 ## View menu

@@ -23,12 +23,15 @@ writeFileSync(path.join(temporary, "test.cpp"), `
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
-#define CONFIG_APP_ENABLE_LITTLEFS 1
+#define APP_BOOT_SPLASH 1
 using esp_lcd_panel_handle_t=void *;
 namespace CurrentBoard { constexpr uint32_t DISPLAY_NATIVE_WIDTH=1024,DISPLAY_NATIVE_HEIGHT=600; }
-constexpr int LV_COLOR_FORMAT_RGB565=16,LV_EVENT_FLUSH_FINISH=1;
-struct lv_display_t { bool last=false; } display;
-struct lv_event_t { lv_display_t *target; } event{&display};
+constexpr int LV_COLOR_FORMAT_RGB565=16,LV_EVENT_FLUSH_FINISH=1,LV_EVENT_REFR_START=2,LV_INV_BUF_SIZE=32;
+struct lv_area_t { int32_t x1,y1,x2,y2; };
+int32_t lv_area_get_width(const lv_area_t *a) { return a->x2-a->x1+1; }
+int32_t lv_area_get_height(const lv_area_t *a) { return a->y2-a->y1+1; }
+struct lv_display_t { bool last=false; int32_t hor_res=1024; uint32_t inv_p=0; lv_area_t inv_areas[LV_INV_BUF_SIZE]={}; } display;
+struct lv_event_t { lv_display_t *target; void *param; } event{&display,nullptr};
 struct lvgl_port_display_cfg_t {
  esp_lcd_panel_handle_t panel_handle=nullptr;
  uint32_t hres=0,vres=0,buffer_size=0;
@@ -51,19 +54,49 @@ using EventCallback=void (*)(lv_event_t *);
 EventCallback callback=nullptr;
 int registrations=0;
 void lv_display_add_event_cb(lv_display_t *d,EventCallback cb,int code,void *user) {
- assert(d==&display && code==LV_EVENT_FLUSH_FINISH && user==nullptr);
- callback=cb; ++registrations;
+ assert(d==&display && (code==LV_EVENT_FLUSH_FINISH || code==LV_EVENT_REFR_START) && user==nullptr);
+ callback=cb; ++registrations; // the splash callback is the last one
 }
 void *lv_event_get_target(lv_event_t *e) { return e->target; }
+void *lv_event_get_param(lv_event_t *e) { return e->param; }
+int pauses=0;
+#define pdMS_TO_TICKS(ms) (ms)
+void vTaskDelay(uint32_t) { ++pauses; }
+constexpr int32_t kPacedStripHeight = 48;
 bool lv_display_flush_is_last(lv_display_t *d) { return d->last; }
 std::atomic<bool> s_splash_frame_pending{true};
 std::atomic<uint32_t> s_splash_visible_since{0};
 uint32_t tick=42;
 uint32_t xTaskGetTickCount() { return tick; }
 ${method("void on_direct_flush_finished(")}
+${method("void split_large_areas(")}
+${method("void pause_after_strip(")}
 ${method("lv_display_t* create_direct_display(")}
 int main() {
- assert(create_direct_display(&display)==&display && registrations==1);
+ assert(create_direct_display(&display)==&display && registrations==3);
+ // A large area becomes strips without gap or overlap, small ones stay.
+ display.inv_p=2;
+ display.inv_areas[0]={0,100,838,559};
+ display.inv_areas[1]={900,10,1000,300};
+ split_large_areas(&event);
+ assert(display.inv_p==11);
+ int32_t lines=0;
+ for (uint32_t i=0;i<display.inv_p;++i) {
+  if (i==1) { assert(display.inv_areas[1].y1==10 && display.inv_areas[1].y2==300); continue; }
+  assert(lv_area_get_height(&display.inv_areas[i])<=48 && display.inv_areas[i].x2==838);
+  lines+=lv_area_get_height(&display.inv_areas[i]);
+ }
+ assert(lines==460);
+ // Full buffer: whatever does not fit stays in one piece.
+ display.inv_p=LV_INV_BUF_SIZE; display.inv_areas[0]={0,0,1023,599};
+ split_large_areas(&event);
+ assert(display.inv_p==LV_INV_BUF_SIZE && display.inv_areas[0].y2==599);
+ // A pause after wide strips, none after the last one.
+ lv_area_t wide{0,0,838,47}, narrow{0,0,99,47};
+ event.param=&wide; pause_after_strip(&event); assert(pauses==1);
+ event.param=&narrow; pause_after_strip(&event); assert(pauses==1);
+ display.last=true; event.param=&wide; pause_after_strip(&event); assert(pauses==1);
+ display.last=false;
  // Intermediate dirty rectangles do not switch the frame or start the splash timer.
  callback(&event);
  assert(s_splash_frame_pending && s_splash_visible_since==0);
@@ -73,8 +106,8 @@ int main() {
  tick=80; callback(&event);
  assert(s_splash_visible_since==42);
  allocationFails=true;
- assert(create_direct_display(&display)==nullptr && registrations==1);
- std::puts("Native LVGL direct display: double-buffer configuration, dirty rendering, splash completion and allocation failure passed");
+ assert(create_direct_display(&display)==nullptr && registrations==3);
+ std::puts("Native LVGL direct display: double-buffer configuration, dirty rendering, paced strips, splash completion and allocation failure passed");
 }
 `);
 const run = (command, args) => {

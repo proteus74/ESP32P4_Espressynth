@@ -5,7 +5,7 @@
 #include "features/synth/KnobActivity.h"
 #include "features/synth/WidgetView.h"
 
-#define UI_PRESET_CAPACITY 32
+#define UI_PRESET_CAPACITY 256
 
 typedef struct UiSynthStatus {
     float audio_core_load;
@@ -21,15 +21,16 @@ typedef struct UiSynthStatus {
     char midi_name[32];
 } UiSynthStatus;
 
+// Entry 0 is the unnamed preset ("" as file_name), then the others in alphabetical order.
 typedef struct UiPresetEntry {
     char file_name[64];
-    char display_name[64];
     char description[96];
     char author[48];
 } UiPresetEntry;
 
 typedef struct UiPresetList {
     uint16_t count;
+    uint16_t omitted; // presets beyond UI_PRESET_CAPACITY
     UiPresetEntry entries[UI_PRESET_CAPACITY];
 } UiPresetList;
 
@@ -138,6 +139,24 @@ bool oled_read_knob_activity(KnobActivity *activity);
 void ui_network_ip(char *out, size_t out_size);
 bool ui_list_presets(UiPresetList *list);
 bool ui_synth_load_preset(const char *name);
+bool ui_safe_start(void); // nothing is loaded, see SafeStart.h
+
+// Preset files. ui_preset_action() writes to flash (the output is muted meanwhile): not on the
+// LVGL task.
+typedef enum UiPresetAction { UI_PRESET_SAVE_AS, UI_PRESET_RENAME, UI_PRESET_DUPLICATE, UI_PRESET_DELETE } UiPresetAction;
+typedef enum UiPresetResult {
+    UI_PRESET_OK, UI_PRESET_INVALID_NAME, UI_PRESET_NOT_FOUND, UI_PRESET_NAME_TAKEN, UI_PRESET_STORAGE_FULL, UI_PRESET_FAILED
+} UiPresetResult;
+typedef struct UiPresetRequest {
+    UiPresetAction action;
+    char name[64];     // all but Save as: the preset, "" = the unnamed one
+    char new_name[64]; // Save as, Rename: wanted; Duplicate: the name the copy got
+    bool overwrite;    // Save as: replace a preset of that name
+    UiPresetResult result;
+} UiPresetRequest;
+void ui_preset_action(UiPresetRequest *request);
+void ui_preset_free_name(const char *name, char *out, size_t out_size); // next free name for a copy
+uint32_t ui_preset_names_sequence(void); // counts up when presets are added, renamed or deleted
 void ui_synth_panic(void);
 int ui_update_progress(void); // firmware update from the browser: -1 = none, 0..100 %, above = restarting
 void ui_synth_step_preset(int direction);

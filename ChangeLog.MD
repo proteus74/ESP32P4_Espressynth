@@ -4,6 +4,14 @@ Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokument
 
 ## [Unreleased]
 
+- Presets am Touch-Display verwalten:
+  - „Save as“ in der Preset-Liste speichert den Klang mit allen verstellten Reglern unter neuem Namen und lädt ihn. Das bisherige Preset behält seinen gespeicherten Stand. Nodes und Kabel, die nur im offenen Browser geändert und noch nicht gespeichert sind, fehlen in der Kopie.
+  - „•••“ an jeder Zeile: Load, Rename, Duplicate und Delete (mit Rückfrage). Wird das geladene Preset gelöscht, lädt das nächste in der Liste.
+  - Suche über Name, Beschreibung und Autor. Die Liste zeigt 256 statt 32 Presets, das geladene ist hervorgehoben.
+  - Ein Hinweis nennt den Grund, wenn etwas nicht geht, zum Beispiel ein vergebener Name oder voller Speicher.
+- Presets sind überall gleich sortiert, alphabetisch ohne Groß-/Kleinschreibung: Display, Vor/Zurück (auch per MIDI) und Browser. Vor/Zurück erreicht alle Presets, bisher nur die ersten 32. Das Display zeigt jetzt den Dateinamen statt des Titels im Preset.
+- Web-Editor: Die Preset-Auswahl folgt sofort, wenn am Gerät oder in einem anderen Browser ein Preset gespeichert, umbenannt oder gelöscht wird. Bei vielen Presets war die Liste bisher unvollständig (Antwort auf 1 KB begrenzt).
+- Touch-Display (JC1060P470C): Große Flächen werden in Streifen mit kurzen Pausen gezeichnet. Scrollen in der Preset-Liste stört den Ton kaum noch (gemessen: 428–514 Underruns bei vier Wischbewegungen, jetzt 6–10).
 - Vier neue Nodes:
   - Quantizer (Math): zieht eine CV auf die Töne einer Tonleiter. 13 Skalen oder eigene Auswahl über zwölf Tasten, Grundton, Transponieren und Skala auch per CV, Triggerausgang bei jedem neuen Ton.
   - Random (Modulator): Zufallsspannung und Zufallsgate, frei laufend oder getriggert, als Loop mit 2–16 Schritten, der sich langsam verändern kann. Der Seed liegt im Preset.

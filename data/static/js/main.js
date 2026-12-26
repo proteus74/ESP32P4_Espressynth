@@ -26405,6 +26405,8 @@ function connectWs() {
       if (incomingName !== (currentPresetName || "")) {
         loadPresetByName(incomingName, { activate: false });
       }
+    } else if (data.type === "presetListChanged") {
+      refreshPresetMenu(); // saved, renamed or deleted on the device or in another browser
     } else if (data.type === "masterClock") {
       applyMasterClockBroadcast(data);
     } else if (data.type === "deviceSettings") {

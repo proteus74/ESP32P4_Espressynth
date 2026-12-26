@@ -198,6 +198,18 @@ inline void discard(const char *path)
     detail::unlock();
 }
 
+// Writes `path` now instead of parking it; an older parked copy is dropped. False = nothing changed.
+// Stalls the audio, see flushAll(). The caller keeps `data`.
+inline bool writeNow(const char *path, const char *data, size_t size)
+{
+    if (!ready() || strlen(path) >= kMaxPathLen) return false;
+    detail::lock();
+    const bool written = detail::writeFile(path, data, size);
+    if (written) discard(path);
+    detail::unlock();
+    return written;
+}
+
 // Writes everything pending now (preset change, backup export). Blocks the caller for the
 // flash write - only from tasks that may stall (httpd, LVGL), never the render task.
 inline void flushAll()

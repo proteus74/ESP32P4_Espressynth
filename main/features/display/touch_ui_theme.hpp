@@ -8,7 +8,7 @@
 // more room.
 //
 // Colour roles: amber = something you operate or that is active, cyan = read-only display,
-// red = PANIC only.
+// red = PANIC and deleting only.
 
 #include <algorithm>
 #include <iterator>

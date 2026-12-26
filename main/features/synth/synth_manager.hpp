@@ -15,6 +15,7 @@
 
 #include "LiveParamMsg.h"
 #include "PresetChangedMsg.h"
+#include "PresetNames.hpp"
 #include "PresetPaths.h"
 #include "SafeStart.h"
 #include "SynthEngine.h"
@@ -461,51 +462,16 @@ inline UsbMidiEvent from_transport(uint8_t status, uint8_t data1, uint8_t data2)
  *        the rest of the call chain even with every local buffer made
  *        `static` - see s_presetNavTask below, the only caller now, which
  *        exists solely to give this its own adequately-sized stack.
- *
- *        The name buffer is function-local `static` rather than on the
- *        stack (same call-site rule as display_lvgl.hpp's own
- *        s_preset_names). A human pressing a Learn-bound button from two
- *        transports in the same instant is the only way two calls could
- *        race on it, and the worst case is stepping to a stale index once -
- *        never a crash.
  */
 inline bool step_preset(int direction) {
-    constexpr size_t kCapacity = 32;
-    static char names[kCapacity][presetpaths::kMaxNameLen];
-    size_t count = 1; // index 0 = unnamed "Current" slot
-    names[0][0] = '\0';
-
-    DIR *dir = opendir(presetpaths::kDir);
-    if (dir != nullptr) {
-        struct dirent *entry;
-        while ((entry = readdir(dir)) != nullptr && count < kCapacity) {
-            const char *fname = entry->d_name;
-            const size_t length = strlen(fname);
-            if (fname[0] == '.' || length < 6 || strcmp(fname, "current.json") == 0 ||
-                strcmp(fname + length - 5, ".json") != 0)
-                continue;
-            char preset_name[presetpaths::kMaxNameLen] = {};
-            snprintf(preset_name, sizeof(preset_name), "%.*s", static_cast<int>(length - 5), fname);
-            if (!presetpaths::isSafeName(preset_name)) continue;
-            snprintf(names[count], sizeof(names[0]), "%s", preset_name);
-            ++count;
-        }
-        closedir(dir);
-    }
-
+    const presetnames::List names;
     static char active_path[300];
     char active_name[presetpaths::kMaxNameLen] = {};
     presetpaths::resolveActivePath(active_path, sizeof(active_path), active_name, sizeof(active_name));
-    size_t index = 0;
-    for (size_t i = 1; i < count; ++i) {
-        if (strcmp(active_name, names[i]) == 0) {
-            index = i;
-            break;
-        }
-    }
-
-    index = direction < 0 ? (index == 0 ? count - 1 : index - 1) : (index + 1) % count;
-    return index == 0 ? request_current_preset() : request_preset_name(names[index]);
+    // Position 0 is the unnamed "Current" preset; an unknown name counts as that, too.
+    const size_t count = names.count() + 1;
+    const size_t index = (names.indexOf(active_name) + 1 + (direction < 0 ? count - 1 : 1)) % count;
+    return index == 0 ? request_current_preset() : request_preset_name(names[index - 1]);
 }
 
 /**

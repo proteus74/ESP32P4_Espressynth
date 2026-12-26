@@ -9,6 +9,9 @@
 #include "features/update/app_info.h"
 #include "version.h"
 #include "esp_heap_caps.h"
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    #include "features/synth/preset_actions.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -69,15 +72,20 @@ bool read_json_string(const char *json, const char *field, char *out, size_t out
 
 void read_preset_metadata(const char *path, UiPresetEntry *entry) {
     static char json[4096];
-    FILE *file = fopen(path, "rb");
-    if (file == nullptr) return;
-    const size_t length = fread(json, 1, sizeof(json) - 1, file);
-    fclose(file);
+    size_t length = 0;
+    // A parked save is newer than the file (PresetWriteCache.hpp).
+    if (char *pending = presetcache::copyPending(path, length)) {
+        length = std::min(length, sizeof(json) - 1);
+        memcpy(json, pending, length);
+        heap_caps_free(pending);
+    } else {
+        FILE *file = fopen(path, "rb");
+        if (file == nullptr) return;
+        length = fread(json, 1, sizeof(json) - 1, file);
+        fclose(file);
+    }
     json[length] = '\0';
 
-    char title[sizeof(entry->display_name)] = {};
-    if (read_json_string(json, "title", title, sizeof(title)) && title[0] != '\0')
-        snprintf(entry->display_name, sizeof(entry->display_name), "%s", title);
     read_json_string(json, "description", entry->description, sizeof(entry->description));
     read_json_string(json, "author", entry->author, sizeof(entry->author));
 }
@@ -819,43 +827,100 @@ extern "C" bool ui_list_presets(UiPresetList *list) {
     if (list == nullptr) return false;
     memset(list, 0, sizeof(*list));
 #if defined(CONFIG_APP_ENABLE_SYNTH)
-    list->count = 1;
-    UiPresetEntry *current = &list->entries[0];
-    // During a safe start nothing is loaded; picking this entry loads the unnamed slot as usual.
-    snprintf(current->display_name, sizeof(current->display_name), safestart::active() ? "Safe start" : "Current");
-    read_preset_metadata(presetpaths::unnamedPath(), current);
-
-    DIR *dir = opendir(presetpaths::kDir);
-    dirent *entry;
-    while (dir != nullptr && (entry = readdir(dir)) != nullptr && list->count < UI_PRESET_CAPACITY) {
-        const char *file_name = entry->d_name;
-        const size_t length = strlen(file_name);
-        if (file_name[0] == '.' || length < 6 || strcmp(file_name, "current.json") == 0 ||
-            strcmp(file_name + length - 5, ".json") != 0)
-            continue;
-
-        UiPresetEntry *preset = &list->entries[list->count];
-        snprintf(preset->file_name, sizeof(preset->file_name), "%.*s", static_cast<int>(length - 5), file_name);
-        if (!presetpaths::isSafeName(preset->file_name)) continue;
-        snprintf(preset->display_name, sizeof(preset->display_name), "%.*s", static_cast<int>(length - 5), file_name);
-        char path[300] = {};
-        presetpaths::pathForName(preset->file_name, path, sizeof(path));
-        read_preset_metadata(path, preset);
-        ++list->count;
-    }
-    if (dir != nullptr) closedir(dir);
+    const uint32_t content = presetnames::gContentSequence.load();
+    const presetnames::List names;
     char active_path[300] = {};
     char active_name[presetpaths::kMaxNameLen] = {};
     presetpaths::resolveActivePath(active_path, sizeof(active_path), active_name, sizeof(active_name));
-    uint16_t number = 1;
-    for (uint16_t i = 1; i < list->count; ++i)
-        if (strcmp(active_name, list->entries[i].file_name) == 0) {
-            number = i + 1;
-            break;
+    s_preset_position.store((static_cast<uint32_t>(names.count() + 1) << 16) |
+                                static_cast<uint32_t>(names.indexOf(active_name) + 2),
+                            std::memory_order_relaxed);
+
+    // Description and author are in the preset files. Opening all of them takes seconds, so only
+    // those that have changed. Called by the display's storage task alone.
+    static UiPresetList *cache = nullptr;
+    static uint32_t cached_content = 0;
+    if (cache != nullptr && cached_content == content) {
+        memcpy(list, cache, sizeof(*list));
+        return true;
+    }
+    const presetnames::Changes changes = presetnames::takeChanges();
+    const auto read = [&](const char *path, UiPresetEntry *preset) {
+        if (cache != nullptr && !changes.contains(path)) {
+            for (size_t i = 0; i < cache->count; ++i) {
+                if (strcmp(cache->entries[i].file_name, preset->file_name) != 0) continue;
+                *preset = cache->entries[i];
+                return;
+            }
         }
-    s_preset_position.store((static_cast<uint32_t>(list->count) << 16) | number, std::memory_order_relaxed);
+        read_preset_metadata(path, preset);
+        vTaskDelay(pdMS_TO_TICKS(10)); // after boot this is every preset: let the main loop in
+    };
+    list->count = 1;
+    read(presetpaths::unnamedPath(), &list->entries[0]);
+    for (size_t i = 0; i < names.count() && list->count < UI_PRESET_CAPACITY; ++i) {
+        UiPresetEntry *preset = &list->entries[list->count++];
+        snprintf(preset->file_name, sizeof(preset->file_name), "%s", names[i]);
+        char path[300] = {};
+        presetpaths::pathForName(names[i], path, sizeof(path));
+        read(path, preset);
+    }
+    list->omitted = static_cast<uint16_t>(names.count() + 1 - list->count);
+    if (cache == nullptr)
+        cache = static_cast<UiPresetList *>(heap_caps_malloc(sizeof(*cache), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (cache != nullptr) memcpy(cache, list, sizeof(*list));
+    cached_content = content;
 #endif
     return true;
+}
+
+extern "C" bool ui_safe_start(void) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return safestart::active();
+#else
+    return false;
+#endif
+}
+
+extern "C" void ui_preset_action(UiPresetRequest *request) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    using presetactions::Result;
+    static_assert(static_cast<int>(Result::NameTaken) == UI_PRESET_NAME_TAKEN &&
+                      static_cast<int>(Result::Failed) == UI_PRESET_FAILED,
+                  "UiPresetResult must match presetactions::Result");
+    Result result = Result::Failed;
+    switch (request->action) {
+    case UI_PRESET_SAVE_AS: result = presetactions::saveAs(request->new_name, request->overwrite); break;
+    case UI_PRESET_RENAME:
+        result = presetnames::isAllowed(request->new_name) ? presetactions::rename(request->name, request->new_name)
+                                                           : Result::InvalidName;
+        break;
+    case UI_PRESET_DUPLICATE:
+        result = presetactions::duplicate(request->name, request->new_name, sizeof(request->new_name));
+        break;
+    case UI_PRESET_DELETE: result = presetactions::remove(request->name, true); break;
+    }
+    request->result = static_cast<UiPresetResult>(result);
+#else
+    request->result = UI_PRESET_FAILED;
+#endif
+}
+
+extern "C" void ui_preset_free_name(const char *name, char *out, size_t out_size) {
+    out[0] = '\0';
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    presetnames::List().freeName(name, out, out_size);
+#else
+    (void)name;
+#endif
+}
+
+extern "C" uint32_t ui_preset_names_sequence(void) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return presetnames::gNamesSequence.load();
+#else
+    return 0;
+#endif
 }
 
 extern "C" bool ui_list_tabs(UiTabList *list) {

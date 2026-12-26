@@ -401,6 +401,19 @@ inline bool saveNow()
     return dirty;
 }
 
+// The values of this moment, saved or not, as the content of a sidecar file (PSRAM, caller
+// frees). False when the journal belongs to another preset.
+inline bool snapshot(const char *presetPath, char *&data, size_t &size)
+{
+    if (!ready()) return false;
+    tick(false);
+    detail::lock();
+    const bool attached = strcmp(detail::gPath, presetPath) == 0;
+    if (attached) data = detail::formatLocked(size);
+    detail::unlock();
+    return attached && data != nullptr;
+}
+
 // httpd: the browser saved the full preset at `presetPath` - its values are the truth now.
 inline void clear(const char *presetPath)
 {
