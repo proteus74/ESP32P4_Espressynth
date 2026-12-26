@@ -2,7 +2,7 @@
 
 // Parameter autosave without a browser ("Autosave" in the web UI, DeviceSettings.h's
 // paramAutosave). The browser is the only place that can serialize a whole preset, so with a
-// browser open it simply saves on its own (POST /api/preset?reload=0). A Knob or Button moved
+// browser open it simply saves on its own (POST /api/preset?reload=0). A Knob, Button or Up/Down button moved
 // by a MIDI CC or on the touch screen while no browser is open would be lost with the next
 // preset change, though - so the render task reports every such change here, and this journal
 // keeps the latest value per control in a small sidecar file next to the preset
@@ -34,10 +34,10 @@
 
 namespace paramjournal
 {
-constexpr size_t kMaxEntries = 128;
+constexpr size_t kMaxEntries = 512;
 constexpr size_t kWidgetIdLen = 24;       // sizeof(WidgetSlot::id)
 constexpr int64_t kSaveDelayUs = 2000000; // one sidecar write per gesture, not per CC message
-constexpr size_t kMaxSidecarBytes = 32 * 1024;
+constexpr size_t kMaxSidecarBytes = 64 * 1024;
 constexpr size_t kEntryJsonMax = 128;
 constexpr const char *kTag = "param_journal";
 
@@ -45,14 +45,47 @@ enum class Kind : uint8_t
 {
     Knob = 0,   // a = raw (0..127)
     Button = 1, // a = listIndex, b = wasAbove (0/1)
+    UpDown = 2, // a = listIndex, b = currentValue
+    // The others have one number, a:
+    Cell = 3,   // Pattern Sequencer, index = pattern * 128 + cell
+    Step = 4,   // Step Arpeggiator, index = pattern * 16 + step
+    Adsr = 5,   // index into kAdsrParams
+    Dx = 6,     // index 0..3 = level 1..4, 4..7 = time 1..4
 };
+
+constexpr const char *kAdsrParams[] = {"attack", "decay", "sustain", "release"};
+
+// Journal index of an envelope parameter as named in a "paramUpdate", -1 for all others.
+inline int envelopeParam(bool adsr, const char *name)
+{
+    if (adsr)
+    {
+        for (int i = 0; i < 4; ++i)
+            if (strcmp(name, kAdsrParams[i]) == 0) return i;
+        return -1;
+    }
+    const bool level = strncmp(name, "level", 5) == 0;
+    if (!level && strncmp(name, "time", 4) != 0) return -1;
+    const char *digit = name + (level ? 5 : 4);
+    return digit[0] >= '1' && digit[0] <= '4' && digit[1] == '\0' ? digit[0] - '1' + (level ? 0 : 4) : -1;
+}
+
+// Name of the parameter behind an index of Cell..Dx; returns its pattern, -1 without one.
+inline int paramName(Kind kind, uint16_t index, char *out, size_t size)
+{
+    if (kind == Kind::Adsr) snprintf(out, size, "%s", kAdsrParams[index & 3]);
+    else if (kind == Kind::Dx) snprintf(out, size, "%s%u", index < 4 ? "level" : "time", (index & 3u) + 1u);
+    else if (kind == Kind::Step) snprintf(out, size, "step%u", (index & 15u) + 1u);
+    else snprintf(out, size, "cell%u", index & 127u);
+    return kind == Kind::Cell ? index >> 7 : kind == Kind::Step ? index >> 4 : -1;
+}
 
 // Render task -> journal. `tag` names the graph the change happened in, see attach().
 struct ControlChangeMsg
 {
     uint16_t tag;
     Kind kind;
-    uint8_t index; // control index incl. layer, 0-based
+    uint16_t index; // control index incl. layer, 0-based (or see Kind)
     char widgetId[kWidgetIdLen];
     float a;
     float b;
@@ -62,7 +95,7 @@ struct Entry
 {
     char widgetId[kWidgetIdLen];
     Kind kind;
-    uint8_t index;
+    uint16_t index;
     float a;
     float b;
 };
@@ -95,6 +128,19 @@ inline int formatEntry(const Entry &e, char *out, size_t outSize)
     {
         return snprintf(out, outSize, "{\"widgetId\":\"%s\",\"params\":{\"knobIndex\":%u,\"raw\":%g}}", e.widgetId,
                         static_cast<unsigned>(e.index) + 1, static_cast<double>(e.a));
+    }
+    if (e.kind == Kind::UpDown)
+    {
+        return snprintf(out, outSize, "{\"widgetId\":\"%s\",\"params\":{\"listIndex\":%u,\"currentValue\":%g}}", e.widgetId,
+                        static_cast<unsigned>(e.a), static_cast<double>(e.b));
+    }
+    if (e.kind >= Kind::Cell)
+    {
+        char name[16], pattern[24] = "";
+        if (const int p = paramName(e.kind, e.index, name, sizeof(name)); p >= 0)
+            snprintf(pattern, sizeof(pattern), "\"patternIndex\":%d,", p);
+        return snprintf(out, outSize, "{\"widgetId\":\"%s\",\"params\":{%s\"%s\":%g}}", e.widgetId, pattern, name,
+                        static_cast<double>(e.a));
     }
     return snprintf(out, outSize,
                     "{\"widgetId\":\"%s\",\"params\":{\"buttonIndex\":%u,\"listIndex\":%u,\"wasAbove\":%u}}", e.widgetId,
@@ -144,7 +190,7 @@ inline void flushLocked()
     gOnFlash = true;
 }
 
-inline Entry *findLocked(const char *widgetId, Kind kind, uint8_t index)
+inline Entry *findLocked(const char *widgetId, Kind kind, uint16_t index)
 {
     for (size_t i = 0; i < gCount; ++i)
     {
@@ -155,7 +201,7 @@ inline Entry *findLocked(const char *widgetId, Kind kind, uint8_t index)
 }
 
 // Returns true when the journal changed.
-inline bool upsertLocked(const char *widgetId, Kind kind, uint8_t index, float a, float b)
+inline bool upsertLocked(const char *widgetId, Kind kind, uint16_t index, float a, float b)
 {
     if (widgetId[0] == '\0' || strpbrk(widgetId, "\"\\") != nullptr) return false; // not JSON-safe
     Entry *e = findLocked(widgetId, kind, index);
@@ -221,6 +267,46 @@ inline void loadLocked()
                          cJSON_IsNumber(listIndex) ? static_cast<float>(listIndex->valuedouble) : 0.0f,
                          cJSON_IsNumber(wasAbove) && wasAbove->valueint != 0 ? 1.0f : 0.0f);
         }
+        else if (cJSON *value = cJSON_GetObjectItemCaseSensitive(params, "currentValue"); cJSON_IsNumber(value))
+        {
+            cJSON *listIndex = cJSON_GetObjectItemCaseSensitive(params, "listIndex");
+            upsertLocked(widgetId->valuestring, Kind::UpDown, 0,
+                         cJSON_IsNumber(listIndex) ? static_cast<float>(listIndex->valuedouble) : 0.0f,
+                         static_cast<float>(value->valuedouble));
+        }
+        else
+        {
+            const cJSON *patternIndex = cJSON_GetObjectItemCaseSensitive(params, "patternIndex");
+            const int pattern = cJSON_IsNumber(patternIndex) && patternIndex->valueint >= 0 && patternIndex->valueint < 8
+                                    ? patternIndex->valueint : 0;
+            cJSON *param;
+            cJSON_ArrayForEach(param, params)
+            {
+                int number = 0;
+                Kind kind = Kind::Cell;
+                int index = -1;
+                if (!cJSON_IsNumber(param) || param == patternIndex) continue;
+                if (sscanf(param->string, "cell%d", &number) == 1 && number >= 0 && number < 128) index = pattern * 128 + number;
+                else if (sscanf(param->string, "step%d", &number) == 1 && number >= 1 && number <= 16)
+                {
+                    kind = Kind::Step;
+                    index = pattern * 16 + number - 1;
+                }
+                else
+                {
+                    kind = Kind::Adsr;
+                    index = envelopeParam(true, param->string);
+                    if (index < 0)
+                    {
+                        kind = Kind::Dx;
+                        index = envelopeParam(false, param->string);
+                    }
+                }
+                if (index >= 0)
+                    upsertLocked(widgetId->valuestring, kind, static_cast<uint16_t>(index),
+                                 static_cast<float>(param->valuedouble), 0.0f);
+            }
+        }
     }
     cJSON_Delete(root);
 }
@@ -239,7 +325,7 @@ inline void init()
         return;
     }
     detail::gMutex = xSemaphoreCreateMutex();
-    gQueue = xQueueCreate(32, sizeof(ControlChangeMsg));
+    gQueue = xQueueCreate(64, sizeof(ControlChangeMsg));
 }
 
 // Loader: a graph for `presetPath` has just been built. Switches the journal to that preset

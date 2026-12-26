@@ -107,6 +107,15 @@ inline void decodeCellValue(float encoded, bool &active, uint8_t &velocity)
     velocity = encodeVelocity(volts);
 }
 
+inline void setCell(DrumSequencerPattern &pattern, int cell, float encoded)
+{
+    bool active = false;
+    uint8_t velocity = 0;
+    decodeCellValue(encoded, active, velocity);
+    setCellActive(pattern.active, static_cast<size_t>(cell), active);
+    pattern.velocity[cell] = velocity;
+}
+
 inline int indexedCell(const char *name)
 {
     if (name == nullptr || strncmp(name, "cell", 4) != 0 || name[4] == '\0') return -1;
@@ -123,6 +132,7 @@ inline int indexedCell(const char *name)
 inline void triggerStep(DrumSequencerState &s, uint16_t totalSteps)
 {
     const DrumSequencerPattern &pattern = s.patterns[s.activePattern];
+    s.playedStep = static_cast<int8_t>(s.currentStep);
     for (uint8_t track = 0; track < s.trackCount; ++track)
     {
         const size_t cell = static_cast<size_t>(track) * totalSteps + s.currentStep;
@@ -374,14 +384,9 @@ inline bool setParam(NodeInstance &inst, const char *name, float value)
     const int cell = indexedCell(name);
     if (cell >= 0)
     {
-        bool active = false;
-        uint8_t velocity = 0;
-        decodeCellValue(value, active, velocity);
         // Cell edits always target the pattern the widget's grid is currently
         // showing, which the frontend keeps in lockstep with activePattern.
-        DrumSequencerPattern &pattern = s.patterns[s.activePattern];
-        setCellActive(pattern.active, static_cast<size_t>(cell), active);
-        pattern.velocity[cell] = velocity;
+        setCell(s.patterns[s.activePattern], cell, value);
         return true;
     }
     if (strcmp(name, "activePatternIndex") == 0)

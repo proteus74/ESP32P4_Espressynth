@@ -2,6 +2,7 @@
 
 #include "app_core.hpp"
 #include "version.h"
+#include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -13,12 +14,14 @@
 #include "MemoryDiagnostics.h"
 #include "KnobActivityOverlay.h"
 #include "PageControlsView.h"
+#include "features/io/i2c_device_registry.h"
 
 #include <algorithm>
 #include <cstdarg>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 // The touch UI is built here at start-up from the display resolution - one layout for every
 // panel from 800x480 up. Element sizes are fixed pixels (those of the former 800x480 EEZ
@@ -29,22 +32,23 @@ namespace {
 constexpr int32_t kHeaderHeight = 44;
 constexpr int32_t kStatusHeight = 40;
 constexpr int32_t kSidebarWidth = 184;
-constexpr int32_t kSideButtonHeight = 61;
+constexpr int32_t kSideButtonHeight = 72;
 constexpr int32_t kTitleBarHeight = 56; // preset list and settings title bars
 constexpr int32_t kBackButtonWidth = 150;
 
 struct Ui {
     int32_t width, height;      // display resolution
     lv_obj_t *main, *settings;  // the two screens
-    lv_obj_t *preset;           // header display: preset number and name
+    lv_obj_t *preset, *page;    // header display: preset number and name | name of the page shown
     lv_obj_t *window, *presets; // content window and the preset table inside it
-    lv_obj_t *save;             // "Save Parameter" button
+    lv_obj_t *save;             // saves the Knob/Button changes
     lv_obj_t *bpm, *volume, *midi, *ip, *voices, *underruns, *psram, *sysram;
     lv_obj_t *core_label[2], *core_bar[2];
-    lv_obj_t *autosave, *settings_status, *ssid, *password, *keyboard;
+    lv_obj_t *autosave, *wifi, *wifi_status, *midi_page, *ssid, *password, *keyboard;
 } ui{};
 
 int32_t content_width() { return ui.width - kSidebarWidth - 1; } // window minus its right frame line
+int32_t content_height() { return ui.height - kHeaderHeight - kStatusHeight; }
 int32_t popup_width() { return std::min<int32_t>(560, ui.width - 40); }
 int32_t popup_list_height() { return ui.height - 100; }
 
@@ -62,6 +66,7 @@ char s_page_id[sizeof(UiTabList::ids[0])] = {}; // page shown in the content win
 PageControlsView s_page_view;
 KnobActivityOverlay s_knob_overlay;
 uint32_t s_knob_preset_sequence = UINT32_MAX;
+uint32_t s_shown_layout_sequence = 0;
 UiPageControls *s_cached_pages[UI_TAB_CAPACITY] = {};
 bool s_page_requested[UI_TAB_CAPACITY] = {};
 bool s_page_fetching = false, s_tabs_fetching = false, s_presets_ready = false;
@@ -75,7 +80,7 @@ int cached_page_index(const char *pageId)
     return -1;
 }
 
-void clear_page_cache()
+void clear_pages()
 {
     s_page_view.clear();
     for (auto *&page : s_cached_pages) {
@@ -83,9 +88,15 @@ void clear_page_cache()
         page = nullptr;
     }
     memset(s_page_requested, 0, sizeof(s_page_requested));
+    s_page_fetching = false;
+}
+
+void clear_page_cache()
+{
+    clear_pages();
     heap_caps_free(s_tab_list);
     s_tab_list = nullptr;
-    s_page_fetching = s_tabs_fetching = false;
+    s_tabs_fetching = false;
 }
 
 enum class DataKind : uint8_t { Page, Tabs, Presets };
@@ -93,6 +104,7 @@ struct DataRequest {
     DataKind kind;
     uint32_t generation;
     uint32_t presetSequence;
+    uint32_t layoutSequence;
     char pageId[sizeof(s_page_id)];
 };
 struct DataResult {
@@ -111,7 +123,7 @@ bool request_data(DataKind kind, const char *pageId = nullptr)
     if (s_data_requests == nullptr) return false;
     const unsigned index = static_cast<unsigned>(kind);
     auto &request = s_pending_data[index];
-    request = {kind, ++s_data_generation[index], s_knob_preset_sequence, {}};
+    request = {kind, ++s_data_generation[index], s_knob_preset_sequence, s_shown_layout_sequence, {}};
     snprintf(request.pageId, sizeof(request.pageId), "%s", pageId != nullptr ? pageId : s_page_id);
     s_data_pending[index] = true;
     if (kind == DataKind::Page) s_page_fetching = true;
@@ -177,6 +189,7 @@ void action_open_preset_list(lv_event_t *)
 
 void action_back_to_main(lv_event_t *)
 {
+    const UiStripRedraw strips(ui.window);
     lv_obj_add_flag(lv_win_get_header(ui.window), LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ui.presets, LV_OBJ_FLAG_HIDDEN);
     s_page_view.setHidden(false);
@@ -187,6 +200,7 @@ void action_back_to_main(lv_event_t *)
 void show_page()
 {
     if (s_page_id[0] == '\0') return;
+    const UiStripRedraw strips(ui.window);
     const int index = cached_page_index(s_page_id);
     if (index >= 0 && s_cached_pages[index] != nullptr) {
         if (s_page_loading != nullptr) lv_obj_delete(s_page_loading);
@@ -204,36 +218,79 @@ void show_page()
     else lv_obj_remove_flag(s_page_loading, LV_OBJ_FLAG_HIDDEN);
 }
 
+// Navigation button of a page layout. Its target page may have been deleted since.
+void navigate_to_page(const char *page_id)
+{
+    if (cached_page_index(page_id) < 0) return;
+    snprintf(s_page_id, sizeof(s_page_id), "%s", page_id);
+    show_page();
+}
+
 void action_select_page(lv_event_t *e)
 {
     const auto index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(e));
     if (s_tab_list == nullptr || index >= s_tab_list->count) return;
     snprintf(s_page_id, sizeof(s_page_id), "%s", s_tab_list->ids[index]);
+    action_back_to_main(nullptr); // the preset list would cover the page
     show_page();
     // Async: this handler runs on a button inside the box being closed.
-    if (s_pages_box != nullptr) lv_msgbox_close_async(s_pages_box);
+    if (s_pages_box != nullptr) ui_popup_close_async(s_pages_box);
 }
 
 void populate_pages();
 
+// To be filled and then shown with ui_popup_show().
+lv_obj_t *create_popup(const char *title, bool close_button = false)
+{
+    lv_obj_t *box = ui_popup(title, close_button);
+    lv_obj_set_width(box, popup_width());
+    return box;
+}
+
+// The same as the web UI's Info dialog.
+void action_open_info(lv_event_t *)
+{
+    lv_obj_t *box = create_popup("Info", true);
+    lv_obj_t *content = lv_msgbox_get_content(box);
+    lv_obj_t *head = ui_flex(content, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_size(head, LV_PCT(100), LV_SIZE_CONTENT);
+    const auto field = [](lv_obj_t *parent, const char *caption, const char *value) {
+        lv_obj_set_style_text_color(ui_label(parent, caption, &lv_font_montserrat_16), UI_C_DIM, 0);
+        lv_obj_set_style_margin_bottom(ui_label(parent, value, &lv_font_montserrat_18), 10, 0);
+    };
+    lv_obj_t *versions = ui_flex(head, LV_FLEX_FLOW_COLUMN, 2, LV_FLEX_ALIGN_START);
+    lv_obj_set_height(versions, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(versions, 1);
+    field(versions, "Version", FIRMWARE_VERSION);
+    field(versions, "Git Commit", esp_app_get_description()->version);
+    lv_obj_t *logo = lv_image_create(head);
+    lv_image_set_src(logo, "S:/www/static/img/jolabi-logo.png"); // stays empty without web files
+    lv_obj_set_size(logo, 175, 70);                              // half the size of the file
+    lv_image_set_inner_align(logo, LV_IMAGE_ALIGN_CONTAIN);
+
+    char devices[Feature::IO::MAX_DETECTED_I2C_DEVICES * 36] = "None found";
+    size_t length = 0;
+    Feature::IO::DetectedI2CDevice device;
+    for (size_t i = 0; length < sizeof(devices) && Feature::IO::I2CDeviceRegistry::get(i, device); ++i)
+        length += snprintf(devices + length, sizeof(devices) - length, "%s%s - I2C%u @ 0x%02X", i == 0 ? "" : ", ", device.name,
+                           static_cast<unsigned>(device.bus_port), static_cast<unsigned>(device.address));
+    field(content, "Detected I2C Devices", devices);
+    lv_obj_set_width(lv_obj_get_child(content, -1), LV_PCT(100)); // long lists wrap
+    ui_popup_show(box);
+}
+
 void action_open_pages(lv_event_t *)
 {
     if (s_pages_box != nullptr) return;
-    lv_obj_t *box = lv_msgbox_create(nullptr);
+    lv_obj_t *box = create_popup("Pages");
     s_pages_box = box;
     lv_obj_add_event_cb(box, [](lv_event_t *) { s_pages_box = nullptr; }, LV_EVENT_DELETE, nullptr);
-    lv_obj_set_width(box, popup_width());
-    lv_obj_set_style_text_font(lv_msgbox_add_title(box, "Pages"), &lv_font_montserrat_18, 0);
-    // Tapping the dimmed backdrop (outside the box) closes the popup.
-    lv_obj_add_event_cb(lv_obj_get_parent(box), [](lv_event_t *e) {
-        if (lv_event_get_target(e) == lv_event_get_current_target(e))
-            lv_msgbox_close(static_cast<lv_obj_t *>(lv_event_get_user_data(e)));
-    }, LV_EVENT_CLICKED, box);
 
     lv_obj_t *content = lv_msgbox_get_content(box);
     lv_obj_set_scroll_dir(content, LV_DIR_VER);
     if (s_tab_list != nullptr) populate_pages();
     else lv_label_set_text(lv_label_create(content), (s_tabs_fetching || request_data(DataKind::Tabs)) ? "Loading pages..." : "Could not load the pages");
+    ui_popup_show(box);
 }
 
 void populate_pages()
@@ -285,7 +342,8 @@ void apply_data_results()
         const auto &request = result.request;
         const unsigned index = static_cast<unsigned>(request.kind);
         if ((request.kind != DataKind::Page && request.generation != s_data_generation[index].load()) ||
-            request.presetSequence != s_knob_preset_sequence) {
+            request.presetSequence != s_knob_preset_sequence ||
+            (request.kind == DataKind::Page && request.layoutSequence != s_shown_layout_sequence)) {
             heap_caps_free(result.data);
             continue;
         }
@@ -304,6 +362,7 @@ void apply_data_results()
                 if (strcmp(request.pageId, s_page_id) == 0) {
                     if (s_page_loading != nullptr) lv_obj_delete(s_page_loading);
                     s_page_loading = nullptr;
+                    const UiStripRedraw strips(ui.window);
                     s_page_view.show(lv_win_get_content(ui.window), *controls, s_page_id);
                     s_page_view.setHidden(!lv_obj_has_flag(ui.presets, LV_OBJ_FLAG_HIDDEN));
                 } else if (pageIndex >= 0) {
@@ -316,12 +375,19 @@ void apply_data_results()
             heap_caps_free(s_tab_list);
             s_tab_list = static_cast<UiTabList *>(result.data);
             result.data = nullptr; // Keep tab IDs alive for popup button callbacks.
-            if (s_tab_list != nullptr) populate_pages();
+            if (s_tab_list != nullptr) {
+                populate_pages();
+                // A preset starts on its first page. s_page_id is empty after a preset change, and
+                // unknown when the page was deleted.
+                if (s_tab_list->count > 0 && cached_page_index(s_page_id) < 0)
+                    snprintf(s_page_id, sizeof(s_page_id), "%s", s_tab_list->ids[0]);
+            }
             else if (s_pages_box != nullptr) {
                 lv_obj_t *content = lv_msgbox_get_content(s_pages_box);
                 lv_obj_clean(content);
                 lv_label_set_text(lv_label_create(content), "Could not load the pages");
             }
+            show_page();
             break;
         case DataKind::Presets:
             if (result.data != nullptr) {
@@ -382,7 +448,8 @@ void update_control_activity(uint32_t presetSequence)
     {
         if (activity.presetSequence != presetSequence) continue;
         // Only state changes in this loop; each page card refreshes once afterwards.
-        if ((activity.isEnvelope || !s_page_view.apply(activity, true)) && activityNowUs - activity.updatedUs < activity.durationUs())
+        if ((activity.isEnvelope ? !s_page_view.showsEnvelope(activity.sourceId) : !s_page_view.apply(activity, true)) &&
+            activityNowUs - activity.updatedUs < activity.durationUs())
             s_knob_overlay.update(activity, true);
     }
     s_page_view.tick();
@@ -393,15 +460,32 @@ void update_runtime_labels()
 {
     UiSynthStatus synth{};
     ui_synth_status(&synth);
+    const uint32_t layout_sequence = ui_layout_sequence();
     if (s_knob_preset_sequence != synth.preset_change_sequence)
     {
+        // Another preset starts on its first page (see apply_data_results()); saving the same
+        // one again keeps the page.
+        static char shown_preset[sizeof(synth.preset_name)] = {};
+        if (strcmp(shown_preset, synth.preset_name) != 0) {
+            snprintf(shown_preset, sizeof(shown_preset), "%s", synth.preset_name);
+            s_page_id[0] = '\0';
+        }
+        s_shown_layout_sequence = layout_sequence;
         s_knob_overlay.clear();
         clear_page_cache();
         s_knob_preset_sequence = synth.preset_change_sequence;
-        if (s_pages_box != nullptr) lv_msgbox_close(s_pages_box);
-        show_page(); // same page of the new preset (empty if it has no such page)
-        request_data(DataKind::Tabs);
+        if (s_pages_box != nullptr) ui_popup_close(s_pages_box);
+        request_data(DataKind::Tabs); // the page follows once its tab is known
         request_data(DataKind::Presets);
+    }
+    else if (s_shown_layout_sequence != layout_sequence)
+    {
+        // Same preset, only drawn differently: the preset list stays (reading the presets from
+        // flash again would disturb the running audio). The tabs may have been renamed.
+        s_shown_layout_sequence = layout_sequence;
+        clear_page_cache();
+        if (s_pages_box != nullptr) ui_popup_close(s_pages_box);
+        request_data(DataKind::Tabs);
     }
     apply_data_results();
     prefetch_pages();
@@ -411,6 +495,8 @@ void update_runtime_labels()
 
     if (synth.preset_name[0] != '\0')
         set_label_fmt(ui.preset, "%u - %s", static_cast<unsigned>(synth.preset_number), synth.preset_name);
+    // Kept while the tabs are loading, so that a saved layout does not redraw it.
+    if (const int page = cached_page_index(s_page_id); page >= 0) set_label_text(ui.page, s_tab_list->titles[page]);
     set_label_fmt(ui.voices, "Voices: %u / %u", synth.active_voices, synth.maximum_voices);
     set_label_fmt(ui.underruns, "Underruns: %lu", static_cast<unsigned long>(synth.underruns));
     set_label_fmt(ui.bpm, "%.2f BPM", static_cast<double>(synth.master_clock_bpm));
@@ -488,7 +574,7 @@ lv_timer_t *s_save_label_timer = nullptr;
 
 void settings_message(const char *text, int64_t hold_us)
 {
-    set_label_text(ui.settings_status, text);
+    set_label_text(ui.wifi_status, text);
     s_settings_status_hold_us = esp_timer_get_time() + hold_us;
 }
 
@@ -518,22 +604,15 @@ void action_settings_pick_network(lv_event_t *e)
         settings_message("Enter the password, then press OK on the keyboard", 8000000);
     }
     // Async: this handler runs on a button inside the box being closed.
-    if (s_scan_box != nullptr) lv_msgbox_close_async(s_scan_box);
+    if (s_scan_box != nullptr) ui_popup_close_async(s_scan_box);
 }
 
 void show_scan_results()
 {
     if (s_scan_box != nullptr || s_scan == nullptr) return;
-    lv_obj_t *box = lv_msgbox_create(nullptr);
+    lv_obj_t *box = create_popup("WiFi networks");
     s_scan_box = box;
     lv_obj_add_event_cb(box, [](lv_event_t *) { s_scan_box = nullptr; }, LV_EVENT_DELETE, nullptr);
-    lv_obj_set_width(box, popup_width());
-    lv_obj_set_style_text_font(lv_msgbox_add_title(box, "WiFi networks"), &lv_font_montserrat_18, 0);
-    // Tapping the dimmed backdrop (outside the box) closes the popup.
-    lv_obj_add_event_cb(lv_obj_get_parent(box), [](lv_event_t *e) {
-        if (lv_event_get_target(e) == lv_event_get_current_target(e))
-            lv_msgbox_close(static_cast<lv_obj_t *>(lv_event_get_user_data(e)));
-    }, LV_EVENT_CLICKED, box);
 
     lv_obj_t *content = lv_msgbox_get_content(box);
     lv_obj_set_scroll_dir(content, LV_DIR_VER);
@@ -557,6 +636,7 @@ void show_scan_results()
         ++shown;
     }
     if (shown == 0) lv_label_set_text(lv_label_create(content), "No networks found");
+    ui_popup_show(box);
 }
 
 void action_settings_scan(lv_event_t *)
@@ -577,47 +657,212 @@ void action_autosave_changed(lv_event_t *)
     ui_autosave_set(lv_obj_has_state(ui.autosave, LV_STATE_CHECKED));
 }
 
-void action_open_settings(lv_event_t *)
-{
-    if (ui_wifi_available()) {
-        char ssid[33] = {};
-        ui_wifi_configured_ssid(ssid, sizeof(ssid));
-        lv_textarea_set_text(ui.ssid, ssid);
-        lv_textarea_set_text(ui.password, "");
-        lv_keyboard_set_textarea(ui.keyboard, ui.ssid);
-    }
-    s_settings_status_hold_us = 0;
-    lv_screen_load(ui.settings);
-}
+void action_open_settings(lv_event_t *) { ui_screen_load(ui.settings); }
+void action_close_settings(lv_event_t *) { ui_screen_load(ui.main); }
 
-void action_close_settings(lv_event_t *)
+void action_open_wifi(lv_event_t *)
 {
-    if (s_scan_box != nullptr) lv_msgbox_close(s_scan_box);
-    lv_screen_load(ui.main);
+    char ssid[33] = {};
+    ui_wifi_configured_ssid(ssid, sizeof(ssid));
+    lv_textarea_set_text(ui.ssid, ssid);
+    lv_textarea_set_text(ui.password, "");
+    lv_keyboard_set_textarea(ui.keyboard, ui.ssid);
+    s_settings_status_hold_us = 0;
+    ui_screen_load(ui.wifi);
 }
 
 // Save button on the main screen: one explicit save of the Knob/Button changes; the button
-// text confirms for a moment what happened.
+// confirms for a moment what happened.
 void action_save_parameters(lv_event_t *)
 {
-    lv_label_set_text(lv_obj_get_child(ui.save, 0), ui_save_parameters() ? "Saved" : "No changes");
+    lv_obj_t *label = lv_obj_get_child(ui.save, 0);
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(label, ui_save_parameters() ? "Saved" : "No\nchanges");
     if (s_save_label_timer != nullptr) lv_timer_delete(s_save_label_timer);
     s_save_label_timer = lv_timer_create([](lv_timer_t *) {
-        lv_label_set_text(lv_obj_get_child(ui.save, 0), "Save Parameter");
+        lv_obj_t *icon = lv_obj_get_child(ui.save, 0);
+        lv_obj_set_style_text_font(icon, &lv_font_montserrat_30, 0);
+        lv_label_set_text(icon, LV_SYMBOL_SAVE);
         s_save_label_timer = nullptr; // one-shot: LVGL deletes it after this call
     }, 1500, nullptr);
     lv_timer_set_repeat_count(s_save_label_timer, 1);
 }
 
+// ---- Bluetooth popup ----
+
+lv_obj_t *s_ble_box = nullptr, *s_ble_status = nullptr, *s_ble_scan = nullptr, *s_ble_list = nullptr;
+UiBleState *s_ble = nullptr;    // [0] as shown, [1] scratch; PSRAM, allocated on first use
+char s_ble_target[sizeof(UiBleDevice::mac)] = {}; // being connected
+bool s_ble_failed = false;
+int64_t s_ble_poll_us = 0;
+
+void ble_action(UiBleAction action, const char *mac = "")
+{
+    const bool ok = ui_ble_action(action, mac);
+    snprintf(s_ble_target, sizeof(s_ble_target), "%s", ok && action == UI_BLE_CONNECT ? mac : "");
+    s_ble_failed = !ok;
+    s_ble_poll_us = 0;
+}
+
+void populate_ble()
+{
+    const int32_t scroll = lv_obj_get_scroll_y(s_ble_list);
+    lv_obj_clean(s_ble_list);
+    for (uint8_t i = 0; i < s_ble->count; ++i) {
+        const UiBleDevice &device = s_ble->devices[i];
+        lv_obj_t *row = ui_flex(s_ble_list, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_t *texts = ui_flex(row, LV_FLEX_FLOW_COLUMN, 2, LV_FLEX_ALIGN_START);
+        lv_obj_set_height(texts, LV_SIZE_CONTENT);
+        lv_obj_set_flex_grow(texts, 1);
+        lv_obj_t *name = ui_line(texts, &lv_font_montserrat_18, LV_PCT(100));
+        lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+        lv_label_set_text(name, device.name[0] != '\0' ? device.name : "Unnamed device");
+        lv_obj_t *details = ui_line(texts, &lv_font_montserrat_14, LV_PCT(100));
+        lv_label_set_text_fmt(details, "%s%s%s%s", device.connected ? "Connected  " : "", device.device_class,
+                              device.device_class[0] != '\0' ? "  " : "", device.mac);
+        lv_obj_set_style_text_color(details, device.connected ? lv_color_hex(0x4ade80) : UI_C_DIM, 0);
+
+        const auto button = [&](const char *text, int32_t width, lv_event_cb_t action) {
+            lv_obj_t *obj = ui_button(row, text, &lv_font_montserrat_16);
+            lv_obj_set_size(obj, width, 48);
+            lv_obj_set_style_pad_hor(obj, 0, 0);
+            lv_obj_add_event_cb(obj, action, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<uintptr_t>(i)));
+            return obj;
+        };
+        // The next settings_tick() rebuilds the rows, so the handlers never delete their own button.
+        if (device.known) {
+            lv_obj_t *automatic = button("Auto", 64, [](lv_event_t *e) {
+                const UiBleDevice &d = s_ble->devices[reinterpret_cast<uintptr_t>(lv_event_get_user_data(e))];
+                ble_action(d.autoconnect ? UI_BLE_AUTO_OFF : UI_BLE_AUTO_ON, d.mac);
+            });
+            lv_obj_set_state(automatic, LV_STATE_CHECKED, device.autoconnect);
+        }
+        button(device.connected ? "Disconnect" : "Connect", 116, [](lv_event_t *e) {
+            const UiBleDevice &d = s_ble->devices[reinterpret_cast<uintptr_t>(lv_event_get_user_data(e))];
+            ble_action(d.connected ? UI_BLE_DISCONNECT : UI_BLE_CONNECT, d.mac);
+        });
+    }
+    lv_obj_update_layout(s_ble_list);
+    lv_obj_scroll_to_y(s_ble_list, scroll, LV_ANIM_OFF);
+}
+
+void ble_tick()
+{
+    if (s_ble_box == nullptr) return;
+    const int64_t now_us = esp_timer_get_time();
+    if (now_us - s_ble_poll_us < 300000) return;
+    const bool first = lv_obj_get_child_count(s_ble_list) == 0;
+    s_ble_poll_us = now_us;
+    UiBleState &next = s_ble[1];
+    ui_ble_state(&next);
+    if (first || next.count != s_ble->count || memcmp(next.devices, s_ble->devices, sizeof(next.devices)) != 0) {
+        *s_ble = next;
+        populate_ble();
+    }
+    int connected = 0;
+    const UiBleDevice *target = nullptr;
+    for (uint8_t i = 0; i < next.count; ++i) {
+        connected += next.devices[i].connected;
+        if (strcmp(next.devices[i].mac, s_ble_target) == 0) target = &next.devices[i];
+    }
+    if (s_ble_target[0] != '\0' && !next.connecting) { // the attempt has ended
+        s_ble_failed = target == nullptr || !target->connected;
+        s_ble_target[0] = '\0';
+    }
+    lv_obj_set_state(s_ble_scan, LV_STATE_DISABLED, !next.ready || next.scanning || s_ble_target[0] != '\0');
+    if (!next.ready) set_label_text(s_ble_status, "Bluetooth not ready");
+    else if (s_ble_target[0] != '\0') set_label_text(s_ble_status, "Connecting...");
+    else if (next.scanning) set_label_text(s_ble_status, "Scanning...");
+    else if (s_ble_failed) set_label_text(s_ble_status, "That did not work. Is the device on?");
+    else set_label_fmt(s_ble_status, "%d connected", connected);
+}
+
+void action_open_ble(lv_event_t *)
+{
+    if (s_ble_box != nullptr) return;
+    if (s_ble == nullptr)
+        s_ble = static_cast<UiBleState *>(heap_caps_calloc(2, sizeof(UiBleState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (s_ble == nullptr) return;
+    s_ble_box = create_popup("Bluetooth", true);
+    lv_obj_add_event_cb(s_ble_box, [](lv_event_t *) { s_ble_box = nullptr; }, LV_EVENT_DELETE, nullptr);
+    lv_obj_t *content = lv_msgbox_get_content(s_ble_box);
+    lv_obj_t *head = ui_flex(content, LV_FLEX_FLOW_ROW, 8);
+    lv_obj_set_size(head, LV_PCT(100), LV_SIZE_CONTENT);
+    s_ble_status = ui_line(head, &lv_font_montserrat_18, 0);
+    lv_obj_set_flex_grow(s_ble_status, 1);
+    s_ble_scan = ui_button(head, "Scan", &lv_font_montserrat_16);
+    lv_obj_set_size(s_ble_scan, 116, 48);
+    lv_obj_add_event_cb(s_ble_scan, [](lv_event_t *) { ble_action(UI_BLE_SCAN); }, LV_EVENT_CLICKED, nullptr);
+    s_ble_list = ui_flex(content, LV_FLEX_FLOW_COLUMN, 10, LV_FLEX_ALIGN_START);
+    lv_obj_set_size(s_ble_list, LV_PCT(100), std::min<int32_t>(300, popup_list_height() - 90));
+    lv_obj_add_flag(s_ble_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_ble_list, LV_DIR_VER);
+    lv_obj_add_style(s_ble_list, &uitheme::styles().scroll, LV_PART_SCROLLBAR);
+    ui_popup_show(s_ble_box);
+    ble_action(UI_BLE_SCAN);
+}
+
+// ---- Global MIDI Controls page ----
+
+struct MidiRow {
+    lv_obj_t *binding, *learn, *clear;
+} s_midi_rows[UI_MIDI_TARGETS] = {};
+lv_obj_t *s_midi_volume = nullptr, *s_midi_volume_value = nullptr;
+
+// Also follows changes made in the browser and a learned volume controller being moved.
+void midi_tick()
+{
+    UiGlobalMidi state;
+    if (ui.midi_page == nullptr || lv_screen_active() != ui.midi_page || !ui_global_midi_state(&state)) return;
+    for (int i = 0; i < UI_MIDI_TARGETS; ++i) {
+        const MidiRow &row = s_midi_rows[i];
+        const bool learned = state.cc[i] >= 0, learning = state.learning == i;
+        if (learning) set_label_text(row.binding, "Move the controller now");
+        else if (learned) set_label_fmt(row.binding, "CC %d (Ch %d)", state.cc[i], state.channel[i] + 1);
+        else set_label_text(row.binding, "Not learned");
+        if (lv_obj_has_state(row.learn, LV_STATE_CHECKED) != learning) {
+            lv_obj_set_state(row.learn, LV_STATE_CHECKED, learning);
+            lv_label_set_text(lv_obj_get_child(row.learn, 0), learning ? "Cancel" : "Learn");
+        }
+        if (lv_obj_has_state(row.clear, LV_STATE_DISABLED) == learned)
+            lv_obj_set_state(row.clear, LV_STATE_DISABLED, !learned);
+    }
+    const auto percent = static_cast<int32_t>(state.volume * 100.0f + 0.5f);
+    if (!lv_obj_has_state(s_midi_volume, LV_STATE_PRESSED) && lv_slider_get_value(s_midi_volume) != percent)
+        lv_slider_set_value(s_midi_volume, percent, LV_ANIM_OFF);
+    set_label_fmt(s_midi_volume_value, "%d%%", static_cast<int>(percent));
+}
+
+void action_open_midi(lv_event_t *)
+{
+    ui_screen_load(ui.midi_page);
+    midi_tick();
+}
+
+void action_midi_volume(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_VALUE_CHANGED && code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST) return;
+    ui_master_volume_set(lv_slider_get_value(s_midi_volume) / 100.0f, code != LV_EVENT_VALUE_CHANGED);
+}
+
 // Only while the settings page is shown: follow the Autosave setting (it can change in the
-// web UI too), collect a finished scan, refresh the connection status line.
+// web UI too) and the open Bluetooth popup.
 void settings_tick()
 {
     if (lv_screen_active() != ui.settings) return;
     const bool autosave = ui_autosave_get();
     if (lv_obj_has_state(ui.autosave, LV_STATE_CHECKED) != autosave)
         lv_obj_set_state(ui.autosave, LV_STATE_CHECKED, autosave);
-    if (!ui_wifi_available()) return;
+    ble_tick();
+}
+
+// Only while the WiFi page is shown: collect a finished scan, refresh the connection status line.
+void wifi_tick()
+{
+    if (ui.wifi == nullptr || lv_screen_active() != ui.wifi) return;
 
     if (s_scan_running) {
         const int state = ui_wifi_scan_poll(s_scan);
@@ -636,13 +881,16 @@ void settings_tick()
     previous_status_us = now_us;
     char status[72] = {};
     ui_wifi_status(status, sizeof(status));
-    set_label_text(ui.settings_status, status);
+    set_label_text(ui.wifi_status, status);
 }
 
 void timer_callback(lv_timer_t *)
 {
     update_runtime_labels();
     settings_tick();
+    wifi_tick();
+    midi_tick();
+    ui_popup_tick();
 }
 
 // ---- Screens, built from the display resolution ----
@@ -650,9 +898,7 @@ void timer_callback(lv_timer_t *)
 // Dark bar with a black separator line, as header (line below) or status bar (line above).
 void bar_look(lv_obj_t *bar, lv_border_side_t separator)
 {
-    lv_obj_set_style_bg_color(bar, lv_color_hex(0x1c1f24), 0);
-    lv_obj_set_style_bg_grad_color(bar, lv_color_hex(0x121417), 0);
-    lv_obj_set_style_bg_grad_dir(bar, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(0x181b1f), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_side(bar, separator, 0);
     lv_obj_set_style_border_color(bar, lv_color_black(), 0);
@@ -661,11 +907,33 @@ void bar_look(lv_obj_t *bar, lv_border_side_t separator)
     lv_obj_set_style_pad_ver(bar, 2, 0);
 }
 
-lv_obj_t *side_button(lv_obj_t *sidebar, const char *text, lv_event_cb_t action, int32_t gap_above = 0)
+// The Panic icon, a screaming face with its hands on the cheeks: put together from ovals.
+void draw_scream(lv_obj_t *button)
 {
-    lv_obj_t *button = ui_button(sidebar, text, &lv_font_montserrat_16);
-    lv_obj_set_size(button, LV_PCT(100), kSideButtonHeight);
-    lv_obj_set_style_margin_top(button, gap_above, 0);
+    static constexpr struct { int8_t x, y, w, h; uint32_t color; } kOvals[] = { // x, y: offset from the middle
+        {0, 0, 50, 54, 0xffd23f},                                     // head
+        {-10, -9, 15, 17, 0xffffff}, {10, -9, 15, 17, 0xffffff},      // eyes
+        {-9, -8, 6, 7, 0x1a1a1a},    {9, -8, 6, 7, 0x1a1a1a},         // pupils
+        {0, 14, 15, 21, 0x5a1a10},                                    // mouth
+        {-21, 13, 11, 28, 0xf08c1e}, {21, 13, 11, 28, 0xf08c1e},      // hands
+    };
+    for (const auto &oval : kOvals) {
+        lv_obj_t *part = ui_box(button);
+        lv_obj_remove_flag(part, LV_OBJ_FLAG_CLICKABLE); // the tap belongs to the button
+        lv_obj_set_size(part, oval.w, oval.h);
+        lv_obj_align(part, LV_ALIGN_CENTER, oval.x, oval.y);
+        lv_obj_set_style_radius(part, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(part, lv_color_hex(oval.color), 0);
+        lv_obj_set_style_bg_opa(part, LV_OPA_COVER, 0);
+    }
+}
+
+// Sidebar button: an icon, half the sidebar wide.
+lv_obj_t *side_button(lv_obj_t *sidebar, const char *icon, lv_event_cb_t action)
+{
+    lv_obj_t *button = ui_button(sidebar, icon, &lv_font_montserrat_30);
+    lv_obj_set_size(button, (kSidebarWidth - 12) / 2, kSideButtonHeight);
+    lv_obj_set_style_pad_hor(button, 0, 0);
     lv_obj_add_event_cb(button, action, LV_EVENT_CLICKED, nullptr);
     return button;
 }
@@ -709,11 +977,12 @@ void draw_preset_heading(lv_event_t *e)
 
 void build_main_screen()
 {
-    const int32_t middle_height = ui.height - kHeaderHeight - kStatusHeight;
+    const int32_t middle_height = content_height();
     ui.main = lv_obj_create(nullptr);
     ui_screen_style(ui.main);
 
-    // Header: preset display (a tap opens the preset list) | product name, right-aligned.
+    // Header: preset display (a tap opens the preset list, on the page name the page selection)
+    // | product name, right-aligned.
     lv_obj_t *header = ui_flex(ui.main, LV_FLEX_FLOW_ROW, 10);
     lv_obj_set_size(header, ui.width, kHeaderHeight);
     bar_look(header, LV_BORDER_SIDE_BOTTOM);
@@ -722,24 +991,49 @@ void build_main_screen()
     lv_obj_set_flex_grow(lcd, 1);
     lv_obj_add_flag(lcd, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(lcd, action_open_preset_list, LV_EVENT_CLICKED, nullptr);
-    ui.preset = ui_line(lcd, &lv_font_montserrat_28, LV_PCT(100));
+    lv_obj_set_flex_flow(lcd, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(lcd, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_right(lcd, 0, 0);
+    ui.preset = ui_line(lcd, &lv_font_montserrat_28, 0);
     lv_label_set_long_mode(ui.preset, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(ui.preset, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_set_flex_grow(ui.preset, 1);
+    lv_obj_t *page = ui_box(lcd);
+    lv_obj_set_height(page, LV_PCT(100));
+    lv_obj_set_style_min_width(page, 120, 0);
+    lv_obj_set_style_pad_hor(page, 10, 0);
+    lv_obj_set_style_border_side(page, LV_BORDER_SIDE_LEFT, 0);
+    lv_obj_set_style_border_width(page, 1, 0);
+    lv_obj_set_style_border_color(page, UI_C_LCD_LINE, 0);
+    lv_obj_add_event_cb(page, action_open_pages, LV_EVENT_CLICKED, nullptr);
+    ui.page = ui_line(page, &lv_font_montserrat_18, LV_SIZE_CONTENT);
+    lv_label_set_long_mode(ui.page, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_max_width(ui.page, ui.width * 28 / 100, 0); // about 40 % of the display box
+    lv_obj_set_style_text_color(ui.page, lv_color_mix(UI_C_LCD, UI_C_LCD_BG, 160), 0);
+    lv_obj_align(ui.page, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_t *brand = ui_label(header, "ESPRESSYNTH " FIRMWARE_VERSION, &lv_font_montserrat_24);
     lv_obj_set_style_text_color(brand, UI_C_ACCENT, 0);
     lv_obj_set_style_text_letter_space(brand, 2, 0);
+    lv_obj_add_flag(brand, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(brand, 8);
+    lv_obj_add_event_cb(brand, action_open_info, LV_EVENT_CLICKED, nullptr);
 
-    // Sidebar at the right edge: the preset/settings buttons from the top, Pages at the bottom.
-    lv_obj_t *sidebar = ui_flex(ui.main, LV_FLEX_FLOW_COLUMN, 4);
+    // Sidebar at the right edge: previous/next preset, pages/save, settings; Panic at the bottom.
+    lv_obj_t *sidebar = ui_flex(ui.main, LV_FLEX_FLOW_ROW_WRAP, 4, LV_FLEX_ALIGN_START);
     lv_obj_set_pos(sidebar, ui.width - kSidebarWidth, kHeaderHeight);
     lv_obj_set_size(sidebar, kSidebarWidth, middle_height);
     lv_obj_set_style_pad_all(sidebar, 4, 0);
-    side_button(sidebar, "Next Preset", action_next_preset);
-    side_button(sidebar, "Previous Preset", action_previous_preset);
-    side_button(sidebar, "Settings", action_open_settings, 8);
-    ui.save = side_button(sidebar, "Save Parameter", action_save_parameters, 22);
-    lv_obj_set_flex_grow(ui_box(sidebar), 1);
-    side_button(sidebar, "Pages", action_open_pages);
+    side_button(sidebar, LV_SYMBOL_PREV, action_previous_preset);
+    side_button(sidebar, LV_SYMBOL_NEXT, action_next_preset);
+    side_button(sidebar, LV_SYMBOL_LIST, action_open_pages);
+    ui.save = side_button(sidebar, LV_SYMBOL_SAVE, action_save_parameters);
+    lv_obj_set_width(side_button(sidebar, LV_SYMBOL_SETTINGS, action_open_settings), LV_PCT(100));
+    lv_obj_t *panic = side_button(sidebar, "", action_panic);
+    lv_obj_set_width(panic, LV_PCT(100));
+    lv_obj_add_flag(panic, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_align(panic, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(panic, UI_C_PANIC, 0);
+    lv_obj_set_style_border_color(panic, lv_color_hex(0x7a1010), 0);
+    draw_scream(panic);
 
     // Content window: the page controls, or (with its title bar) the preset list.
     ui.window = lv_win_create(ui.main);
@@ -766,7 +1060,7 @@ void build_main_screen()
     lv_obj_add_event_cb(ui.presets, draw_preset_heading, LV_EVENT_DRAW_TASK_ADDED, nullptr);
     lv_obj_add_event_cb(ui.presets, action_select_preset, LV_EVENT_VALUE_CHANGED, nullptr);
 
-    // Status bar: info blocks packed from the left, PANIC at the right edge.
+    // Status bar: info blocks packed from the left.
     lv_obj_t *status = ui_flex(ui.main, LV_FLEX_FLOW_ROW, 6);
     lv_obj_set_pos(status, 0, ui.height - kStatusHeight);
     lv_obj_set_size(status, ui.width, kStatusHeight);
@@ -785,14 +1079,6 @@ void build_main_screen()
         ui.core_label[core] = ui_line(row, &lv_font_montserrat_12, 53, LV_TEXT_ALIGN_RIGHT);
         ui.core_bar[core] = status_meter(row, 52);
     }
-    lv_obj_set_flex_grow(ui_box(status), 1);
-    lv_obj_t *panic = ui_button(status, "PANIC!", &lv_font_montserrat_18);
-    lv_obj_set_size(panic, 160, LV_PCT(100));
-    lv_obj_set_style_bg_color(panic, UI_C_PANIC, 0);
-    lv_obj_set_style_bg_grad_dir(panic, LV_GRAD_DIR_NONE, 0);
-    lv_obj_set_style_border_color(panic, lv_color_hex(0x7a1010), 0);
-    lv_obj_set_style_radius(panic, 2, 0);
-    lv_obj_add_event_cb(panic, action_panic, LV_EVENT_CLICKED, nullptr);
 }
 
 // One settings line: right-aligned caption, then whatever the caller adds.
@@ -819,33 +1105,37 @@ lv_obj_t *settings_field(lv_obj_t *row, uint32_t max_length, const char *placeho
     return field;
 }
 
-void build_settings_screen()
+// An empty screen with a title bar. Returns the area below it, `height` high.
+lv_obj_t *settings_screen(lv_obj_t *&screen, const char *title, lv_event_cb_t back_action, int32_t height)
 {
-    constexpr int32_t kScanWidth = 91;
-    const int32_t keyboard_height = ui.height * 46 / 100;
-    ui.settings = lv_obj_create(nullptr);
-    ui_screen_style(ui.settings);
-
-    lv_obj_t *title_bar = ui_flex(ui.settings, LV_FLEX_FLOW_ROW, 12);
+    screen = lv_obj_create(nullptr);
+    ui_screen_style(screen);
+    lv_obj_t *title_bar = ui_flex(screen, LV_FLEX_FLOW_ROW, 12);
     lv_obj_set_size(title_bar, ui.width, kTitleBarHeight);
     bar_look(title_bar, LV_BORDER_SIDE_BOTTOM);
     lv_obj_t *back = ui_button(title_bar, LV_SYMBOL_LEFT, &lv_font_montserrat_30);
     lv_obj_set_size(back, kBackButtonWidth, LV_PCT(100));
-    lv_obj_add_event_cb(back, action_close_settings, LV_EVENT_CLICKED, nullptr);
-    ui_label(title_bar, "Settings", &lv_font_montserrat_36);
+    lv_obj_add_event_cb(back, back_action, LV_EVENT_CLICKED, nullptr);
+    ui_label(title_bar, title, &lv_font_montserrat_36);
 
-    lv_obj_t *body = ui_flex(ui.settings, LV_FLEX_FLOW_COLUMN, 8, LV_FLEX_ALIGN_START);
+    lv_obj_t *body = ui_flex(screen, LV_FLEX_FLOW_COLUMN, 8, LV_FLEX_ALIGN_START);
     lv_obj_set_pos(body, 0, kTitleBarHeight);
-    lv_obj_set_size(body, ui.width, ui.height - kTitleBarHeight - keyboard_height);
+    lv_obj_set_size(body, ui.width, height);
     lv_obj_set_style_pad_all(body, 12, 0);
+    return body;
+}
 
-    lv_obj_t *autosave = settings_row(body, "Autosave:");
-    ui.autosave = lv_switch_create(autosave);
-    lv_obj_set_size(ui.autosave, 60, 30);
-    lv_obj_add_event_cb(ui.autosave, action_autosave_changed, LV_EVENT_VALUE_CHANGED, nullptr);
-    ui.settings_status = ui_line(autosave, &lv_font_montserrat_18, 0); // Wi-Fi state and messages
-    lv_label_set_long_mode(ui.settings_status, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_flex_grow(ui.settings_status, 1);
+void build_wifi_screen()
+{
+    constexpr int32_t kScanWidth = 91;
+    const int32_t keyboard_height = ui.height * 46 / 100;
+    lv_obj_t *body = settings_screen(ui.wifi, "WiFi", [](lv_event_t *) { ui_screen_load(ui.settings); },
+                                     ui.height - kTitleBarHeight - keyboard_height);
+
+    lv_obj_t *status = settings_row(body, "Status:");
+    ui.wifi_status = ui_line(status, &lv_font_montserrat_18, 0); // connection and messages
+    lv_label_set_long_mode(ui.wifi_status, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_flex_grow(ui.wifi_status, 1);
 
     lv_obj_t *network = settings_row(body, "SSID:");
     ui.ssid = settings_field(network, 32, "Network name");
@@ -858,17 +1148,109 @@ void build_settings_screen()
     lv_textarea_set_password_mode(ui.password, true);
     lv_obj_set_size(ui_box(secret), kScanWidth, 1); // both fields end at the Scan button
 
-    ui.keyboard = lv_keyboard_create(ui.settings); // anchors itself to the bottom edge
+    ui.keyboard = lv_keyboard_create(ui.wifi); // anchors itself to the bottom edge
     lv_obj_set_size(ui.keyboard, ui.width, keyboard_height);
     lv_obj_set_style_text_font(ui.keyboard, &lv_font_montserrat_18, 0);
     lv_keyboard_set_textarea(ui.keyboard, ui.ssid);
     lv_obj_add_event_cb(ui.keyboard, action_settings_apply_wifi, LV_EVENT_READY, nullptr);
+}
 
-    if (!ui_wifi_available()) // no Wi-Fi in this firmware: only the Autosave switch remains
-        for (lv_obj_t *obj : {network, secret, ui.keyboard}) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+void build_midi_screen()
+{
+    lv_obj_t *body = settings_screen(ui.midi_page, "Global MIDI Controls", [](lv_event_t *) {
+        ui_global_midi_learn(-1);
+        ui_screen_load(ui.settings);
+    }, ui.height - kTitleBarHeight);
+    lv_obj_t *hint = ui_line(body, &lv_font_montserrat_16, LV_PCT(100));
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_height(hint, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_color(hint, UI_C_DIM, 0);
+    lv_label_set_text(hint, "For the whole device, whatever preset is loaded. Tap Learn, then move the controller.");
+
+    const auto new_row = [body](const char *caption) {
+        lv_obj_t *row = ui_flex(body, LV_FLEX_FLOW_ROW, 8);
+        lv_obj_set_size(row, LV_PCT(100), 56);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_width(ui_label(row, caption, &lv_font_montserrat_18), 160);
+        return row;
+    };
+    static constexpr const char *kCaptions[UI_MIDI_TARGETS] = {"Previous Preset", "Next Preset", "Master Tempo",
+                                                               "Master Volume"};
+    for (int i = 0; i < UI_MIDI_TARGETS; ++i) {
+        lv_obj_t *row = new_row(kCaptions[i]);
+        MidiRow &controls = s_midi_rows[i];
+        controls.binding = ui_line(row, &lv_font_montserrat_18, 0);
+        lv_label_set_long_mode(controls.binding, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_flex_grow(controls.binding, 1);
+        const auto button = [row, i](const char *text, lv_event_cb_t action) {
+            lv_obj_t *obj = ui_button(row, text, &lv_font_montserrat_18);
+            lv_obj_set_size(obj, 110, 48);
+            lv_obj_add_event_cb(obj, action, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<uintptr_t>(i)));
+            return obj;
+        };
+        controls.learn = button("Learn", [](lv_event_t *e) {
+            const auto target = static_cast<int>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
+            ui_global_midi_learn(lv_obj_has_state(s_midi_rows[target].learn, LV_STATE_CHECKED) ? -1 : target);
+            midi_tick();
+        });
+        controls.clear = button("Clear", [](lv_event_t *e) {
+            ui_global_midi_clear(static_cast<int>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e))));
+            midi_tick();
+        });
+    }
+
+    lv_obj_t *volume = new_row("Volume");
+    s_midi_volume = lv_slider_create(volume);
+    lv_obj_set_flex_grow(s_midi_volume, 1);
+    lv_obj_set_height(s_midi_volume, 16);
+    lv_obj_set_ext_click_area(s_midi_volume, 20);
+    lv_obj_set_style_pad_column(volume, 20, 0); // room for the knob at both ends
+    lv_obj_add_event_cb(s_midi_volume, action_midi_volume, LV_EVENT_ALL, nullptr);
+    s_midi_volume_value = ui_line(volume, &lv_font_montserrat_18, 60);
+}
+
+// Overview: what is set with one tap, then a button for every topic of its own.
+void build_settings_screen()
+{
+    lv_obj_t *body = settings_screen(ui.settings, "Settings", action_close_settings, ui.height - kTitleBarHeight);
+    lv_obj_set_style_pad_row(body, 24, 0);
+    lv_obj_t *autosave = settings_row(body, "Autosave:");
+    ui.autosave = lv_switch_create(autosave);
+    lv_obj_set_size(ui.autosave, 60, 30);
+    lv_obj_add_event_cb(ui.autosave, action_autosave_changed, LV_EVENT_VALUE_CHANGED, nullptr);
+
+    lv_obj_t *topics = ui_flex(body, LV_FLEX_FLOW_ROW_WRAP, 12);
+    lv_obj_set_size(topics, LV_PCT(100), LV_SIZE_CONTENT);
+    const auto topic = [topics](const char *text, lv_event_cb_t action) {
+        lv_obj_t *button = ui_button(topics, text, &lv_font_montserrat_24);
+        lv_obj_set_size(button, 244, 90);
+        lv_obj_add_event_cb(button, action, LV_EVENT_CLICKED, nullptr);
+    };
+    if (ui_wifi_available()) {
+        build_wifi_screen();
+        topic(LV_SYMBOL_WIFI "  WiFi", action_open_wifi);
+    }
+    if (ui_ble_available()) topic(LV_SYMBOL_BLUETOOTH "  Bluetooth", action_open_ble);
+    if (UiGlobalMidi midi; ui_global_midi_state(&midi)) {
+        build_midi_screen();
+        topic(LV_SYMBOL_AUDIO "  MIDI Controls", action_open_midi);
+    }
 }
 
 } // namespace
+
+extern "C" bool ui_display_info(UiDisplayInfo *info)
+{
+    if (info == nullptr || ui.width == 0) return false; // no display, or it is not up yet
+    *info = {};
+    info->width = static_cast<uint16_t>(ui.width);
+    info->height = static_cast<uint16_t>(ui.height);
+    info->content_width = static_cast<uint16_t>(content_width());
+    info->content_height = static_cast<uint16_t>(content_height());
+    static_assert(std::size(kUiFonts) <= UI_FONT_CAPACITY);
+    for (const UiFont &font : kUiFonts) info->fonts[info->font_count++] = font.size;
+    return true;
+}
 
 namespace Feature::TouchUI {
 
@@ -887,9 +1269,11 @@ void init()
     ui.width = lv_display_get_horizontal_resolution(display);
     ui.height = lv_display_get_vertical_resolution(display);
     ui_theme_init(display);
+    s_page_view.onNavigate = navigate_to_page;
+    UiWidgetViewCard::onDoubleTap = [](const UiWidgetViewCard &card) { s_page_view.openZoom(card); };
     build_main_screen();
     build_settings_screen();
-    lv_screen_load(ui.main);
+    ui_screen_load(ui.main);
     s_knob_overlay.warmup();
     action_back_to_main(nullptr);
     // Populate caches while the startup splash is still visible.
@@ -898,6 +1282,7 @@ void init()
 
 void show_preset_list()
 {
+    const UiStripRedraw strips(ui.window);
     lv_obj_t *table = ui.presets;
     if (!s_presets_ready) {
         lv_table_set_row_count(table, 1);

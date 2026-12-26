@@ -48,7 +48,7 @@
 #endif
 
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    #include "features/audio/wm8960_manager.hpp"
+    #include "features/audio/external_audio.hpp"
 #endif
 
 #if defined(CONFIG_APP_ENABLE_SYNTH)
@@ -260,7 +260,7 @@ void on_device_midi_event(const Feature::USBDevice::MIDI::Event& event) {
 // so a PC-side recorder shows exactly what was played - proof audio flows both ways.
 // Test wiring: also play it out on the onboard ES8311 codec, if enabled, for a quick listen.
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-struct Wm8960PlaybackStatistics {
+struct ExternalPlaybackStatistics {
     std::atomic<uint32_t> callback_calls{0};
     std::atomic<uint32_t> nonzero_frames{0};
     std::atomic<uint32_t> bytes_requested{0};
@@ -269,7 +269,7 @@ struct Wm8960PlaybackStatistics {
     std::atomic<uint16_t> peak_sample{0};
 };
 
-Wm8960PlaybackStatistics wm8960_playback_stats;
+ExternalPlaybackStatistics external_playback_stats;
 #endif
 
 void on_device_speaker_audio(const int16_t* samples, size_t frame_count) {
@@ -295,25 +295,25 @@ void on_device_speaker_audio(const int16_t* samples, size_t frame_count) {
         const int32_t magnitude = samples[i] < 0 ? -static_cast<int32_t>(samples[i]) : samples[i];
         if (magnitude > block_peak) block_peak = static_cast<uint16_t>(magnitude);
     }
-    wm8960_playback_stats.callback_calls.fetch_add(1, std::memory_order_relaxed);
+    external_playback_stats.callback_calls.fetch_add(1, std::memory_order_relaxed);
     if (block_peak != 0) {
-        wm8960_playback_stats.nonzero_frames.fetch_add(frame_count, std::memory_order_relaxed);
-        uint16_t peak = wm8960_playback_stats.peak_sample.load(std::memory_order_relaxed);
+        external_playback_stats.nonzero_frames.fetch_add(frame_count, std::memory_order_relaxed);
+        uint16_t peak = external_playback_stats.peak_sample.load(std::memory_order_relaxed);
         while (peak < block_peak &&
-               !wm8960_playback_stats.peak_sample.compare_exchange_weak(
+               !external_playback_stats.peak_sample.compare_exchange_weak(
                    peak, block_peak, std::memory_order_relaxed)) {}
     }
 
-    i2s_chan_handle_t tx = Feature::Audio::WM8960::get_tx_handle();
+    i2s_chan_handle_t tx = Feature::Audio::External::get_tx_handle();
     if (tx != nullptr) {
         const size_t bytes_requested = sample_count * sizeof(int16_t);
         size_t bytes_written = 0;
         const esp_err_t result = i2s_channel_write(
             tx, samples, bytes_requested, &bytes_written, portMAX_DELAY);
-        wm8960_playback_stats.bytes_requested.fetch_add(bytes_requested, std::memory_order_relaxed);
-        wm8960_playback_stats.bytes_written.fetch_add(bytes_written, std::memory_order_relaxed);
+        external_playback_stats.bytes_requested.fetch_add(bytes_requested, std::memory_order_relaxed);
+        external_playback_stats.bytes_written.fetch_add(bytes_written, std::memory_order_relaxed);
         if (result != ESP_OK || bytes_written != bytes_requested) {
-            wm8960_playback_stats.write_errors.fetch_add(1, std::memory_order_relaxed);
+            external_playback_stats.write_errors.fetch_add(1, std::memory_order_relaxed);
         }
     }
 #endif
@@ -349,10 +349,10 @@ void es8311_mic_to_usb_task(void* arg) {
 #endif
 
 #if defined(CONFIG_APP_ENABLE_AUDIO) && defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_UAC2) && !defined(CONFIG_APP_ENABLE_SYNTH)
-// Demo (only without the synth engine, see above): stream the WM8960 HAT's
+// Demo (only without the synth engine, see above): stream the add-on audio chip's
 // microphones straight to the USB microphone (device -> host),
 // so a PC-side recorder captures whatever the HAT's onboard mics pick up.
-void wm8960_mic_to_usb_task(void* arg) {
+void external_mic_to_usb_task(void* arg) {
     (void)arg;
     constexpr size_t FRAME_COUNT = 128; // stereo frames per block, keeps latency low
     static int16_t buffer[FRAME_COUNT * 2];
@@ -362,7 +362,7 @@ void wm8960_mic_to_usb_task(void* arg) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        i2s_chan_handle_t rx = Feature::Audio::WM8960::get_rx_handle();
+        i2s_chan_handle_t rx = Feature::Audio::External::get_rx_handle();
         if (rx == nullptr) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
@@ -376,9 +376,9 @@ void wm8960_mic_to_usb_task(void* arg) {
 #endif
 
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-// Hook for the WM8960 HAT's onboard button. Fill in the desired action here.
-void on_wm8960_button_event(const Feature::Audio::WM8960Button::Event& /*event*/) {
-    ESP_LOGI(TAG, "WM8960 button pressed");
+// Hook for the button of the add-on audio board. Fill in the desired action here.
+void on_audio_button_event(const Feature::Audio::ChipButton::Event& /*event*/) {
+    ESP_LOGI(TAG, "Audio board button pressed");
 }
 #endif
 
@@ -425,7 +425,7 @@ inline void register_callbacks() {
 #endif
 
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    Feature::Audio::WM8960Button::set_callback(on_wm8960_button_event);
+    Feature::Audio::ChipButton::set_callback(on_audio_button_event);
 #endif
 }
 
@@ -438,7 +438,7 @@ inline void start_background_tasks() {
 #endif
 
 #if defined(CONFIG_APP_ENABLE_AUDIO) && defined(CONFIG_APP_ENABLE_USB_DEVICE) && defined(CONFIG_USB_DEV_ENABLE_UAC2) && !defined(CONFIG_APP_ENABLE_SYNTH)
-    xTaskCreatePinnedToCore(wm8960_mic_to_usb_task, "wm8960_mic_usb", 4096, nullptr, 5, nullptr,
+    xTaskCreatePinnedToCore(external_mic_to_usb_task, "ext_mic_usb", 4096, nullptr, 5, nullptr,
                             AUDIO_CORE);
 #endif
 }
@@ -458,13 +458,13 @@ inline void log_usb_audio_stats_tick() {
              static_cast<unsigned>(stats.microphone_frames_queued),
              static_cast<unsigned>(stats.microphone_frames_dropped));
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    ESP_LOGI(TAG, "WM8960 USB playback: callbacks=%u nonzero=%u peak=%u requested=%u written=%u errors=%u",
-             static_cast<unsigned>(wm8960_playback_stats.callback_calls.load(std::memory_order_relaxed)),
-             static_cast<unsigned>(wm8960_playback_stats.nonzero_frames.load(std::memory_order_relaxed)),
-             static_cast<unsigned>(wm8960_playback_stats.peak_sample.exchange(0, std::memory_order_relaxed)),
-             static_cast<unsigned>(wm8960_playback_stats.bytes_requested.load(std::memory_order_relaxed)),
-             static_cast<unsigned>(wm8960_playback_stats.bytes_written.load(std::memory_order_relaxed)),
-             static_cast<unsigned>(wm8960_playback_stats.write_errors.load(std::memory_order_relaxed)));
+    ESP_LOGI(TAG, "Audio chip USB playback: callbacks=%u nonzero=%u peak=%u requested=%u written=%u errors=%u",
+             static_cast<unsigned>(external_playback_stats.callback_calls.load(std::memory_order_relaxed)),
+             static_cast<unsigned>(external_playback_stats.nonzero_frames.load(std::memory_order_relaxed)),
+             static_cast<unsigned>(external_playback_stats.peak_sample.exchange(0, std::memory_order_relaxed)),
+             static_cast<unsigned>(external_playback_stats.bytes_requested.load(std::memory_order_relaxed)),
+             static_cast<unsigned>(external_playback_stats.bytes_written.load(std::memory_order_relaxed)),
+             static_cast<unsigned>(external_playback_stats.write_errors.load(std::memory_order_relaxed)));
 #endif
 }
 #endif

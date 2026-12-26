@@ -11,6 +11,8 @@ struct KnobActivity
     uint8_t raw = 0;
     bool isButton = false; // Button node (MidiButton card) instead of a Knob
     bool isEnvelope = false;
+    bool on = false;       // Button: pressed or switched on
+    uint8_t listIndex = 0; // Button: value-list entry
     struct Point { uint16_t x = 0, y = 0; } envelope[6]; // normalized chart coordinates, 0..1000
     float sourceValue = 0.0f; // Button: its current output value
     char sourceId[24] = {};

@@ -103,6 +103,13 @@ public:
     static uint16_t peekRequestedVoices(const PresetDoc &doc);
 };
 
+namespace graphbuilder
+{
+// True on a board without an onboard speaker amp: its output widget ("ns4168-out") then means the
+// add-on audio chip, so that presets sound on every board. Set once before the engine starts.
+inline bool speakerIsExternal = false;
+}
+
 namespace
 {
 constexpr char kGraphBuilderTag[] = "GraphBuilder";
@@ -697,9 +704,6 @@ inline void applyParams(NodeInstance &inst, NodeType type, const WidgetParams &p
     case NodeType::CvIn:
         nodes::cvin::build(inst, p);
         break;
-    case NodeType::Wm8960In:
-        nodes::wm8960in::build(inst, p);
-        break;
     case NodeType::CvOut:
         nodes::cvout::build(inst, p);
         break;
@@ -930,9 +934,23 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
         {
             g->es8311OutWidget = static_cast<int16_t>(i);
         }
-        else if (w.type == NodeType::Wm8960Out && g->wm8960OutWidget < 0)
+        else if (w.type == NodeType::Wm8960Out || (w.type == NodeType::Ns4168Out && graphbuilder::speakerIsExternal))
         {
-            g->wm8960OutWidget = static_cast<int16_t>(i);
+            // Add-on audio chip. Several widgets can mean it; the first one with an audio cable wins.
+            const auto hasAudio = [&doc](const char *id) {
+                for (uint16_t c = 0; c < doc.connectionCount; ++c)
+                {
+                    const ConnectionDesc &edge = doc.connections[c];
+                    if (strcmp(edge.toWidget, id) == 0 &&
+                        (strcmp(edge.toPort, "left") == 0 || strcmp(edge.toPort, "right") == 0))
+                        return true;
+                }
+                return false;
+            };
+            if (g->wm8960OutWidget < 0 || (!hasAudio(g->widgets[g->wm8960OutWidget].id) && hasAudio(w.id)))
+            {
+                g->wm8960OutWidget = static_cast<int16_t>(i);
+            }
         }
         else if (w.type == NodeType::Ns4168Out && g->ns4168OutWidget < 0)
         {
@@ -2095,17 +2113,20 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
         {
             if (g->widgets[w].type == NodeType::CvIn || g->widgets[w].type == NodeType::CvOut ||
                 g->widgets[w].type == NodeType::DigitalIn || g->widgets[w].type == NodeType::DigitalOut ||
-                g->widgets[w].type == NodeType::RgbLed || g->widgets[w].type == NodeType::MidiIn)
+                g->widgets[w].type == NodeType::RgbLed || g->widgets[w].type == NodeType::MidiIn ||
+                g->widgets[w].type == NodeType::VuMeter)
             {
                 needed[w] = true;
             }
+            if (g->widgets[w].type == NodeType::VuMeter && g->meterCount < Graph::kMaxMeters)
+                g->meterWidgets[g->meterCount++] = w;
         }
         for (uint16_t e = 0; e < g->edgeCount; ++e)
         {
             if (g->edges[e].monitorTap)
             {
                 // Both ends: the source (so the monitored voice's signal
-                // actually gets computed) and the destination (a VuMeter/
+                // actually gets computed) and the destination (an
                 // Oscilloscope-type widget - its own render() is a native
                 // no-op today, see NodeRender.h, but the plan explicitly
                 // asks to keep a "monitor"-reachable subgraph regardless,

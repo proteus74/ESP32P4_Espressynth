@@ -28,6 +28,7 @@
 #include "VoiceAllocator.h"
 #include "UsbMidiEvent.h"
 
+#include "ParamJournal.hpp"
 #include "nodes/AdsrNode.h"
 #include "nodes/ButtonNode.h"
 #include "nodes/ChorusNode.h"
@@ -104,6 +105,8 @@ struct MidiCcDebugSnapshot
     char knobName[48] = {};
     bool isKnob = false;
     bool isButton = false; // knobName then holds the button's name
+    bool buttonOn = false;
+    uint8_t buttonListIndex = 0;
     uint8_t controlIndex = 0;
     char sourceLabel[96] = {};
     bool fromUi = false;
@@ -328,11 +331,22 @@ public:
     struct ControlChange
     {
         uint16_t widget;
-        uint8_t side;
+        uint16_t side; // Knob/Button control, or a journal index (see paramjournal::Kind)
     };
-    ControlChange changedControls[32] = {};
+    static constexpr uint8_t kMaxChangedControls = 64;
+    ControlChange changedControls[kMaxChangedControls] = {};
+    void recordChange(uint16_t widget, uint16_t side)
+    {
+        for (uint8_t i = 0; i < changedControlCount; ++i)
+            if (changedControls[i].widget == widget && changedControls[i].side == side) return;
+        if (changedControlCount < kMaxChangedControls) changedControls[changedControlCount++] = {widget, side};
+    }
     uint8_t changedControlCount = 0;
     uint16_t journalTag = 0;
+    // VU meter widgets whose level SynthEngine publishes for the touch display.
+    static constexpr uint8_t kMaxMeters = 16;
+    uint16_t meterWidgets[kMaxMeters] = {};
+    uint8_t meterCount = 0;
     uint8_t controlDebugEventCount = 0;
     uint32_t controlDebugDropped = 0;
 
@@ -1196,10 +1210,7 @@ inline void deliverRawMidi(Graph &graph, uint16_t source, const UsbMidiEvent &ev
 inline void Graph::recordControlDebug(uint16_t widget, uint8_t side, bool fromUi,
                                      uint8_t channel, uint8_t cc, uint8_t raw)
 {
-    bool alreadyChanged = false;
-    for (uint8_t i = 0; i < changedControlCount && !alreadyChanged; ++i)
-        alreadyChanged = changedControls[i].widget == widget && changedControls[i].side == side;
-    if (!alreadyChanged && changedControlCount < 32) changedControls[changedControlCount++] = {widget, side};
+    recordChange(widget, side);
 
     // Coalesce successive positions of the same control until it is flushed
     // (possibly several blocks later - see flushControlDebug's maxEvents).
@@ -1240,7 +1251,8 @@ inline void Graph::flushControlDebug(MidiCcDebugSnapshot &snapshot,
         snapshot.isKnob = source.type == NodeType::Knob;
         const char *label = source.label[0] ? source.label : source.id;
         const char *kind = source.type == NodeType::Knob ? "CC-Slider" : source.type == NodeType::Button ? "CC Button" :
-                           source.type == NodeType::Switch ? "Switch" : "Output Switch";
+                           source.type == NodeType::Switch ? "Switch" :
+                           source.type == NodeType::UpDownButton ? "CC Up/Down" : "Output Switch";
         if (snapshot.isKnob)
         {
             const auto &control = inst.knob->controls[event.side];
@@ -1256,13 +1268,24 @@ inline void Graph::flushControlDebug(MidiCcDebugSnapshot &snapshot,
         if (snapshot.isButton)
         {
             const auto &control = inst.button->controls[event.side];
+            snapshot.buttonOn = control.wasAbove;
+            snapshot.buttonListIndex = control.listIndex;
             if (control.label[0])
                 copyMidiCcDebugText(snapshot.knobName, sizeof(snapshot.knobName), control.label);
             else
                 snprintf(snapshot.knobName, sizeof(snapshot.knobName), "%s %u", label,
                          static_cast<unsigned>(event.side % synth::kButtonControlMax + 1));
         }
-        if (source.type == NodeType::Knob || source.type == NodeType::Button)
+        if (source.type == NodeType::UpDownButton)
+        {
+            // Shown like a Button: a value without a 0..127 position. rawValue carries the list entry.
+            snapshot.isButton = true;
+            snapshot.rawValue = inst.upDownButton->listIndex;
+            snapshot.sourceValue = inst.upDownButton->currentOutput();
+            copyMidiCcDebugText(snapshot.knobName, sizeof(snapshot.knobName), label);
+            snprintf(snapshot.sourceLabel, sizeof(snapshot.sourceLabel), "%s [%s] %s", label, source.id, kind);
+        }
+        else if (source.type == NodeType::Knob || source.type == NodeType::Button)
         {
             const uint8_t width = source.type == NodeType::Knob ? synth::kKnobControlMax : synth::kButtonControlMax;
             snprintf(snapshot.sourceLabel, sizeof(snapshot.sourceLabel), "%s [%s] %s %u Layer %u", label,
@@ -1312,7 +1335,7 @@ inline void Graph::flushControlDebug(MidiCcDebugSnapshot &snapshot,
             const auto &route = controlRoutes[r];
             if (route.side != event.side) continue;
             if (route.kind != ControlRoute::Kind::Knob && route.kind != ControlRoute::Kind::KnobCc &&
-                route.kind != ControlRoute::Kind::Button) continue;
+                route.kind != ControlRoute::Kind::Button && route.kind != ControlRoute::Kind::UpDownButton) continue;
             const auto &target = instances[widgets[route.targetWidget].instanceBase];
             float value = snapshot.sourceValue;
             const bool raw = route.kind == ControlRoute::Kind::KnobCc;
@@ -1482,6 +1505,7 @@ inline void Graph::handleMidiEvent(const UsbMidiEvent &event)
                 }
             }
             pushControlRouteValue(*this, w, ControlRoute::Kind::UpDownButton, ud.currentOutput());
+            recordControlDebug(w, 0, false, event.status & 0x0F, event.data1, event.data2);
         }
     }
 
@@ -1975,8 +1999,40 @@ inline void Graph::applyLiveParams(const char *widgetId, cJSON *paramsObj,
             continue;
         }
 
+        // Sequencer cells/steps and envelope values: saved without a browser too. "patternIndex"
+        // (touch display, journal) names the pattern, the browser's edits go to the active one.
+        if (cJSON_IsNumber(item) && (slot.type == NodeType::DrumSequencer || slot.type == NodeType::StepArpeggiator))
+        {
+            if (strcmp(key, "patternIndex") == 0) continue;
+            const bool drum = slot.type == NodeType::DrumSequencer;
+            const int index = drum ? nodes::drumsequencer::indexedCell(key) : nodes::steparp::stepFieldIndex(key);
+            if (index >= 0)
+            {
+                NodeInstance &first = instances[slot.instanceBase];
+                const cJSON *named = cJSON_GetObjectItemCaseSensitive(paramsObj, "patternIndex");
+                const int pattern = cJSON_IsNumber(named) ? named->valueint
+                                    : drum ? first.drumSequencer->activePattern : first.stepArp->activePattern;
+                if (pattern < 0 || pattern >= (drum ? first.drumSequencer->patternCount : first.stepArp->patternCount)) continue;
+                const float value = static_cast<float>(item->valuedouble);
+                for (uint16_t v = 0; v < slot.instanceCount; ++v)
+                {
+                    NodeInstance &inst = instances[slot.instanceBase + v];
+                    if (drum) nodes::drumsequencer::setCell(inst.drumSequencer->patterns[pattern], index, value);
+                    else inst.stepArp->stepVolts[pattern][index] = value;
+                }
+                recordChange(static_cast<uint16_t>(widgetIdx),
+                             static_cast<uint16_t>(pattern * (drum ? synth::kDrumSequencerMaxCells : 16) + index));
+                continue;
+            }
+        }
+
         if (cJSON_IsNumber(item))
         {
+            if (slot.type == NodeType::Adsr || slot.type == NodeType::DxEnvelope)
+            {
+                const int index = paramjournal::envelopeParam(slot.type == NodeType::Adsr, key);
+                if (index >= 0) recordChange(static_cast<uint16_t>(widgetIdx), static_cast<uint16_t>(index));
+            }
             const float value = static_cast<float>(item->valuedouble);
             bool handled = false;
             for (uint16_t v = 0; v < slot.instanceCount; ++v)
@@ -2642,6 +2698,9 @@ inline void Graph::applyLiveParams(const char *widgetId, cJSON *paramsObj,
     {
         pushControlRouteValue(*this, static_cast<uint16_t>(widgetIdx), ControlRoute::Kind::UpDownButton,
                                instances[slot.instanceBase].upDownButton->currentOutput());
+        if (cJSON_GetObjectItemCaseSensitive(paramsObj, "listIndex") != nullptr ||
+            cJSON_GetObjectItemCaseSensitive(paramsObj, "currentValue") != nullptr)
+            recordControlDebug(static_cast<uint16_t>(widgetIdx), 0, true);
     }
     else if (slot.type == NodeType::Const)
     {

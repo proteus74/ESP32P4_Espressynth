@@ -46,6 +46,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "src/display/lv_display_private.h" // frame_buffer()
 // Private on purpose (see draw/lv_draw_buf.h's lv_draw_buf_get_image_handlers() doc comment:
 // "Custom callback can be set on the returned value") - this is LVGL's own documented mechanism
 // for redirecting decoded-image buffers to a different allocator; see the comment above
@@ -1008,6 +1009,13 @@ inline void resync_display() {
 inline const uint8_t* frame_buffer() {
 #if defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
     return s_rgb_frame_buffer;
+#elif defined(CONFIG_BOARD_JC1060P470C_7_INCH)
+    // LVGL draws straight into the panel's two buffers and has already moved on to the next one: the other is shown.
+    const lv_display_t* display = lv_display_get_default();
+    const lv_draw_buf_t* buffer = display->buf_act == display->buf_1 ? display->buf_2 : display->buf_1;
+    return buffer != nullptr ? buffer->data : nullptr;
+#elif defined(CONFIG_APP_ENABLE_MIPI_DSI)
+    return static_cast<const uint8_t*>(s_frame_buffers[(s_next_frame_buffer + FRAME_BUFFER_COUNT - 1) % FRAME_BUFFER_COUNT]);
 #else
     return nullptr;
 #endif

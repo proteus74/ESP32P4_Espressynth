@@ -1,8 +1,11 @@
 #pragma once
 
 #include "features/synth/KnobActivity.h"
+#include "features/synth/WidgetView.h"
 #include "nodes/AdsrNode.h"
+#include "nodes/DrumSequencerNode.h"
 #include "nodes/DxEnvelopeNode.h"
+#include "nodes/StepArpeggiatorNode.h"
 
 inline bool isEnvelopeShapeParameter(NodeType type, const char *name)
 {
@@ -20,52 +23,114 @@ inline bool isEnvelopeShapeParameter(NodeType type, const char *name)
 
 // Read effective parameters without configuring or advancing the audio scheduler.
 // Idle voices may not have rendered since a scalar control change.
-inline void fillEnvelopeActivity(KnobActivity &activity, const NodeInstance &inst)
+// setTimes: a DX envelope's own times as set, not as shortened by "rateScale".
+inline void fillEnvelopeView(WidgetView &view, const NodeInstance &inst, bool setTimes)
 {
     using namespace noderender;
-    float levels[4], times[4], maximum[4];
-    const bool adsr = inst.type == NodeType::Adsr;
+    view.kind = WidgetView::Envelope;
+    view.adsr = inst.type == NodeType::Adsr;
     auto sample = [&](int port) {
         return (inst.audioConnectedPortMask & synth::portBit(port)) != 0
                    ? portSample(inst, port, 0) : inst.controlValue[port];
     };
-    if (adsr)
+    const auto lock = [&](int point, int port) {
+        if (portIsFed(inst, port)) view.wired |= static_cast<uint16_t>(1u << point);
+    };
+    if (view.adsr)
     {
         const auto &s = *inst.adsr;
-        maximum[0] = s.attackMaxSeconds; maximum[1] = s.decayMaxSeconds;
-        maximum[2] = s.releaseMaxSeconds;
-        times[0] = portIsFed(inst, 0) ? cv::cvToEnvelopeSeconds(sample(0), maximum[0], s.attackLog) : s.ramp.attackSec();
-        times[1] = portIsFed(inst, 1) ? cv::cvToEnvelopeSeconds(sample(1), maximum[1], s.decayLog) : s.ramp.decaySec();
-        times[2] = portIsFed(inst, 3) ? cv::cvToEnvelopeSeconds(sample(3), maximum[2], s.releaseLog) : s.ramp.releaseSec();
-        levels[0] = 10; levels[1] = portIsFed(inst, 2) ? sample(2) : s.ramp.sustainLevel() * 10;
-        levels[2] = levels[1]; levels[3] = 0;
+        view.timeMax[0] = s.attackMaxSeconds; view.timeMax[1] = s.decayMaxSeconds;
+        view.timeMax[2] = s.releaseMaxSeconds;
+        view.time[0] = portIsFed(inst, 0) ? cv::cvToEnvelopeSeconds(sample(0), view.timeMax[0], s.attackLog) : s.ramp.attackSec();
+        view.time[1] = portIsFed(inst, 1) ? cv::cvToEnvelopeSeconds(sample(1), view.timeMax[1], s.decayLog) : s.ramp.decaySec();
+        view.time[2] = portIsFed(inst, 3) ? cv::cvToEnvelopeSeconds(sample(3), view.timeMax[2], s.releaseLog) : s.ramp.releaseSec();
+        view.level[0] = 10;
+        view.level[1] = portIsFed(inst, 2) ? sample(2) : s.ramp.sustainLevel() * 10;
+        lock(0, 0); lock(1, 1); lock(1, 2); lock(2, 3);
     }
     else
     {
         const auto &s = *inst.dxEnvelope;
         for (int i = 0; i < 4; ++i)
         {
-            maximum[i] = s.timeMaxSeconds[i];
-            times[i] = portIsFed(inst, i + 4) ? cv::cvToEnvelopeSeconds(sample(i + 4), maximum[i], s.timeLog[i]) : s.scheduler.time(i);
-            levels[i] = portIsFed(inst, i) ? sample(i) : s.scheduler.level(i);
+            view.timeMax[i] = s.timeMaxSeconds[i];
+            view.time[i] = portIsFed(inst, i + 4) ? cv::cvToEnvelopeSeconds(sample(i + 4), view.timeMax[i], s.timeLog[i])
+                           : setTimes ? s.baseTimes[i] : s.scheduler.time(i);
+            view.level[i] = portIsFed(inst, i) ? sample(i) : s.scheduler.level(i);
+            lock(i, i); lock(i, i + 4);
         }
     }
-    auto unit = [](float value) { return clampToRange(value, 0, 1); };
-    auto point = [&](int index, float x, float level) {
-        activity.envelope[index] = {static_cast<uint16_t>(x + 0.5f), static_cast<uint16_t>(unit(level * 0.1f) * 1000 + 0.5f)};
-    };
+    view.updatePoints();
+}
+
+inline void fillEnvelopeActivity(KnobActivity &activity, const NodeInstance &inst)
+{
+    WidgetView view{};
+    fillEnvelopeView(view, inst, false);
     activity.isEnvelope = true;
-    point(0, 0, adsr ? 0 : levels[3]);
-    float x = 0;
-    const int segments = adsr ? 3 : 4;
-    for (int i = 0; i < segments - 1; ++i)
+    for (int i = 0; i < 6; ++i) activity.envelope[i] = {view.point[i].x, view.point[i].y};
+}
+
+// The note whose way through the envelope the display follows: of the held ones the first
+// played, else the one released last. `at` maps an instance to its scheduler.
+template <typename Scheduler>
+void fillLivePosition(WidgetView &view, const NodeInstance *instances, uint16_t count, Scheduler at)
+{
+    const auto *followed = &at(instances[0]);
+    for (uint16_t i = 1; i < count; ++i)
     {
-        x += unit(times[i] / maximum[i]) * (918.0f / segments);
-        point(i + 1, x, levels[i]);
+        const auto &voice = at(instances[i]);
+        if (!voice.isSounding() || (followed->isHeld() && !voice.isHeld())) continue;
+        const bool first = voice.gateNumber() < followed->gateNumber();
+        if (!followed->isSounding() || voice.isHeld() != followed->isHeld() || first == voice.isHeld()) followed = &voice;
     }
-    x += 82; // same fixed sustain plateau as the web UI
-    point(segments, x, levels[segments - 2]);
-    x += unit(times[segments - 1] / maximum[segments - 1]) * (918.0f / segments);
-    point(segments + 1, x, adsr ? 0 : levels[3]);
-    if (adsr) activity.envelope[5] = activity.envelope[4];
+    const EnvelopePosition position = followed->position();
+    view.liveSegment = position.segment;
+    view.liveProgress = static_cast<uint16_t>(position.progress * 1000.0f);
+}
+
+// The sequencer or envelope widget as the touch display shows it (render task).
+// `instances`: one per voice, or a single one.
+inline void fillWidgetView(WidgetView &view, const NodeInstance *instances, uint16_t count)
+{
+    using noderender::portIsFed;
+    const NodeInstance &inst = instances[0];
+    if (inst.type == NodeType::Adsr || inst.type == NodeType::DxEnvelope)
+    {
+        fillEnvelopeView(view, inst, true);
+        if (view.adsr)
+            fillLivePosition(view, instances, count, [](const NodeInstance &voice) -> const auto & { return voice.adsr->ramp; });
+        else
+            fillLivePosition(view, instances, count, [](const NodeInstance &voice) -> const auto & { return voice.dxEnvelope->scheduler; });
+    }
+    else if (inst.type == NodeType::DrumSequencer)
+    {
+        const auto &s = *inst.drumSequencer;
+        view.kind = WidgetView::Grid;
+        view.pattern = s.activePattern;
+        view.steps = s.stepCount;
+        view.tracks = s.trackCount;
+        view.playing = s.playedStep;
+        static_assert(sizeof(view.active) == sizeof(s.patterns[0].active) &&
+                      sizeof(view.velocity) == sizeof(s.patterns[0].velocity));
+        memcpy(view.active, s.patterns[s.activePattern].active, sizeof(view.active));
+        memcpy(view.velocity, s.patterns[s.activePattern].velocity, sizeof(view.velocity));
+    }
+    else if (inst.type == NodeType::StepArpeggiator)
+    {
+        const auto &s = *inst.stepArp;
+        view.kind = WidgetView::Steps;
+        view.pattern = s.activePattern;
+        view.steps = s.stepCount;
+        view.playing = s.playedStep;
+        view.snapToSemitones = s.snapToSemitones;
+        view.skipOnC0 = s.skipOnC0;
+        view.pitchWired = portIsFed(inst, nodes::steparp::kPitchPort);
+        view.maxSemitones = s.maxSemitoneOffset;
+        for (uint8_t i = 0; i < s.stepCount; ++i)
+        {
+            view.volts[i] = nodes::steparp::stepCv(inst, s, i, 0);
+            if (portIsFed(inst, nodes::steparp::kStep1Port + i)) view.wired |= static_cast<uint16_t>(1u << i);
+        }
+    }
 }

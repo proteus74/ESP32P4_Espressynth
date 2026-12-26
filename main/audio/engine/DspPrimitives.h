@@ -447,6 +447,15 @@ private:
 // linearRampToValueAtTime() calls (gate-on: attack-to-1 then decay-to-
 // sustain; gate-off: release-to-0; always anchored at the current value so
 // retriggering mid-ramp doesn't click).
+// Where an envelope is, for the display: `segment` counts the lines of WidgetView's curve.
+struct EnvelopePosition
+{
+    uint8_t segment = 0;
+    float progress = 0.0f; // 0..1
+};
+// Every gate of an envelope takes a number, so that the display can tell which note came first.
+inline uint32_t g_envelopeGateCount = 0;
+
 class RampScheduler
 {
 public:
@@ -462,6 +471,7 @@ public:
     void gate(bool on)
     {
         segCount_ = 0; // cancel scheduled values, anchor at current_ (like JS's cancelScheduledValues+setValueAtTime)
+        noteGate(on);
         if (on)
         {
             pushSeg(1.0f, attack_);
@@ -480,6 +490,7 @@ public:
     void restart()
     {
         segCount_ = 0;
+        noteGate(true);
         pushSeg(0.0f, kRestartFadeSec);
         pushSeg(1.0f, attack_);
         pushSeg(sustain_, decay_);
@@ -549,12 +560,30 @@ public:
     float sustainLevel() const { return sustain_; }
     float releaseSec() const { return release_; }
 
+    bool isHeld() const { return held_; }
+    bool isSounding() const { return held_ || segCount_ > 0; }
+    uint32_t gateNumber() const { return gateNumber_; }
+    EnvelopePosition position() const
+    {
+        if (!isSounding()) return {};
+        if (segCount_ == 0) return {1, 1.0f}; // sustain
+        if (segCount_ == 3) return {};        // restart(): fade before the attack
+        const float progress = 1.0f - static_cast<float>(segs_[0].remaining) / static_cast<float>(segs_[0].length);
+        return {static_cast<uint8_t>(!held_ ? 3 : 2 - segCount_), progress};
+    }
+
 private:
+    void noteGate(bool on)
+    {
+        held_ = on;
+        gateNumber_ = ++g_envelopeGateCount;
+    }
     struct Seg
     {
         float target = 0.0f;
         uint32_t remaining = 0;
         float inc = 0.0f;
+        uint32_t length = 1;
     };
     void pushSeg(float target, float durationSec)
     {
@@ -569,7 +598,7 @@ private:
         }
         const float base = (segCount_ == 0) ? current_ : segs_[segCount_ - 1].target;
         segs_[segCount_].target = target;
-        segs_[segCount_].remaining = samples;
+        segs_[segCount_].remaining = segs_[segCount_].length = samples;
         segs_[segCount_].inc = (target - base) / static_cast<float>(samples);
         ++segCount_;
     }
@@ -577,6 +606,8 @@ private:
     static constexpr uint8_t kMaxSegs = 3; // restart(): fade, attack, decay
     Seg segs_[kMaxSegs];
     uint8_t segCount_ = 0;
+    bool held_ = false;
+    uint32_t gateNumber_ = 0;
     float current_ = 0.0f;
     float attack_ = 0.1f, decay_ = 0.1f, sustain_ = 0.7f, release_ = 0.2f;
     float sampleRate_ = 44100.0f;

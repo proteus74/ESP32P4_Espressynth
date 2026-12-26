@@ -49,6 +49,7 @@
     #include "features/wifi/wifi_manager.hpp"
 #endif
 #include "synth_manager.hpp"
+#include "features/display/touch_ui.hpp"
 #include "version.h"
 
 #if defined(CONFIG_APP_ENABLE_USB_HOST) && defined(CONFIG_USB_HOST_CLASS_MIDI)
@@ -1507,6 +1508,11 @@ esp_err_t preset_post_handler(httpd_req_t *req) {
     // The browser's full state replaces whatever the device journaled for this preset.
     paramjournal::clear(target_path);
 
+    // "layout=1": a page layout of the touch display changed (lcd-layout-editor.js).
+    char layout_param[4] = {};
+    extract_query_param(req, "layout", layout_param, sizeof(layout_param));
+    if (strcmp(layout_param, "1") == 0) ui_layout_changed();
+
     // "reload=0" (the web UI's Autosave autosave): only parameter values changed, and the
     // running graph already has them - keep it playing. A rebuild drops every held note.
     char reload_param[4] = {};
@@ -2288,25 +2294,35 @@ esp_err_t version_handler(httpd_req_t *req) {
     // of everything else. The gpio flags are always true, kept for older editors.
     const auto &hw = Feature::Hardware::active();
     const auto flag = [](bool on) { return on ? "true" : "false"; };
-    char json[700];
+    // Touch display: the page layout editor works in its pixels and offers its fonts.
+    char display_json[160] = "null";
+    UiDisplayInfo display{};
+    if (ui_display_info(&display)) {
+        int used = snprintf(display_json, sizeof(display_json), "{\"w\":%u,\"h\":%u,\"contentW\":%u,\"contentH\":%u,\"fonts\":[",
+                            display.width, display.height, display.content_width, display.content_height);
+        for (uint8_t i = 0; i < display.font_count; ++i)
+            used += snprintf(display_json + used, sizeof(display_json) - used, "%s%u", i ? "," : "", display.fonts[i]);
+        snprintf(display_json + used, sizeof(display_json) - used, "]}");
+    }
+    char json[880];
     snprintf(json, sizeof(json),
-             "{\"version\":\"%s\",\"es8311\":%s,\"ns4168\":%s,\"pdmMic\":%s,\"battery\":%s,\"wm8960\":%s,\"wm8960In\":%s,\"ads1115\":%s,\"gp8413\":%s,\"gpioInput\":%s,"
-             "\"gpioOutputs\":%s,\"gitVersion\":\"%s\",\"safeStart\":%s}",
+             "{\"version\":\"%s\",\"es8311\":%s,\"speaker\":%s,\"pdmMic\":%s,\"battery\":%s,\"externalOut\":%s,\"externalIn\":%s,\"ads1115\":%s,\"gp8413\":%s,\"gpioInput\":%s,"
+             "\"gpioOutputs\":%s,\"gitVersion\":\"%s\",\"safeStart\":%s,\"display\":%s}",
              FIRMWARE_VERSION,
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
              "true",
 #else
              "false",
 #endif
-             flag(hw.i2s_out.enabled), flag(hw.pdm_mic.enabled),
+             flag(Feature::Hardware::kBuiltInSpeaker), flag(hw.pdm_mic.enabled),
 #if defined(CONFIG_CROWPANEL_BATTERY_STATUS)
              "true",
 #else
              "false",
 #endif
-             flag(hw.wm8960.enabled), flag(hw.wm8960.enabled && hw.wm8960.din >= 0), flag(hw.ads1115),
+             flag(hw.audio_chip.type != Feature::Hardware::AudioChip::None), flag(hw.audio_chip.din >= 0), flag(hw.ads1115),
              flag(hw.gp8413), flag(true), flag(true),
-             desc->version, safe_start);
+             desc->version, safe_start, display_json);
     httpd_resp_sendstr(req, json);
     return ESP_OK;
 }
@@ -2334,6 +2350,20 @@ esp_err_t i2c_devices_handler(httpd_req_t *req) {
 
 // ---- /api/settings/hardware, /api/system/restart ----
 
+// Sends `root` and frees it.
+esp_err_t send_json(httpd_req_t *req, cJSON *root) {
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == nullptr) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "encode failed");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    cJSON_free(json);
+    return ESP_OK;
+}
+
 // Add-on hardware (features/io/hardware_settings.hpp). Independent of the synth engine, so that a
 // board without any audio output can be given one here.
 esp_err_t hardware_settings_get_handler(httpd_req_t *req) {
@@ -2354,6 +2384,7 @@ esp_err_t hardware_settings_get_handler(httpd_req_t *req) {
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddItemToObject(root, "saved", hw::to_json(hw::saved()));
+    cJSON_AddStringToObject(root, "activeChip", hw::audio_chip_name(hw::active().audio_chip.type));
     cJSON_AddBoolToObject(root, "restartRequired", !hw::same(hw::active(), hw::saved()));
     cJSON_AddBoolToObject(root, "skipped", hw::skipped());
 #if defined(CONFIG_APP_ENABLE_I2C0)
@@ -2367,15 +2398,16 @@ esp_err_t hardware_settings_get_handler(httpd_req_t *req) {
     cJSON_AddBoolToObject(root, "es8311", false);
 #endif
     cJSON *fixed = cJSON_AddObjectToObject(root, "fixed");
-    cJSON_AddBoolToObject(fixed, "i2sOut", hw::kI2sOutFixed);
+    cJSON_AddBoolToObject(fixed, "speaker", hw::kBuiltInSpeaker);
     cJSON_AddBoolToObject(fixed, "pdmMic", hw::kPdmMicFixed);
 
     const auto &active = hw::active();
     const auto &status = hw::status();
     cJSON *state = cJSON_AddObjectToObject(root, "status");
     cJSON_AddStringToObject(state, "i2c1", describe(active.i2c1.enabled, status.i2c1));
-    cJSON_AddStringToObject(state, "wm8960", describe(active.wm8960.enabled, status.wm8960));
-    cJSON_AddStringToObject(state, "i2sOut", describe(active.i2s_out.enabled, status.i2s_out));
+    cJSON_AddStringToObject(state, "speaker", describe(hw::kBuiltInSpeaker, status.speaker));
+    cJSON_AddStringToObject(state, "audioChip",
+                            describe(active.audio_chip.type != hw::AudioChip::None, status.audio_chip));
     cJSON_AddStringToObject(state, "pdmMic", describe(active.pdm_mic.enabled, status.pdm_mic));
     char text[24];
     const auto add_modules = [&](const char *key, const char *name, bool on) {
@@ -2399,25 +2431,15 @@ esp_err_t hardware_settings_get_handler(httpd_req_t *req) {
         cJSON_AddItemToArray(pins, entry);
     }
 
-    char *json = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (json == nullptr) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "encode failed");
-        return ESP_FAIL;
-    }
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_sendstr(req, json);
-    cJSON_free(json);
-    return ESP_OK;
+    return send_json(req, root);
 }
 
-// Checks and stores the configuration; it takes effect at the next boot.
-esp_err_t hardware_settings_post_handler(httpd_req_t *req) {
-    namespace hw = Feature::Hardware;
+// Receives a small JSON object. nullptr after an error response; the caller owns the result.
+cJSON *receive_json_object(httpd_req_t *req) {
     constexpr size_t kMaxBodyLen = 1024;
     if (req->content_len == 0 || req->content_len > kMaxBodyLen) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid size");
-        return ESP_FAIL;
+        return nullptr;
     }
     char body[kMaxBodyLen + 1];
     size_t received = 0;
@@ -2425,7 +2447,7 @@ esp_err_t hardware_settings_post_handler(httpd_req_t *req) {
         const int ret = httpd_req_recv(req, body + received, req->content_len - received);
         if (ret <= 0) {
             if (ret == HTTPD_SOCK_ERR_TIMEOUT) httpd_resp_send_408(req);
-            return ESP_FAIL;
+            return nullptr;
         }
         received += static_cast<size_t>(ret);
     }
@@ -2433,8 +2455,16 @@ esp_err_t hardware_settings_post_handler(httpd_req_t *req) {
     if (!cJSON_IsObject(root)) {
         cJSON_Delete(root);
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid JSON");
-        return ESP_FAIL;
+        return nullptr;
     }
+    return root;
+}
+
+// Checks and stores the configuration; it takes effect at the next boot.
+esp_err_t hardware_settings_post_handler(httpd_req_t *req) {
+    namespace hw = Feature::Hardware;
+    cJSON *root = receive_json_object(req);
+    if (root == nullptr) return ESP_FAIL;
     const hw::Settings settings = hw::from_json(root);
     cJSON_Delete(root);
 
@@ -2455,6 +2485,68 @@ esp_err_t hardware_settings_post_handler(httpd_req_t *req) {
     httpd_resp_sendstr(req, json);
     return ESP_OK;
 }
+
+#if defined(CONFIG_APP_ENABLE_AUDIO)
+// ---- /api/settings/codec: live settings of the add-on audio chip (external_audio.hpp) ----
+esp_err_t codec_settings_get_handler(httpd_req_t *req) {
+    return send_json(req, Feature::Audio::External::controls_json());
+}
+
+esp_err_t codec_settings_post_handler(httpd_req_t *req) {
+    cJSON *root = receive_json_object(req);
+    if (root == nullptr) return ESP_FAIL;
+    char error[96] = {};
+    const bool ok = Feature::Audio::External::set_controls(root, error, sizeof(error));
+    cJSON_Delete(root);
+    cJSON *reply = cJSON_CreateObject();
+    if (ok) {
+        cJSON_AddBoolToObject(reply, "ok", true);
+    } else {
+        httpd_resp_set_status(req, "400 Bad Request");
+        cJSON_AddStringToObject(reply, "error", error);
+    }
+    return send_json(req, reply);
+}
+#endif
+
+#if defined(CONFIG_APP_ENABLE_I2C)
+// ---- /api/system/i2c-scan: every address that answers, to check the wiring of add-on modules ----
+esp_err_t i2c_scan_handler(httpd_req_t *req) {
+    // Address probes only, nothing is written to a device. The names are guesses by address.
+    const auto guess = [](int address) {
+        if (address == 0x1A) return "WM8960";
+        if (address == 0x10 || address == 0x11) return "ES8388";
+        if (address == 0x18) return "ES8311";
+        if (address == 0x3C || address == 0x3D) return "SSD1306";
+        if (address >= 0x48 && address <= 0x4B) return "ADS1115";
+        if (address == 0x14 || address == 0x5D) return "GT911 touch";
+        if (address >= 0x58 && address <= 0x5F) return "GP8413";
+        return "";
+    };
+    cJSON *root = cJSON_CreateObject();
+    cJSON *buses = cJSON_AddArrayToObject(root, "buses");
+    for (int port = 0; port < 2; ++port) {
+        i2c_master_bus_handle_t bus = Board::get_i2c_bus_handle(port);
+        if (bus == nullptr) continue;
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddItemToArray(buses, entry);
+        cJSON_AddNumberToObject(entry, "port", port);
+        cJSON *devices = cJSON_AddArrayToObject(entry, "devices");
+        int timeouts = 0; // SDA or SCL held low: every probe would time out
+        for (int address = 0x08; address <= 0x77 && timeouts < 3; ++address) {
+            const esp_err_t err = i2c_master_probe(bus, static_cast<uint16_t>(address), 20);
+            timeouts = err == ESP_ERR_TIMEOUT ? timeouts + 1 : 0;
+            if (err != ESP_OK) continue;
+            cJSON *device = cJSON_CreateObject();
+            cJSON_AddNumberToObject(device, "address", address);
+            cJSON_AddStringToObject(device, "name", guess(address));
+            cJSON_AddItemToArray(devices, device);
+        }
+        cJSON_AddBoolToObject(entry, "stuck", timeouts >= 3);
+    }
+    return send_json(req, root);
+}
+#endif
 
 esp_err_t restart_handler(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
@@ -3018,6 +3110,25 @@ inline void register_web_routes() {
         .uri = "/api/settings/hardware", .method = HTTP_POST, .handler = &hardware_settings_post_handler, .user_ctx = nullptr,
         .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
     httpd_register_uri_handler(server, &hardware_post_uri);
+
+#if defined(CONFIG_APP_ENABLE_AUDIO)
+    static const httpd_uri_t codec_get_uri = {
+        .uri = "/api/settings/codec", .method = HTTP_GET, .handler = &codec_settings_get_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &codec_get_uri);
+
+    static const httpd_uri_t codec_post_uri = {
+        .uri = "/api/settings/codec", .method = HTTP_POST, .handler = &codec_settings_post_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &codec_post_uri);
+#endif
+
+#if defined(CONFIG_APP_ENABLE_I2C)
+    static const httpd_uri_t i2c_scan_uri = {
+        .uri = "/api/system/i2c-scan", .method = HTTP_GET, .handler = &i2c_scan_handler, .user_ctx = nullptr,
+        .is_websocket = false, .handle_ws_control_frames = false, .supported_subprotocol = nullptr};
+    httpd_register_uri_handler(server, &i2c_scan_uri);
+#endif
 
     static const httpd_uri_t restart_uri = {
         .uri = "/api/system/restart", .method = HTTP_POST, .handler = &restart_handler, .user_ctx = nullptr,

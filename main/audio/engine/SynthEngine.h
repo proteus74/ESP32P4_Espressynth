@@ -26,6 +26,7 @@
 #include "GraphBuilder.h"
 #include "LiveParamMsg.h"
 #include "KnobActivity.h"
+#include "WidgetView.h"
 #include "EnvelopeActivity.h"
 #include "MasterClock.h"
 #include "MemoryDiagnostics.h"
@@ -50,14 +51,12 @@ class SynthEngine
 public:
     // `codecHandle` must already be open (Feature::Audio::ES8311::init()).
     // `secondaryI2sTxHandle` is an optional second, already-enabled raw I2S TX
-    // channel (Feature::Audio::WM8960::get_tx_handle()) that receives the same
+    // channel (Feature::Audio::External::get_tx_handle()) that receives the same
     // audio stream in parallel; pass nullptr if no secondary codec is
-    // configured. Unlike the primary sink, the WM8960 path writes PCM directly
-    // via i2s_channel_write() rather than esp_codec_dev - this project's WM8960
-    // support (features/audio/wm8960_manager.hpp) is a hand-rolled raw-I2S
-    // driver, not wrapped in esp_codec_dev.
+    // configured. Unlike the primary sink, this path writes PCM directly via
+    // i2s_channel_write() rather than esp_codec_dev (features/audio/external_audio.hpp).
     // `ns4168I2sTxHandle` is the same idea for the NS4168 amp
-    // (Feature::Audio::NS4168::get_tx_handle()), fed from the Ns4168Out widget.
+    // (Feature::Audio::Speaker::get_tx_handle()), fed from the Ns4168Out widget.
     // Any of the three hardware sinks may be absent (nullptr); at least one must
     // be present, since the blocking writes pace the render loop.
     // `presetChangedQueue` and `liveParamQueue` are the same queues
@@ -347,6 +346,49 @@ public:
         return midiCcDebugQueue_ != nullptr && xQueueReceive(midiCcDebugQueue_, &out, 0) == pdTRUE;
     }
 
+    // RMS level in volts of a VU meter widget of the running preset, 0 when there is none.
+    float meterLevel(const char *widgetId) const
+    {
+        const uint32_t hash = meterHash(widgetId);
+        for (const auto &meter : meters_)
+            if (meter.id.load(std::memory_order_acquire) == hash)
+                return sqrtf(meter.meanSquare.load(std::memory_order_relaxed));
+        return 0.0f;
+    }
+
+    // Display task: the widgets whose content it shows from now on. The slot number of an id is
+    // its position here.
+    void watchWidgets(const char *const *ids, uint8_t count)
+    {
+        ViewSlot *slots = viewSlots_.load(std::memory_order_acquire);
+        if (slots == nullptr)
+        {
+            if (count == 0) return;
+            void *memory = heap_caps_calloc(WidgetView::kMaxWatched, sizeof(ViewSlot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (memory == nullptr) return;
+            slots = static_cast<ViewSlot *>(memory);
+            for (uint8_t i = 0; i < WidgetView::kMaxWatched; ++i) new (&slots[i]) ViewSlot();
+            viewSlots_.store(slots, std::memory_order_release);
+        }
+        for (uint8_t i = 0; i < WidgetView::kMaxWatched; ++i)
+            slots[i].id.store(i < count ? widgetViewHash(ids[i]) : 0, std::memory_order_release);
+    }
+
+    // Display task: copies the content of a watched widget when it differs from the one
+    // `sequence` stands for (0 = none yet).
+    bool readWidgetView(uint8_t slot, const char *id, WidgetView &out, uint32_t &sequence) const
+    {
+        const ViewSlot *slots = viewSlots_.load(std::memory_order_acquire);
+        if (slots == nullptr || slot >= WidgetView::kMaxWatched) return false;
+        const uint32_t before = slots[slot].sequence.load(std::memory_order_acquire);
+        if (before == sequence || (before & 1u) != 0) return false; // unchanged or being written
+        out = slots[slot].view;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (slots[slot].sequence.load(std::memory_order_relaxed) != before || out.id != widgetViewHash(id)) return false;
+        sequence = before;
+        return true;
+    }
+
     uint32_t takeControlDebugDropped() { return controlDebugDropped_.exchange(0, std::memory_order_relaxed); }
 
     // Render-task diagnostics, printed by Feature::Synth::log_render_diagnostics_tick() on
@@ -440,7 +482,7 @@ public:
     using MicRead = void (*)(float *block, size_t frames);
     void setMicInput(MicRead read) { micRead_ = read; }
 
-    // Optional stereo ADC source for the WM8960-In widget: same contract as MicRead, but fills
+    // Optional stereo ADC source for the External I2S-In widget: same contract as MicRead, but fills
     // `frames` samples into each of `left` and `right`.
     using StereoRead = void (*)(float *left, float *right, size_t frames);
     void setWm8960Input(StereoRead read) { wm8960Read_ = read; }
@@ -503,7 +545,7 @@ public:
         float gain = 1.0f;
         bool muted = false;
     };
-    // index: 0=USB, 1=ES8311, 2=WM8960, 3=NS4168
+    // index: 0=USB, 1=ES8311, 2=add-on audio chip, 3=onboard speaker amp
     const SinkParams &sink(size_t index) const { return sink_[index]; }
 
     // Applies an already-parsed reserved "@out:*" paramUpdate to a hardware
@@ -793,6 +835,8 @@ private:
         activity.controlIndex = snapshot.controlIndex;
         activity.raw = snapshot.rawValue;
         activity.isButton = snapshot.isButton;
+        activity.on = snapshot.buttonOn;
+        activity.listIndex = snapshot.buttonListIndex;
         activity.sourceValue = snapshot.sourceValue;
         memcpy(activity.sourceId, snapshot.sourceId, sizeof(activity.sourceId));
         memcpy(activity.name, snapshot.knobName, sizeof(activity.name));
@@ -881,6 +925,90 @@ private:
     char currentPresetPath_[300] = {}; // matches PresetChangedMsg::path - see its comment for the sizing rationale; render-task-owned (only ever written at swap time in taskLoop), see loaderKnownPresetPath_ below for the loader task's own copy
     char currentPresetName_[presetpaths::kMaxNameLen] = {};
     char loaderKnownPresetPath_[300] = {}; // loader-task-owned twin of currentPresetPath_ - same initial value (set once in begin(), before either task runs), kept in sync independently within loaderTaskLoop as it processes each PresetChangedMsg. Exists solely so the overload-watchdog reload (see taskLoop) has a path to rebuild from without the loader task reading currentPresetPath_ across tasks (a plain char[300], not atomic - the render task can be mid-write to it right as a reload starts)
+
+    // Written by the render task only, read by the display: no access to the graph itself.
+    struct Meter
+    {
+        std::atomic<uint32_t> id{0}; // meterHash() of the widget id, 0 = unused
+        std::atomic<float> meanSquare{0.0f};
+    };
+    Meter meters_[Graph::kMaxMeters];
+    uint8_t meterBlock_ = 0;
+
+    static uint32_t meterHash(const char *id) { return widgetViewHash(id); }
+
+    // Widgets shown by the display, see WidgetView.h. The display sets `id`, the rest belongs to
+    // the render task; `sequence` is odd while `view` is being written.
+    struct ViewSlot
+    {
+        std::atomic<uint32_t> id{0};
+        std::atomic<uint32_t> sequence{0};
+        uint32_t foundId = 0;
+        uint16_t foundTag = 0;
+        const Graph *foundIn = nullptr;
+        int32_t widget = -1;
+        WidgetView view{};
+    };
+    std::atomic<ViewSlot *> viewSlots_{nullptr}; // PSRAM, allocated with the first watched widget
+    WidgetView viewScratch_{};
+    uint8_t viewCursor_ = 0;
+
+    void publishWidgetView() // at most one per block
+    {
+        ViewSlot *slots = viewSlots_.load(std::memory_order_acquire);
+        if (slots == nullptr) return;
+        uint32_t id = 0;
+        for (uint8_t i = 0; i < WidgetView::kMaxWatched && id == 0; ++i)
+        {
+            viewCursor_ = (viewCursor_ + 1) % WidgetView::kMaxWatched;
+            id = slots[viewCursor_].id.load(std::memory_order_acquire);
+        }
+        if (id == 0) return;
+        ViewSlot &slot = slots[viewCursor_];
+        if (slot.foundId != id || slot.foundIn != liveGraph_ || slot.foundTag != liveGraph_->journalTag)
+        {
+            slot.foundId = id;
+            slot.foundIn = liveGraph_;
+            slot.foundTag = liveGraph_->journalTag;
+            slot.widget = -1;
+            for (uint16_t w = 0; w < liveGraph_->widgetCount && slot.widget < 0; ++w)
+            {
+                const WidgetSlot &widget = liveGraph_->widgets[w];
+                if ((widget.type == NodeType::Adsr || widget.type == NodeType::DxEnvelope ||
+                     widget.type == NodeType::DrumSequencer || widget.type == NodeType::StepArpeggiator) &&
+                    widgetViewHash(widget.id) == id)
+                    slot.widget = w;
+            }
+        }
+        if (slot.widget < 0) return;
+        memset(&viewScratch_, 0, sizeof(viewScratch_));
+        viewScratch_.id = id;
+        const WidgetSlot &widget = liveGraph_->widgets[slot.widget];
+        fillWidgetView(viewScratch_, &liveGraph_->instances[widget.instanceBase], widget.instanceCount);
+        if (memcmp(&viewScratch_, &slot.view, sizeof(viewScratch_)) == 0) return;
+        const uint32_t sequence = slot.sequence.load(std::memory_order_relaxed);
+        slot.sequence.store(sequence + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        memcpy(&slot.view, &viewScratch_, sizeof(viewScratch_));
+        slot.sequence.store(sequence + 2, std::memory_order_release);
+    }
+
+    void publishMeterLevels() // every 8th block (~20 ms)
+    {
+        if ((++meterBlock_ & 7u) != 0) return;
+        for (uint8_t i = 0; i < Graph::kMaxMeters; ++i)
+        {
+            uint32_t id = 0;
+            if (i < liveGraph_->meterCount)
+            {
+                const WidgetSlot &slot = liveGraph_->widgets[liveGraph_->meterWidgets[i]];
+                id = meterHash(slot.id);
+                meters_[i].meanSquare.store(liveGraph_->instances[slot.instanceBase].meter.meanSquare,
+                                            std::memory_order_relaxed);
+            }
+            meters_[i].id.store(id, std::memory_order_release);
+        }
+    }
 
     Graph *liveGraph_ = nullptr; // owned by, and only ever accessed on, the render task
 
@@ -1165,9 +1293,10 @@ void applyLiveParamMessage(SynthEngine &engine, Graph &graph, cJSON *root)
 inline void publishControlChange(Graph &graph)
 {
     static_assert(sizeof(WidgetSlot::id) == paramjournal::kWidgetIdLen, "journal widget id size");
-    const Graph::ControlChange change = graph.changedControls[--graph.changedControlCount];
+    const Graph::ControlChange change = graph.changedControls[graph.changedControlCount - 1];
     if (paramjournal::gQueue == nullptr || change.widget >= graph.widgetCount)
     {
+        --graph.changedControlCount;
         return;
     }
     const WidgetSlot &slot = graph.widgets[change.widget];
@@ -1188,11 +1317,45 @@ inline void publishControlChange(Graph &graph)
         msg.a = static_cast<float>(control.listIndex);
         msg.b = control.wasAbove ? 1.0f : 0.0f;
     }
+    else if (slot.type == NodeType::UpDownButton)
+    {
+        msg.kind = paramjournal::Kind::UpDown;
+        msg.a = static_cast<float>(inst.upDownButton->listIndex);
+        msg.b = inst.upDownButton->currentValue;
+    }
+    else if (slot.type == NodeType::DrumSequencer)
+    {
+        const auto &pattern = inst.drumSequencer->patterns[change.side >> 7];
+        const size_t cell = change.side & 127u;
+        const float volts = roundf(nodes::drumsequencer::decodeVelocity(pattern.velocity[cell]) * 10.0f) / 10.0f; // 0.1 V steps
+        msg.kind = paramjournal::Kind::Cell;
+        msg.a = nodes::drumsequencer::cellActive(pattern.active, cell) ? volts : -volts - 1.0f;
+    }
+    else if (slot.type == NodeType::StepArpeggiator)
+    {
+        msg.kind = paramjournal::Kind::Step;
+        msg.a = inst.stepArp->stepVolts[change.side >> 4][change.side & 15u];
+    }
+    else if (slot.type == NodeType::Adsr)
+    {
+        const auto &ramp = inst.adsr->ramp;
+        const float values[] = {ramp.attackSec(), ramp.decaySec(), ramp.sustainLevel(), ramp.releaseSec()};
+        msg.kind = paramjournal::Kind::Adsr;
+        msg.a = values[change.side & 3u];
+    }
+    else if (slot.type == NodeType::DxEnvelope)
+    {
+        const size_t index = change.side & 3u;
+        msg.kind = paramjournal::Kind::Dx;
+        msg.a = change.side < 4 ? inst.dxEnvelope->scheduler.level(index) : inst.dxEnvelope->baseTimes[index];
+    }
     else
     {
+        --graph.changedControlCount;
         return; // other control types are only saved by the browser
     }
-    xQueueSend(paramjournal::gQueue, &msg, 0);
+    // Queue full: the change stays pending and is reported with its then newest value.
+    if (xQueueSend(paramjournal::gQueue, &msg, 0) == pdTRUE) --graph.changedControlCount;
 }
 
 // Loader (or the render task's own boot-time build): re-applies the journaled Knob/Button
@@ -1207,6 +1370,18 @@ inline void applyParamJournal(Graph &graph, const char *presetPath)
         {
             cJSON_AddNumberToObject(params, "knobIndex", e.index + 1);
             cJSON_AddNumberToObject(params, "raw", static_cast<double>(e.a));
+        }
+        else if (e.kind == paramjournal::Kind::UpDown)
+        {
+            cJSON_AddNumberToObject(params, "listIndex", static_cast<double>(e.a));
+            cJSON_AddNumberToObject(params, "currentValue", static_cast<double>(e.b));
+        }
+        else if (e.kind >= paramjournal::Kind::Cell)
+        {
+            char name[16];
+            const int pattern = paramjournal::paramName(e.kind, e.index, name, sizeof(name));
+            if (pattern >= 0) cJSON_AddNumberToObject(params, "patternIndex", pattern);
+            cJSON_AddNumberToObject(params, name, static_cast<double>(e.a));
         }
         else
         {
@@ -1752,6 +1927,8 @@ inline void SynthEngine::taskLoop()
         }
         synchronizeMidiControls();
         if (liveGraph_->changedControlCount != 0) publishControlChange(*liveGraph_);
+        publishMeterLevels();
+        publishWidgetView();
         activeSoundFontVoices_.store(liveGraph_->activeSoundFontVoiceCount(), std::memory_order_relaxed);
         const int64_t renderUs = esp_timer_get_time() - renderStartUs;
         // UI/console feedback for knobs and CCs is lower priority than audio: only
@@ -2161,10 +2338,10 @@ inline void SynthEngine::taskLoop()
         int64_t nsConvertUs = 0;
         int64_t nsWriteUs = 0;
         if (secondaryI2sTxHandle_ != nullptr)
-            writeRawI2sSink(secondaryI2sTxHandle_, sink_[2], wmL, wmR, wmChunk, s_wmState, "WM8960",
+            writeRawI2sSink(secondaryI2sTxHandle_, sink_[2], wmL, wmR, wmChunk, s_wmState, "Audio chip",
                             wmConvertUs, wmWriteUs);
         if (ns4168I2sTxHandle_ != nullptr)
-            writeRawI2sSink(ns4168I2sTxHandle_, sink_[3], nsL, nsR, nsChunk, s_nsState, "NS4168",
+            writeRawI2sSink(ns4168I2sTxHandle_, sink_[3], nsL, nsR, nsChunk, s_nsState, "Speaker",
                             nsConvertUs, nsWriteUs);
 
         // CPU load excludes only the blocking DMA waits. Both codec conversion

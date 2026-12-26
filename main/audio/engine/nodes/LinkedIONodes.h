@@ -44,14 +44,14 @@ inline void parseLinkDefinition(cJSON *p, WidgetParams &out)
     snprintf(out.linkId, sizeof(out.linkId), "%s", presetparser::getString(p, "linkId", ""));
     snprintf(out.linkName, sizeof(out.linkName), "%s", presetparser::getString(p, "linkName", ""));
     const int count = presetparser::getInt(p, "linkCount", 1);
-    out.linkedIoCount = static_cast<uint8_t>(count == 8 ? 8 : (count == 4 ? 4 : 1));
+    out.linkedIoCount = static_cast<uint8_t>(count == 8 || count == 4 || count == 2 ? count : 1);
 }
 
 inline void parseLinkSelection(cJSON *p, WidgetParams &out)
 {
     snprintf(out.sourceLinkId, sizeof(out.sourceLinkId), "%s", presetparser::getString(p, "sourceLinkId", ""));
     const int count = presetparser::getInt(p, "linkCount", 1);
-    out.linkedIoCount = static_cast<uint8_t>(count == 8 ? 8 : (count == 4 ? 4 : 1));
+    out.linkedIoCount = static_cast<uint8_t>(count == 8 || count == 4 || count == 2 ? count : 1);
 }
 
 } // namespace nodes::linkedio

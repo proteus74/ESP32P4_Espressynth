@@ -113,6 +113,7 @@ struct StepArpState
     float maxSemitoneOffset = 60.0f;
 
     uint8_t currentStep = 0;     // step that will be PLAYED on the next qualifying clock edge
+    int8_t playedStep = -1;      // for the display
     bool pingPongForward = true; // Ping-Pong sub-direction, persists across edges
     bool clockPrev = false;
     bool gatePrev = false;
@@ -263,6 +264,7 @@ inline void triggerStep(NodeInstance &inst, StepArpState &s, size_t i, float sam
 {
     using namespace noderender;
     const float stepVolts = stepCv(inst, s, s.currentStep, i);
+    s.playedStep = static_cast<int8_t>(s.currentStep);
     if (s.skipOnC0 && stepVolts <= 0.0f)
     {
         // A rest consumes this step, preserves held CV and stops any overlapping gate.

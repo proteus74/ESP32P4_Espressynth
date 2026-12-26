@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
+#include <vector>
 
 #if defined(CONFIG_APP_ENABLE_SYNTH)
 namespace {
@@ -122,16 +123,74 @@ double json_number(const cJSON *object, const char *key, double fallback) {
     return cJSON_IsNumber(item) ? item->valuedouble : fallback;
 }
 
+// UiControlKind of a widget type, -1 for widgets the display does not show.
+int control_kind(const char *type) {
+    if (strcmp(type, "knob") == 0) return UI_CONTROL_KNOB;
+    if (strcmp(type, "button") == 0) return UI_CONTROL_BUTTON;
+    if (strcmp(type, "up-down-button") == 0) return UI_CONTROL_UPDOWN;
+    if (strcmp(type, "vu-meter") == 0 || strcmp(type, "vu-meter-horizontal") == 0) return UI_CONTROL_VU;
+    return -1;
+}
+
+// UiControlKind of the widgets that only a page layout shows, -1 for all others.
+int view_kind(const char *type) {
+    if (strcmp(type, "drum-sequencer") == 0) return UI_CONTROL_GRID;
+    if (strcmp(type, "step-arpeggiator") == 0) return UI_CONTROL_STEPS;
+    if (strcmp(type, "adsr") == 0 || strcmp(type, "dx-envelope") == 0) return UI_CONTROL_ENVELOPE;
+    return -1;
+}
+
+// A value changed on the device since the last full save is only in the parameter journal, not in
+// the preset text. Leaves a and b (see paramjournal::Kind) alone when there is none.
+void journal_value(const char *widget_id, paramjournal::Kind kind, int index, double &a, double &b) {
+    paramjournal::forEach([&](const paramjournal::Entry &e) {
+        if (e.kind != kind || e.index != index || strcmp(e.widgetId, widget_id) != 0) return;
+        a = static_cast<double>(e.a);
+        b = static_cast<double>(e.b);
+    });
+}
+
 void add_widget_controls(const cJSON *widget, UiPageControls *out) {
     const char *type = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(widget, "type"));
     const char *id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(widget, "id"));
     if (type == nullptr || id == nullptr) return;
-    const bool is_button = strcmp(type, "button") == 0;
-    if (!is_button && strcmp(type, "knob") != 0) return;
+    const int kind = control_kind(type);
+    if (kind < 0) return;
+    const bool is_button = kind == UI_CONTROL_BUTTON;
 
     const char *label = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(widget, "label"));
     const cJSON *ui = cJSON_GetObjectItemCaseSensitive(widget, "ui");
     const cJSON *params = cJSON_GetObjectItemCaseSensitive(widget, "params");
+    if (kind == UI_CONTROL_UPDOWN || kind == UI_CONTROL_VU) {
+        if (out->count >= UI_PAGE_CONTROL_CAPACITY) return;
+        UiPageControl &control = out->controls[out->count++];
+        control = {};
+        control.kind = static_cast<uint8_t>(kind);
+        snprintf(control.widget_id, sizeof(control.widget_id), "%s", id);
+        const char *name = label != nullptr ? label : id;
+        snprintf(control.widget_label, sizeof(control.widget_label), "%s", name);
+        snprintf(control.name, sizeof(control.name), "%s", name);
+        control.ui_x = static_cast<int32_t>(json_number(ui, "x", 0));
+        control.ui_y = static_cast<int32_t>(json_number(ui, "y", 0));
+        if (kind == UI_CONTROL_VU) {
+            control.max = static_cast<float>(std::max(json_number(params, "rangeVolts", 5), 0.1));
+            return;
+        }
+        control.min = static_cast<float>(json_number(params, "min", 0));
+        control.max = static_cast<float>(json_number(params, "max", 10));
+        control.step = static_cast<float>(json_number(params, "step", 1));
+        const cJSON *list = cJSON_GetObjectItemCaseSensitive(params, "valueList");
+        const int list_count = std::min(cJSON_GetArraySize(list), static_cast<int>(synth::kValueListMax));
+        double list_entry = json_number(params, "listIndex", 0), current = json_number(params, "currentValue", 0);
+        journal_value(id, paramjournal::Kind::UpDown, 0, list_entry, current);
+        const int list_index = static_cast<int>(list_entry);
+        control.list_count = static_cast<uint8_t>(list_count);
+        control.list_index = static_cast<uint8_t>(list_index >= 0 && list_index < list_count ? list_index : 0);
+        // Same as UpDownButtonState::currentOutput().
+        control.value = list_count >= 2 ? static_cast<float>(cJSON_GetArrayItem(list, control.list_index)->valuedouble)
+                                        : static_cast<float>(current);
+        return;
+    }
     const size_t max_count = is_button ? synth::kButtonControlMax : synth::kKnobControlMax;
     const int count = static_cast<int>(json_number(params, is_button ? "buttonCount" : "knobCount", 1));
     const int layer_count = cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(params, "layers"));
@@ -157,7 +216,7 @@ void add_widget_controls(const cJSON *widget, UiPageControls *out) {
         else
             snprintf(control.name, sizeof(control.name), "%s %d", widget_label, i + 1);
         control.control_index = static_cast<uint8_t>(layer * max_count + i);
-        control.is_button = is_button;
+        control.kind = static_cast<uint8_t>(kind);
         control.ui_x = static_cast<int32_t>(json_number(ui, "x", 0));
         control.ui_y = static_cast<int32_t>(json_number(ui, "y", 0));
 
@@ -165,9 +224,12 @@ void add_widget_controls(const cJSON *widget, UiPageControls *out) {
         const int list_count = std::min(cJSON_GetArraySize(list), static_cast<int>(synth::kValueListMax));
         if (is_button) {
             control.switch_mode = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(bindings, i), "switchMode"));
-            control.was_above = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(entry, "wasAbove"));
+            double list_entry = json_number(entry, "listIndex", 0);
+            double was_above = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(entry, "wasAbove")) ? 1 : 0;
+            journal_value(id, paramjournal::Kind::Button, control.control_index, list_entry, was_above);
+            control.was_above = was_above != 0;
             control.list_count = static_cast<uint8_t>(list_count);
-            const int list_index = static_cast<int>(json_number(entry, "listIndex", 0));
+            const int list_index = static_cast<int>(list_entry);
             control.list_index = static_cast<uint8_t>(list_index >= 0 && list_index < list_count ? list_index : 0);
             // Same as ButtonControl::currentOutput().
             control.value = list_count >= 2
@@ -175,7 +237,8 @@ void add_widget_controls(const cJSON *widget, UiPageControls *out) {
                                 : static_cast<float>(control.was_above ? json_number(entry, "value127", 10.0)
                                                                        : json_number(entry, "value0", 0.0));
         } else {
-            const double raw = json_number(entry, "raw", 0);
+            double raw = json_number(entry, "raw", 0), unused = 0;
+            journal_value(id, paramjournal::Kind::Knob, control.control_index, raw, unused);
             control.raw = static_cast<uint8_t>(raw < 0 ? 0 : raw > 127 ? 127 : raw + 0.5);
             nodes::knob::KnobControl knob{};
             knob.raw = control.raw;
@@ -192,7 +255,7 @@ void add_widget_controls(const cJSON *widget, UiPageControls *out) {
 // Parses each widget of one "pages.<section>.widgets" array on its own, so big non-control
 // widgets (e.g. wavetables) never become cJSON trees.
 void add_section_controls(const char *pages, const char *pages_end, const char *section, const char *page_id,
-                          UiPageControls *out) {
+                          UiPageControls *out, std::vector<UiPageControl> &views) {
     const char *object = find_json_value(pages, pages_end, section);
     const char *object_end = object != nullptr && *object == '{' ? skip_json_container(object, pages_end) : nullptr;
     const char *array = object_end != nullptr ? find_json_value(object, object_end, "widgets") : nullptr;
@@ -208,13 +271,32 @@ void add_section_controls(const char *pages, const char *pages_end, const char *
         const char *widget_end = skip_json_container(p, array_end);
         if (widget_end == nullptr) return;
         const char *type = find_json_value(p, widget_end, "type");
-        if (type != nullptr && (strncmp(type, "\"knob\"", 6) == 0 || strncmp(type, "\"button\"", 8) == 0)) {
+        if (type != nullptr && (strncmp(type, "\"knob\"", 6) == 0 || strncmp(type, "\"button\"", 8) == 0 ||
+                                strncmp(type, "\"up-down-button\"", 16) == 0 || strncmp(type, "\"vu-meter", 9) == 0)) {
             cJSON *widget = cJSON_ParseWithLength(p, static_cast<size_t>(widget_end - p));
             const char *widget_page = cJSON_GetStringValue(
                 cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(widget, "ui"), "pageId"));
             // Presets saved before multi-page support have no pageId: the section is the page.
             if (strcmp(widget_page != nullptr ? widget_page : section, page_id) == 0) add_widget_controls(widget, out);
             cJSON_Delete(widget);
+        } else if (type != nullptr && views.size() < 255) {
+            // Only four short strings: the widget itself can hold eight patterns.
+            const auto text = [&](const char *key, char *copy, size_t size) {
+                const char *value = find_json_value(p, widget_end, key);
+                cJSON *string = value != nullptr && *value == '"' ? cJSON_ParseWithOpts(value, nullptr, false) : nullptr;
+                snprintf(copy, size, "%s", cJSON_IsString(string) ? string->valuestring : "");
+                cJSON_Delete(string);
+                return copy[0] != '\0';
+            };
+            char type_name[24], widget_page[32];
+            UiPageControl view{};
+            const int kind = text("type", type_name, sizeof(type_name)) ? view_kind(type_name) : -1;
+            if (kind >= 0 && text("id", view.widget_id, sizeof(view.widget_id)) &&
+                strcmp(text("pageId", widget_page, sizeof(widget_page)) ? widget_page : section, page_id) == 0) {
+                view.kind = static_cast<uint8_t>(kind);
+                if (!text("label", view.name, sizeof(view.name))) snprintf(view.name, sizeof(view.name), "%s", view.widget_id);
+                views.push_back(view);
+            }
         }
         p = widget_end;
     }
@@ -223,23 +305,166 @@ void add_section_controls(const char *pages, const char *pages_end, const char *
 // Refreshed by the UI storage worker; status polling never touches LittleFS.
 std::atomic<uint32_t> s_preset_position{(1u << 16) | 1u};
 
+std::atomic<uint32_t> s_layout_sequence{0};
+
+// The preset text at `path`: a save still parked in PSRAM is newer than the file.
+char *read_preset_text(const char *path) {
+    size_t size = 0;
+    char *pending = presetcache::copyPending(path, size);
+    if (pending == nullptr) return read_text_file(path);
+    auto *text = static_cast<char *>(heap_caps_realloc(pending, size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (text == nullptr) heap_caps_free(pending);
+    else text[size] = '\0';
+    return text;
+}
+
+int32_t layout_number(const cJSON *item, const char *key, int32_t fallback, int32_t min, int32_t max) {
+    return static_cast<int32_t>(std::clamp<double>(json_number(item, key, fallback), min, max));
+}
+
+uint32_t layout_color(const cJSON *item, const char *key) {
+    const char *text = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, key));
+    unsigned rgb = 0;
+    return text != nullptr && strlen(text) == 7 && sscanf(text, "#%6x", &rgb) == 1 ? rgb : UI_LAYOUT_COLOR_DEFAULT;
+}
+
+void add_layout_item(const cJSON *entry, UiPageControls *out, const std::vector<UiPageControl> &views) {
+    const auto text_of = [entry](const char *key) {
+        const char *text = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(entry, key));
+        return text != nullptr ? text : "";
+    };
+    if (out->item_count >= UI_LAYOUT_ITEM_CAPACITY) return;
+    UiLayoutItem item{};
+    const char *type = text_of("t");
+    const int kind = strcmp(type, "updown") == 0  ? UI_CONTROL_UPDOWN
+                     : strcmp(type, "vu") == 0    ? UI_CONTROL_VU
+                     : strcmp(type, "grid") == 0  ? UI_CONTROL_GRID
+                     : strcmp(type, "steps") == 0 ? UI_CONTROL_STEPS
+                     : strcmp(type, "env") == 0   ? UI_CONTROL_ENVELOPE
+                                                  : control_kind(type);
+    if (kind >= UI_CONTROL_GRID) {
+        // Added on demand, so that they take no place from the page's knobs and buttons.
+        for (const UiPageControl &view : views)
+            if (view.kind == kind && strcmp(view.widget_id, text_of("id")) == 0 &&
+                out->count < std::size(out->controls)) {
+                out->controls[out->count++] = view;
+                break;
+            }
+    }
+    if (kind >= 0) {
+        const int index = layout_number(entry, "i", 0, 0, 255);
+        const int per_layer = kind == UI_CONTROL_BUTTON ? synth::kButtonControlMax : synth::kKnobControlMax;
+        uint16_t found = 0;
+        while (found < out->count && (out->controls[found].kind != kind ||
+                                      out->controls[found].control_index % per_layer != index ||
+                                      strcmp(out->controls[found].widget_id, text_of("id")) != 0))
+            ++found;
+        if (found == out->count) return; // the widget was deleted after the layout was drawn
+        item.kind = UI_LAYOUT_CONTROL;
+        item.control = static_cast<uint8_t>(found);
+        item.name_pos = strcmp(text_of("name"), "top") == 0    ? UI_NAME_TOP
+                        : strcmp(text_of("name"), "none") == 0 ? UI_NAME_NONE
+                                                               : UI_NAME_BOTTOM;
+        item.fader = kind == UI_CONTROL_KNOB && strcmp(text_of("look"), "fader") == 0;
+        item.show_value = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(entry, "showValue"));
+        item.background = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(entry, "background"));
+        item.playhead = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(entry, "playhead"));
+    } else if (strcmp(type, "label") == 0) {
+        item.kind = UI_LAYOUT_LABEL;
+        item.align = strcmp(text_of("align"), "center") == 0 ? 1 : strcmp(text_of("align"), "right") == 0 ? 2 : 0;
+    } else if (strcmp(type, "nav") == 0) {
+        item.kind = UI_LAYOUT_NAV;
+        snprintf(item.target, sizeof(item.target), "%s", text_of("target"));
+    } else if (strcmp(type, "box") == 0) {
+        item.kind = UI_LAYOUT_BOX;
+        item.background = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(entry, "fill"));
+        item.border = static_cast<uint8_t>(layout_number(entry, "border", 1, 0, 8));
+        item.radius = static_cast<uint8_t>(layout_number(entry, "radius", 4, 0, 32));
+    } else {
+        return;
+    }
+    // Negative: the element hangs over the left or top edge of the page.
+    item.x = static_cast<int16_t>(layout_number(entry, "x", 0, -4096, 4096));
+    item.y = static_cast<int16_t>(layout_number(entry, "y", 0, -4096, 4096));
+    item.w = static_cast<int16_t>(layout_number(entry, "w", 155, 16, 4096));
+    item.h = static_cast<int16_t>(layout_number(entry, "h", 95, 16, 4096));
+    item.font = static_cast<uint8_t>(layout_number(entry, "font", 16, 0, 255));
+    item.value_font = static_cast<uint8_t>(layout_number(entry, "valueFont", 24, 0, 255));
+    item.color = layout_color(entry, "color");
+    item.text_color = layout_color(entry, item.kind == UI_LAYOUT_BOX ? "borderColor" : "textColor");
+    snprintf(item.text, sizeof(item.text), "%s", text_of("text"));
+    out->items[out->item_count++] = item;
+}
+
+// Takes the layout of `page_id` from "lcdLayouts". One drawn for a larger page area than this
+// display has is ignored, the page then keeps its automatic rows.
+void read_page_layout(const char *json, const char *end, const char *page_id, UiPageControls *out,
+                      const std::vector<UiPageControl> &views) {
+    UiDisplayInfo display{};
+    const char *array = find_json_value(json, end, "lcdLayouts");
+    const char *array_end = array != nullptr && *array == '[' ? skip_json_container(array, end) : nullptr;
+    if (array_end == nullptr || !ui_display_info(&display)) return;
+    for (const char *p = array + 1; p < array_end;) {
+        if (*p != '{') {
+            ++p;
+            continue;
+        }
+        const char *entry_end = skip_json_container(p, array_end);
+        if (entry_end == nullptr) return;
+        cJSON *layout = cJSON_ParseWithLength(p, static_cast<size_t>(entry_end - p));
+        const char *page = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(layout, "page"));
+        const cJSON *items = cJSON_GetObjectItemCaseSensitive(layout, "items");
+        const bool match = page != nullptr && strcmp(page, page_id) == 0;
+        if (match && cJSON_IsArray(items) && json_number(layout, "w", 0) <= display.content_width &&
+            json_number(layout, "h", 0) <= display.content_height) {
+            out->has_layout = true;
+            const cJSON *item;
+            cJSON_ArrayForEach(item, items) add_layout_item(item, out, views);
+        }
+        cJSON_Delete(layout);
+        if (match) return;
+        p = entry_end;
+    }
+}
+
 // Only the display storage worker reads this snapshot. Tabs and all pages share
 // one PSRAM copy instead of reopening the same preset for every page.
 const char *display_preset_text() {
     static char *json = nullptr;
     static uint32_t sequence = UINT32_MAX;
+    static uint32_t layout_sequence = 0;
     const uint32_t current = Feature::Synth::engine().presetChangeSequence();
-    if (sequence != current || json == nullptr) {
+    const uint32_t current_layout = s_layout_sequence.load(std::memory_order_acquire);
+    if (sequence != current || layout_sequence != current_layout || json == nullptr) {
         heap_caps_free(json);
         char path[300] = {}, name[presetpaths::kMaxNameLen] = {};
         presetpaths::resolveActivePath(path, sizeof(path), name, sizeof(name));
-        json = read_text_file(path);
+        json = read_preset_text(path);
         sequence = current;
+        layout_sequence = current_layout;
     }
     return json;
 }
 
 } // namespace
+#endif
+
+extern "C" void ui_layout_changed(void) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    s_layout_sequence.fetch_add(1, std::memory_order_release);
+#endif
+}
+
+extern "C" uint32_t ui_layout_sequence(void) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return s_layout_sequence.load(std::memory_order_acquire);
+#else
+    return 0;
+#endif
+}
+
+#if !defined(CONFIG_APP_ENABLE_LVGL)
+extern "C" bool ui_display_info(UiDisplayInfo *) { return false; } // else in touch_ui.cpp
 #endif
 
 extern "C" bool ui_read_knob_activity(KnobActivity *activity) {
@@ -334,6 +559,146 @@ extern "C" bool ui_save_parameters(void) {
 #else
     return false;
 #endif
+}
+
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+static_assert(UI_MIDI_PREV == static_cast<int>(Feature::Synth::kMidiPrevPreset) &&
+              UI_MIDI_NEXT == static_cast<int>(Feature::Synth::kMidiNextPreset) &&
+              UI_MIDI_TEMPO == static_cast<int>(Feature::Synth::kMidiTempo) &&
+              UI_MIDI_VOLUME == static_cast<int>(Feature::Synth::kMidiVolume));
+
+// Open browsers follow (main.js "deviceSettings"); the tempo binding is in the periodic "masterClock" message.
+static void broadcast_global_midi() {
+#if defined(CONFIG_APP_ENABLE_WEBSERVER)
+    const auto &ds = synth::deviceSettings();
+    char json[192];
+    snprintf(json, sizeof(json),
+             "{\"type\":\"deviceSettings\",\"prevCc\":%d,\"prevChannel\":%d,\"nextCc\":%d,\"nextChannel\":%d,"
+             "\"volume\":%.3f,\"volumeCc\":%d,\"volumeChannel\":%d}",
+             ds.prevCc, ds.prevChannel, ds.nextCc, ds.nextChannel, static_cast<double>(ds.volume), ds.volumeCc,
+             ds.volumeChannel);
+    Feature::Synth::broadcast_json(json);
+#endif
+}
+#endif
+
+extern "C" bool ui_global_midi_state(UiGlobalMidi *out) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    if (Feature::Synth::s_globalMidiLearned.exchange(false)) broadcast_global_midi();
+    const auto &ds = synth::deviceSettings();
+    const auto &mc = synth::masterClock();
+    const int bindings[UI_MIDI_TARGETS][2] = {{ds.prevCc, ds.prevChannel}, {ds.nextCc, ds.nextChannel},
+                                              {mc.midiCc, mc.midiChannel}, {ds.volumeCc, ds.volumeChannel}};
+    for (int i = 0; i < UI_MIDI_TARGETS; ++i) {
+        out->cc[i] = static_cast<int16_t>(bindings[i][0]);
+        out->channel[i] = static_cast<int16_t>(bindings[i][1]);
+    }
+    out->learning = Feature::Synth::s_globalMidiLearn.load();
+    out->volume = ds.volume;
+    return true;
+#else
+    (void)out;
+    return false;
+#endif
+}
+
+extern "C" void ui_global_midi_learn(int target) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    Feature::Synth::s_globalMidiLearn.store(target);
+#else
+    (void)target;
+#endif
+}
+
+extern "C" void ui_global_midi_clear(int target) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    Feature::Synth::s_globalMidiLearn.store(-1);
+    Feature::Synth::bind_global_midi(target, -1, -1);
+    broadcast_global_midi();
+#else
+    (void)target;
+#endif
+}
+
+extern "C" void ui_master_volume_set(float volume, bool final) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    synth::deviceSettings().volume = synth::clampDeviceVolume(volume);
+    if (!final) return;
+    Feature::Synth::request_device_settings_save(); // written in the next output pause
+    broadcast_global_midi();
+#else
+    (void)volume;
+    (void)final;
+#endif
+}
+
+extern "C" bool ui_ble_available(void) {
+#if defined(CONFIG_APP_ENABLE_BLUETOOTH)
+    return true;
+#else
+    return false;
+#endif
+}
+
+extern "C" void ui_ble_state(UiBleState *out) {
+    memset(out, 0, sizeof(*out));
+#if defined(CONFIG_APP_ENABLE_BLUETOOTH)
+    namespace BLE = Feature::BLE;
+    out->ready = BLE::is_ready();
+    out->scanning = BLE::is_scanning();
+    out->connecting = BLE::is_connecting();
+    // The entry of an address, added if it is not listed yet.
+    const auto entry = [out](const ble_addr_t &addr, const char *name, const char *device_class) -> UiBleDevice * {
+        char mac[sizeof(UiBleDevice::mac)];
+        BLE::format_mac(addr, mac, sizeof(mac));
+        UiBleDevice *device = std::find_if(out->devices, out->devices + out->count,
+                                           [&mac](const UiBleDevice &d) { return strcmp(d.mac, mac) == 0; });
+        if (device == out->devices + UI_BLE_CAPACITY) return nullptr;
+        if (device == out->devices + out->count) {
+            ++out->count;
+            snprintf(device->mac, sizeof(device->mac), "%s", mac);
+        }
+        if (device->name[0] == '\0') snprintf(device->name, sizeof(device->name), "%s", name);
+        if (device->device_class[0] == '\0') snprintf(device->device_class, sizeof(device->device_class), "%s", device_class);
+        return device;
+    };
+    for (int i = 0; i < BLE::known_device_count(); ++i) {
+        const BLE::KnownDevice known = BLE::known_device_at(i);
+        if (UiBleDevice *device = entry(known.addr, known.name, "")) {
+            device->known = true;
+            device->autoconnect = known.autoconnect;
+        }
+    }
+    for (int i = 0; i < BLE::connected_device_count(); ++i) {
+        const BLE::ConnectedDevice connected = BLE::connected_device_at(i);
+        if (UiBleDevice *device = entry(connected.addr, connected.name, connected.device_class)) device->connected = true;
+    }
+    // MIDI first, then other devices with a name. The rest are phones, tags and the like.
+    for (const bool midi : {true, false})
+        for (int i = 0; i < BLE::discovered_device_count(); ++i) {
+            const BLE::DiscoveredDevice found = BLE::discovered_device_at(i);
+            if ((strcmp(found.device_class, "MIDI") == 0) != midi) continue;
+            if (midi || found.name[0] != '\0' || found.device_class[0] != '\0') entry(found.addr, found.name, found.device_class);
+        }
+#endif
+}
+
+extern "C" bool ui_ble_action(UiBleAction action, const char *mac) {
+#if defined(CONFIG_APP_ENABLE_BLUETOOTH)
+    namespace BLE = Feature::BLE;
+    if (!BLE::is_ready()) return false;
+    switch (action) {
+    case UI_BLE_SCAN: return BLE::start_scan(5000) == ESP_OK;
+    case UI_BLE_CONNECT: return BLE::connect_by_mac(mac) == ESP_OK;
+    case UI_BLE_DISCONNECT: return BLE::disconnect_by_mac(mac) == ESP_OK;
+    case UI_BLE_AUTO_ON:
+    case UI_BLE_AUTO_OFF: return BLE::set_autoconnect(mac, action == UI_BLE_AUTO_ON) == ESP_OK;
+    }
+#else
+    (void)action;
+    (void)mac;
+#endif
+    return false;
 }
 
 extern "C" bool ui_wifi_available(void) {
@@ -528,20 +893,24 @@ extern "C" bool ui_list_tabs(UiTabList *list) {
 extern "C" bool ui_list_page_controls(const char *page_id, UiPageControls *out) {
     if (page_id == nullptr || out == nullptr) return false;
     out->count = 0;
+    out->has_layout = false;
+    out->item_count = 0;
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     const char *json = display_preset_text();
     if (json == nullptr) return false;
     const char *end = json + strlen(json);
     const char *pages = find_json_value(json, end, "pages");
     const char *pages_end = pages != nullptr && *pages == '{' ? skip_json_container(pages, end) : nullptr;
+    std::vector<UiPageControl> views;
     if (pages_end != nullptr) {
-        add_section_controls(pages, pages_end, "generator", page_id, out);
-        add_section_controls(pages, pages_end, "fx", page_id, out);
+        add_section_controls(pages, pages_end, "generator", page_id, out, views);
+        add_section_controls(pages, pages_end, "fx", page_id, out, views);
     }
     // Reading order of the browser canvas: top to bottom, then left to right.
     std::stable_sort(out->controls, out->controls + out->count, [](const UiPageControl &a, const UiPageControl &b) {
         return a.ui_y != b.ui_y ? a.ui_y < b.ui_y : a.ui_x < b.ui_x;
     });
+    read_page_layout(json, end, page_id, out, views);
     return true;
 #else
     return false;
@@ -550,14 +919,19 @@ extern "C" bool ui_list_page_controls(const char *page_id, UiPageControls *out) 
 
 // Applies a touch change exactly like the browser's live knob/button edit: the same
 // "paramUpdate" frame goes onto the render task's live-param queue.
-extern "C" bool ui_send_control_param(const char *widget_id, bool is_button, uint8_t control_index, const char *key,
+extern "C" bool ui_send_control_param(const char *widget_id, uint8_t kind, uint8_t control_index, const char *key,
                                        float value) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     QueueHandle_t queue = Feature::Synth::live_param_queue();
     if (queue == nullptr || widget_id == nullptr || key == nullptr) return false;
+    char index[24] = {}; // an Up/Down button is a single control without an index
+    if (kind == UI_CONTROL_KNOB || kind == UI_CONTROL_BUTTON)
+        snprintf(index, sizeof(index), "\"%s\":%u,", kind == UI_CONTROL_BUTTON ? "buttonIndex" : "knobIndex",
+                 static_cast<unsigned>(control_index + 1));
+    else if (kind == UI_CONTROL_GRID || kind == UI_CONTROL_STEPS)
+        snprintf(index, sizeof(index), "\"patternIndex\":%u,", static_cast<unsigned>(control_index));
     char body[160] = {};
-    snprintf(body, sizeof(body), "\"widgetId\":\"%s\",\"params\":{\"%s\":%u,\"%s\":%g}}", widget_id,
-             is_button ? "buttonIndex" : "knobIndex", static_cast<unsigned>(control_index + 1), key,
+    snprintf(body, sizeof(body), "\"widgetId\":\"%s\",\"params\":{%s\"%s\":%g}}", widget_id, index, key,
              static_cast<double>(value));
     char json[liveparam::kMaxJsonLen] = {};
     snprintf(json, sizeof(json), "{\"type\":\"paramUpdate\",%s", body);
@@ -570,11 +944,34 @@ extern "C" bool ui_send_control_param(const char *widget_id, bool is_button, uin
     return true;
 #else
     (void)widget_id;
-    (void)is_button;
+    (void)kind;
     (void)control_index;
     (void)key;
     (void)value;
     return false;
+#endif
+}
+
+extern "C" void ui_watch_widgets(const char *const *widget_ids, uint8_t count) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    Feature::Synth::engine().watchWidgets(widget_ids, count);
+#endif
+}
+
+extern "C" bool ui_read_widget_view(uint8_t slot, const char *widget_id, WidgetView *out, uint32_t *sequence) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return Feature::Synth::engine().readWidgetView(slot, widget_id, *out, *sequence);
+#else
+    return false;
+#endif
+}
+
+extern "C" float ui_vu_level(const char *widget_id) {
+#if defined(CONFIG_APP_ENABLE_SYNTH)
+    return Feature::Synth::engine().meterLevel(widget_id);
+#else
+    (void)widget_id;
+    return 0.0f;
 #endif
 }
 

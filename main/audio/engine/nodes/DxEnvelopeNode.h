@@ -8,6 +8,7 @@
 #include "esp_heap_caps.h"
 
 #include "../CvConventions.h"
+#include "../DspPrimitives.h"
 #include "../EngineStats.h"
 #include "../NodeInstance.h"
 #include "../PresetParser.h"
@@ -52,6 +53,7 @@ public:
     void gateOn()
     {
         phase_ = Phase::Running;
+        gateNumber_ = ++g_envelopeGateCount;
         segmentIndex_ = 0;
         startSegment();
     }
@@ -59,6 +61,7 @@ public:
     void gateOff()
     {
         phase_ = Phase::Release;
+        gateNumber_ = ++g_envelopeGateCount;
         segmentIndex_ = 3;
         startSegment();
     }
@@ -82,6 +85,17 @@ public:
     float current() const { return current_; }
     float level(size_t index) const { return levels_[index]; }
     float time(size_t index) const { return times_[index]; }
+
+    bool isHeld() const { return phase_ == Phase::Running || phase_ == Phase::Sustain; }
+    bool isSounding() const { return phase_ != Phase::Idle; }
+    uint32_t gateNumber() const { return gateNumber_; }
+    EnvelopePosition position() const
+    {
+        if (phase_ == Phase::Idle) return {};
+        if (phase_ == Phase::Sustain) return {2, 1.0f};
+        const float progress = 1.0f - static_cast<float>(remaining_) / static_cast<float>(segmentLength_);
+        return {static_cast<uint8_t>(phase_ == Phase::Release ? 4 : segmentIndex_), progress};
+    }
 
     bool wholeBlockRamp(size_t frames, float &start, float &increment) const
     {
@@ -142,7 +156,7 @@ private:
         uint32_t samples = static_cast<uint32_t>(times_[segmentIndex_] * sampleRate_);
         if (samples < 1)
             samples = 1;
-        remaining_ = samples;
+        remaining_ = segmentLength_ = samples;
         target_ = levels_[segmentIndex_];
         increment_ = (target_ - current_) / static_cast<float>(samples);
     }
@@ -166,6 +180,7 @@ private:
     float increment_ = 0.0f;
     float target_ = 0.0f;
     uint32_t remaining_ = 0;
+    uint32_t segmentLength_ = 1, gateNumber_ = 0;
     uint8_t segmentIndex_ = 0;
     Phase phase_ = Phase::Idle;
     bool initialized_ = false;

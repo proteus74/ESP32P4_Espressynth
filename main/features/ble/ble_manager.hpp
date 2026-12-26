@@ -404,9 +404,9 @@ inline esp_err_t start_scan(uint32_t duration_ms) {
     if (ble_hs_id_infer_auto(0, &own_addr_type) != 0) return ESP_FAIL;
 
     struct ble_gap_disc_params disc_params{};
-    disc_params.passive = 1;
-    // Don't de-duplicate: a device's name is often only present in its scan response,
-    // a separate report from its ADV_IND.
+    // Active and not de-duplicated: a device's name is often only present in its scan response,
+    // which has to be requested and is a separate report from its ADV_IND.
+    disc_params.passive = 0;
     disc_params.filter_duplicates = 0;
 
     user_scan_active = true;
@@ -430,6 +430,7 @@ inline esp_err_t scan(uint32_t duration_ms) {
 
 inline bool is_ready() { return ble_hs_synced(); }
 inline bool is_scanning() { return user_scan_active; }
+inline bool is_connecting() { return ble_gap_conn_active(); }
 
 inline int discovered_device_count() { return discovered_device_total; }
 inline const DiscoveredDevice& discovered_device_at(int index) { return discovered_devices[index]; }

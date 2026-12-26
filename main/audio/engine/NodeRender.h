@@ -376,6 +376,20 @@ IRAM_ATTR inline void processNodeBlock(NodeInstance &inst, size_t frames)
         break;
     }
     case NodeType::VuMeter:
+    {
+        // ~40 ms RMS window, smoothed once per block.
+        constexpr float kAlpha = static_cast<float>(synth::kBlockSize) / (0.04f * synth::kSampleRate);
+        const float *in = inst.inPorts[0];
+        float meanSquare = inst.controlValue[0] * inst.controlValue[0];
+        if (in != nullptr && frames != 0)
+        {
+            float sum = 0.0f;
+            for (size_t i = 0; i < frames; ++i) sum += in[i] * in[i];
+            meanSquare = sum / static_cast<float>(frames);
+        }
+        inst.meter.meanSquare += (kAlpha < 1.0f ? kAlpha : 1.0f) * (meanSquare - inst.meter.meanSquare);
+        break;
+    }
     case NodeType::Oscilloscope:
         break;
     case NodeType::MidiIn:

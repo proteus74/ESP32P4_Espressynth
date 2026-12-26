@@ -7,6 +7,8 @@
 //   lvgl pause               stop the LVGL timer: no more redraws/flushes (the panel keeps showing the last frame)
 //   lvgl resume              restart it
 //   lvgl tap <x> <y>         send a click to the widget at that position, like a finger tap
+//   lvgl doubletap <x> <y>   press and release twice, for what reacts to the finger and not to a click
+//   lvgl drag <x> <y> <x2> <y2> [ms]   press at the first point, move to the second, hold, release
 //   lvgl screenshot <file>   write the frame on the panel to a file: raw RGB565 (little endian),
 //                            native width x height, e.g. /littlefs/screen.raw (fetch it with the
 //                            web file explorer)
@@ -17,6 +19,7 @@
 #include "esp_lvgl_port.h"
 #include "lvgl.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,7 +28,49 @@ namespace Feature::CLI::Commands {
 
 namespace {
 
+// Virtual finger for "lvgl drag": unlike the click event of "tap" it presses and moves, which is
+// what bars and momentary buttons react to.
+inline lv_indev_data_t s_finger = {};
+
+inline bool set_finger(int x, int y, lv_indev_state_t state, int wait_ms = 120) {
+    static lv_indev_t* indev = nullptr;
+    if (!lvgl_port_lock(1000)) return false;
+    s_finger.point = {x, y};
+    s_finger.state = state;
+    if (indev == nullptr) {
+        indev = lv_indev_create();
+        lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(indev, [](lv_indev_t*, lv_indev_data_t* data) {
+            data->point = s_finger.point;
+            data->state = s_finger.state;
+        });
+    }
+    lvgl_port_unlock();
+    vTaskDelay(pdMS_TO_TICKS(wait_ms));
+    return true;
+}
+
 inline int cli_cmd_lvgl(int argc, char** argv) {
+    if ((argc == 6 || argc == 7) && std::strcmp(argv[1], "drag") == 0) {
+        const int x1 = std::atoi(argv[2]), y1 = std::atoi(argv[3]);
+        const int x2 = std::atoi(argv[4]), y2 = std::atoi(argv[5]);
+        bool ok = set_finger(x1, y1, LV_INDEV_STATE_PRESSED);
+        // One position per 120 ms (see set_finger()).
+        const int steps = argc == 7 ? std::clamp(std::atoi(argv[6]), 0, 5000) / 120 + 1 : 1;
+        for (int i = 1; ok && i <= steps; ++i)
+            ok = set_finger(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, LV_INDEV_STATE_PRESSED);
+        set_finger(x2, y2, LV_INDEV_STATE_RELEASED);
+        printf(ok ? "Dragged to %d,%d\n" : "LVGL is busy (%d,%d)\n", x2, y2);
+        return ok ? 0 : 1;
+    }
+    if (argc == 4 && std::strcmp(argv[1], "doubletap") == 0) {
+        const int x = std::atoi(argv[2]), y = std::atoi(argv[3]);
+        bool ok = true;
+        for (int i = 0; ok && i < 2; ++i)
+            ok = set_finger(x, y, LV_INDEV_STATE_PRESSED, 70) && set_finger(x, y, LV_INDEV_STATE_RELEASED, 70); // well inside the double tap time
+        printf(ok ? "Tapped twice at %d,%d\n" : "LVGL is busy (%d,%d)\n", x, y);
+        return ok ? 0 : 1;
+    }
     if (argc == 2 && std::strcmp(argv[1], "pause") == 0) {
         const esp_err_t err = lvgl_port_stop();
         printf("LVGL refresh paused: %s\n", esp_err_to_name(err));
@@ -48,8 +93,11 @@ inline int cli_cmd_lvgl(int argc, char** argv) {
             target = lv_indev_search_obj(layer, &point);
             if (target != nullptr) break;
         }
-        if (target != nullptr) lv_obj_send_event(target, LV_EVENT_CLICKED, nullptr);
         lvgl_port_unlock();
+        // A real press and release: handlers may ask where the finger was.
+        if (target != nullptr && !(set_finger(point.x, point.y, LV_INDEV_STATE_PRESSED) &&
+                                   set_finger(point.x, point.y, LV_INDEV_STATE_RELEASED)))
+            target = nullptr;
         printf(target != nullptr ? "Tapped the widget at %d,%d\n" : "Nothing clickable at %d,%d\n",
                static_cast<int>(point.x), static_cast<int>(point.y));
         return target != nullptr ? 0 : 1;
@@ -84,7 +132,7 @@ inline int cli_cmd_lvgl(int argc, char** argv) {
                static_cast<unsigned>(bytes), argv[2]);
         return written == bytes ? 0 : 1;
     }
-    printf("Usage: lvgl pause | resume | tap <x> <y> | screenshot <file>\n");
+    printf("Usage: lvgl pause | resume | tap <x> <y> | doubletap <x> <y> | drag <x> <y> <x2> <y2> [ms] | screenshot <file>\n");
     return 1;
 }
 
@@ -93,8 +141,8 @@ inline int cli_cmd_lvgl(int argc, char** argv) {
 inline void register_lvgl() {
     const esp_console_cmd_t cmd = {
         .command = "lvgl",
-        .help = "LVGL display: pause|resume the refresh, tap <x> <y>, screenshot <file>",
-        .hint = "pause|resume|tap <x> <y>|screenshot <file>",
+        .help = "LVGL display: pause|resume the refresh, tap|doubletap <x> <y>, drag <x> <y> <x2> <y2> [ms], screenshot <file>",
+        .hint = "pause|resume|tap|doubletap <x> <y>|drag <x> <y> <x2> <y2> [ms]|screenshot <file>",
         .func = &cli_cmd_lvgl,
         .argtable = nullptr,
         .func_w_context = nullptr,

@@ -28,8 +28,8 @@
 #endif
 
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    #include "features/audio/wm8960_manager.hpp"
-    #include "features/audio/ns4168_manager.hpp"
+    #include "features/audio/external_audio.hpp"
+    #include "features/audio/speaker_manager.hpp"
     #include "features/audio/pdm_mic_manager.hpp"
 #endif
 
@@ -77,8 +77,31 @@ inline void request_device_settings_save() { s_deviceSettingsDirty.store(true); 
 inline void request_master_clock_save() { s_masterClockDirty.store(true); }
 inline void request_gpio_settings_save() { s_gpioSettingsDirty.store(true); }
 
+/** @brief What a controller can be learned for on the touch screen ("Global MIDI Controls"). */
+enum GlobalMidiTarget : int { kMidiPrevPreset, kMidiNextPreset, kMidiTempo, kMidiVolume };
+// Waiting for a controller to be moved (-1 = no). The browser learns on its own side instead.
+inline std::atomic<int> s_globalMidiLearn{-1};
+inline std::atomic<bool> s_globalMidiLearned{false}; // a binding was made and not yet reported
+
+/** @brief Assigns a controller, -1/-1 removes it. Saved in the next output pause. */
+inline void bind_global_midi(int target, int cc, int channel) {
+    auto &ds = synth::deviceSettings();
+    auto &mc = synth::masterClock();
+    switch (target) {
+        case kMidiPrevPreset: ds.prevCc = cc; ds.prevChannel = channel; break;
+        case kMidiNextPreset: ds.nextCc = cc; ds.nextChannel = channel; break;
+        case kMidiTempo: mc.midiCc = cc; mc.midiChannel = channel; request_master_clock_save(); return;
+        case kMidiVolume: ds.volumeCc = cc; ds.volumeChannel = channel; break;
+        default: return;
+    }
+    request_device_settings_save();
+}
+
 /** @brief Writes everything still waiting for an output pause. For a deliberate restart only. */
 inline void save_pending_state() {
+#if defined(CONFIG_APP_ENABLE_AUDIO)
+    Feature::Audio::External::flush();
+#endif
     if (synth::deviceSettings().paramAutosave) paramjournal::saveNow();
     presetcache::flushAll();
     if (s_deviceSettingsDirty.exchange(false)) synth::saveDeviceSettingsToFs();
@@ -356,15 +379,6 @@ void tap_mix(float *blockL, float *blockR, size_t frames) {
 } // namespace
 #endif // CONFIG_APP_ENABLE_USB_DEVICE && CONFIG_USB_DEV_ENABLE_UAC2
 
-#if defined(CONFIG_APP_ENABLE_AUDIO)
-namespace {
-// WM8960-In widget -> codec input stages (see nodes/Wm8960InNode.h).
-void apply_wm8960_input_settings(float pgaDb, int boostDb, float adcDb, bool micBias) {
-    Feature::Audio::WM8960::request_input_settings(pgaDb, static_cast<float>(boostDb), adcDb, micBias);
-}
-} // namespace
-#endif
-
 #if defined(CONFIG_APP_MIDI_CC_FEEDBACK_OUT)
 namespace {
 // MidiCcOut sink (see SynthEngine::setMidiCcOutCallback): mirrors a MIDI-learned Knob's value
@@ -544,6 +558,15 @@ inline void handleDeviceSettingsMidi(uint8_t status, uint8_t data1, uint8_t data
     const bool above = data2 >= 64;
     const int64_t nowUs = esp_timer_get_time();
 
+    if (const int target = s_globalMidiLearn.exchange(-1); target >= 0) {
+        bind_global_midi(target, data1, channel);
+        // The button is still held: its repeated "on" messages must not step the preset yet.
+        if (target == kMidiPrevPreset) { ds.prevHeld = above; ds.prevLastOnUs = nowUs; }
+        if (target == kMidiNextPreset) { ds.nextHeld = above; ds.nextLastOnUs = nowUs; }
+        s_globalMidiLearned.store(true);
+        return;
+    }
+
     // Many buttons send only the "on" value (127) and never a release (0), which would keep
     // the held flag set forever. So a binding also re-arms once its "on" messages pause for
     // kPresetNavRearmUs - a held pad's rapid repeats keep refreshing lastOnUs and still fire once.
@@ -597,9 +620,9 @@ void ensure_storage_directories() {
 } // namespace
 
 /**
- * @brief True DMA-ring underrun count across both onboard codecs (ES8311 always-on primary,
- *        WM8960 optional secondary) since boot: an `on_send_q_ovf` event from the I2S driver
- *        (see the comment in es8311_manager.hpp/wm8960_manager.hpp), meaning the ring genuinely
+ * @brief True DMA-ring underrun count across all audio outputs (onboard codec, onboard speaker amp,
+ *        add-on audio chip) since boot: an `on_send_q_ovf` event from the I2S driver
+ *        (see the comment in es8311_manager.hpp/i2s_port.hpp), meaning the ring genuinely
  *        ran out of real audio and auto-cleared to silence - an actual audible click/dropout.
  *        Deliberately separate from SynthEngine::renderOverrunCount(): that one fires on a
  *        render-*budget* miss, which the DMA ring's ~AUDIO_I2S_DMA_DESC_NUM*
@@ -612,8 +635,8 @@ inline uint32_t dma_underrun_count() {
     total += Feature::Audio::ES8311::underrunCount();
 #endif
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    total += Feature::Audio::WM8960::underrunCount();
-    total += Feature::Audio::NS4168::underrunCount();
+    total += Feature::Audio::External::underrunCount();
+    total += Feature::Audio::Speaker::underrunCount();
 #endif
     return total;
 }
@@ -628,8 +651,8 @@ inline void reset_dma_underrun_count() {
     Feature::Audio::ES8311::resetUnderrunCount();
 #endif
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    Feature::Audio::WM8960::resetUnderrunCount();
-    Feature::Audio::NS4168::resetUnderrunCount();
+    Feature::Audio::External::resetUnderrunCount();
+    Feature::Audio::Speaker::resetUnderrunCount();
 #endif
 }
 
@@ -663,12 +686,23 @@ inline void dma_underrun_tick() {
     if (Feature::Audio::ES8311::lastUnderrunUs() > last_us) last_us = Feature::Audio::ES8311::lastUnderrunUs();
 #endif
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    if (Feature::Audio::WM8960::lastUnderrunUs() > last_us) last_us = Feature::Audio::WM8960::lastUnderrunUs();
-    if (Feature::Audio::NS4168::lastUnderrunUs() > last_us) last_us = Feature::Audio::NS4168::lastUnderrunUs();
+    if (Feature::Audio::External::lastUnderrunUs() > last_us) last_us = Feature::Audio::External::lastUnderrunUs();
+    if (Feature::Audio::Speaker::lastUnderrunUs() > last_us) last_us = Feature::Audio::Speaker::lastUnderrunUs();
 #endif
-    ESP_LOGW(TAG, "Audio-Underrun: DMA ring ran dry (+%lu, %lu total since last reset, last at t=%lld us)",
+    // Per output: one ring can run dry while the other still holds a block.
+    uint32_t onboard = 0, chip = 0, speaker = 0;
+#if defined(CONFIG_ONBOARD_AUDIO_ES8311)
+    onboard = Feature::Audio::ES8311::underrunCount();
+#endif
+#if defined(CONFIG_APP_ENABLE_AUDIO)
+    chip = Feature::Audio::External::underrunCount();
+    speaker = Feature::Audio::Speaker::underrunCount();
+#endif
+    ESP_LOGW(TAG, "Audio-Underrun: DMA ring ran dry (+%lu, %lu total since last reset: onboard %lu, audio chip %lu, "
+                  "speaker %lu; last at t=%lld us)",
              static_cast<unsigned long>(new_events), static_cast<unsigned long>(count),
-             static_cast<long long>(last_us));
+             static_cast<unsigned long>(onboard), static_cast<unsigned long>(chip),
+             static_cast<unsigned long>(speaker), static_cast<long long>(last_us));
 }
 
 /**
@@ -693,8 +727,8 @@ inline esp_err_t init() {
     esI2sTxHandle = Feature::Audio::ES8311::get_tx_handle();
 #endif
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    secondaryI2sTxHandle = Feature::Audio::WM8960::get_tx_handle();
-    ns4168I2sTxHandle = Feature::Audio::NS4168::get_tx_handle();
+    secondaryI2sTxHandle = Feature::Audio::External::get_tx_handle();
+    ns4168I2sTxHandle = Feature::Audio::Speaker::get_tx_handle();
 #endif
     // Device-wide, independent of any preset (see MasterClock.h) - load before
     // the render task starts so the first Clock-node render already sees it.
@@ -711,6 +745,9 @@ inline esp_err_t init() {
     }
 
     ensure_storage_directories();
+
+    // Without an onboard amp, presets made for one play through the add-on chip.
+    graphbuilder::speakerIsExternal = !Feature::Hardware::kBuiltInSpeaker;
 
     s_presetChangedQueue = xQueueCreate(1, sizeof(PresetChangedMsg));
     // Each entry is one pointer to a parsed JSON tree (LiveParamMsg.h), so both queues are tiny.
@@ -732,9 +769,8 @@ inline esp_err_t init() {
 #endif
 
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    if (Feature::Audio::WM8960::input_available()) {
-        s_engine.setWm8960Input(&Feature::Audio::WM8960::read_block_stereo);
-        nodes::wm8960in::applyHook = &apply_wm8960_input_settings;
+    if (Feature::Audio::External::input_available()) {
+        s_engine.setWm8960Input(&Feature::Audio::External::read_block_stereo);
     }
 #endif
 

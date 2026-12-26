@@ -208,12 +208,6 @@ struct WidgetParams
     // clock - pulse width in ms; tempo itself comes from the device-wide
     // synth::masterClock() (MasterClock.h), not from the preset.
     float clockPulseMs = 100.0f;
-    // wm8960-in - WM8960 ADC input stages (PGA, mic boost, digital ADC gain, mic bias), sent to
-    // the codec over I2C whenever the graph is built (see nodes/Wm8960InNode.h).
-    float wm8960InPgaDb = 24.0f;
-    int16_t wm8960InBoostDb = 0;
-    float wm8960InAdcDb = 0.0f;
-    bool wm8960InMicBias = true;
     // cv-in / cv-out (External Hardware) - which I2C ADC/DAC channel this widget talks to,
     // chosen once via the settings modal from the live boot-time scan
     // (Feature::IO::I2CDeviceRegistry), never live-updated (see nodes/CvInNode.h/

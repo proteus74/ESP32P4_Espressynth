@@ -142,9 +142,6 @@ void fillParams(NodeType type, cJSON *p, WidgetParams &out)
     case NodeType::CvIn:
         nodes::cvin::parsePreset(p, out);
         break;
-    case NodeType::Wm8960In:
-        nodes::wm8960in::parsePreset(p, out);
-        break;
     case NodeType::CvOut:
         nodes::cvout::parsePreset(p, out);
         break;

@@ -546,6 +546,7 @@ struct DrumSequencerState
     uint8_t stepCount = 16;
     uint8_t trackCount = 1;
     uint16_t currentStep = 0;
+    int8_t playedStep = -1; // for the display
     bool clockPrev = false;
     bool gatePrev = false;
     float trackPulseMs[synth::kDrumSequencerMaxTracks] = {50, 50, 50, 50, 50, 50, 50, 50};
@@ -590,9 +591,12 @@ struct AudioOutState
     float muteSmoothed = 1.0f;
 };
 
-// vu-meter / oscilloscope: no web consumer wired up yet.
+// vu-meter: smoothed mean square of the input, published by SynthEngine for the touch display.
+// oscilloscope / spectrum: unused, the web editor computes its own.
 struct MeterState
-{};
+{
+    float meanSquare = 0.0f;
+};
 
 // "keyMask": 32 hex characters, byte i = notes 8i..8i+7 (bit 0 = lowest), high nibble first.
 // Returns false and leaves `out` untouched when the string is missing or malformed.
