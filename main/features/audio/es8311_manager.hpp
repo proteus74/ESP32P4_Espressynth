@@ -107,7 +107,7 @@ inline esp_err_t init() {
     // --- I2S data interface (BCLK/LRCK/DOUT/DIN, optional MCLK) ---
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(i2s_port, I2S_ROLE_MASTER);
     chan_cfg.auto_clear_after_cb = true;
-    // Shared with wm8960_manager.hpp via the "Audio Subsystem" Kconfig menu
+    // Shared with i2s_port.hpp via the "Audio Subsystem" Kconfig menu
     // (AUDIO_I2S_DMA_DESC_NUM / AUDIO_I2S_DMA_FRAME_NUM) so both onboard I2S
     // codecs tune the same underrun-headroom-vs-latency tradeoff together: a
     // brief writer stall (e.g. the "tone" CLI command, cmd_audio.hpp, running
@@ -118,7 +118,7 @@ inline esp_err_t init() {
     chan_cfg.dma_frame_num = CONFIG_AUDIO_I2S_DMA_FRAME_NUM;
     i2s_chan_handle_t tx_handle = nullptr;
     i2s_chan_handle_t rx_handle = nullptr;
-    // See the detailed comment in wm8960_manager.hpp: tx+rx are created together deliberately.
+    // As in i2s_port.hpp, tx+rx are created together deliberately.
     // Splitting into two i2s_new_channel calls doesn't avoid a driver warning, it just trades
     // the "switched from master to slave" one for an "already occupied" one from re-acquiring
     // the same port. Single call is simplest; ESP32-P4 masters BCLK/WS, ES8311 follows on both.
@@ -235,7 +235,7 @@ inline esp_err_t init() {
     s_tx_handle = tx_handle;
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     // esp_codec_dev_open() enabled TX; switch it off again until the engine's first block (see the
-    // note in ns4168_manager.hpp). RX stays on, so BCLK/WS/MCLK keep running for the codec.
+    // note in i2s_port.hpp). RX stays on, so BCLK/WS/MCLK keep running for the codec.
     i2s_channel_disable(tx_handle);
 #endif
 

@@ -1,10 +1,13 @@
 <h2>What it's for</h2>
-<p>Sends the final stereo mix to a WM8960 audio codec, on boards that use that chip for their audio
-output instead of an ES8311. Same job as ES8311-Out — the real hardware audio out for your patch —
-just for a different codec.</p>
+<p>Sends the final stereo mix to the external audio chip: an I2S DAC or amplifier (PCM5102, MAX98357A,
+NS4168) or a WM8960 or ES8388 codec. Select the chip and its pins under Settings &rarr; Hardware &rarr;
+Audio &amp; I&sup2;C. The patch does not depend on the chip, so presets work with any of them.</p>
 <h2>Inputs</h2>
 <ul>
-<li><span class="port-label">In L / In R</span> — the stereo signal to send.</li>
-<li><span class="port-label">Volume</span> — the output level.</li>
-<li><span class="port-label">Mute (Gate)</span> — silences the output without unpatching it.</li>
+<li><span class="port-label">In L / In R</span> &mdash; the stereo signal to send.</li>
+<li><span class="port-label">Volume</span> &mdash; the output level.</li>
+<li><span class="port-label">Mute (Gate)</span> &mdash; silences the output without unpatching it.</li>
 </ul>
+<h2>Headphone and speaker level</h2>
+<p>Volume and Mute here belong to the preset. A WM8960 or ES8388 also has output levels of its own. They
+belong to the device and are set under <b>Codec controls</b> in the same settings dialog.</p>

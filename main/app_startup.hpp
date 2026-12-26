@@ -61,8 +61,8 @@
 #endif
 
 #if defined(CONFIG_APP_ENABLE_AUDIO)
-    #include "features/audio/wm8960_manager.hpp"
-    #include "features/audio/ns4168_manager.hpp"
+    #include "features/audio/external_audio.hpp"
+    #include "features/audio/speaker_manager.hpp"
     #include "features/audio/pdm_mic_manager.hpp"
 #endif
 
@@ -357,14 +357,15 @@ inline void init() {
             }
             return err;
         };
-        status.wm8960 = report("WM8960 codec", Feature::Audio::WM8960::init());
-        status.i2s_out = report("I2S output", Feature::Audio::NS4168::init());
+        status.speaker = report("Onboard speaker", Feature::Audio::Speaker::init());
         status.pdm_mic = report("PDM microphone", Feature::Audio::PdmMic::init());
+        // After the two above: they tune the shared APLL to the frequency every device can divide down.
+        status.audio_chip = report("Audio chip", Feature::Audio::External::init());
     }
 #endif
 
 #if defined(CONFIG_APP_ENABLE_SYNTH)
-    // After the onboard codec(s) above (an open ES8311 handle and/or WM8960/NS4168 TX
+    // After the onboard codec(s) above (an open ES8311 handle and/or raw I2S TX
     // handles) and LittleFS earlier (needs /littlefs mounted for presets/samples/soundfonts).
     ESP_LOGI(TAG, "Feature: Synth Engine enabled -> Initializing...");
     const esp_err_t synth_err = Feature::Synth::init();

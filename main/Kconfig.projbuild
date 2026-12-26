@@ -407,7 +407,7 @@ menu "Espressynth"
                     writer of CPU time -- at the cost of latency. A stall
                     longer than the ring's total playtime underruns it, and
                     auto_clear_after_cb (es8311_manager.hpp /
-                    wm8960_manager.hpp) fills the gap with silence instead of
+                    i2s_port.hpp) fills the gap with silence instead of
                     repeating stale audio -- audible as a click/pop either
                     way. Lowering DESC_NUM (or FRAME_NUM) shrinks the ring
                     for less latency, at the cost of less stall headroom.

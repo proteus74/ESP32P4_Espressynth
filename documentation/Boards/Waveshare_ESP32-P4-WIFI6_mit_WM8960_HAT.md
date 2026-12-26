@@ -49,21 +49,23 @@ you must set the two pins to 27 and 45 in the web UI and build a firmware with U
 - Codec WM8960, I2C address `0x1A` (7 bit), I2C bus 0.
 - Two analog MEMS microphones (AOS3729A-T42) on `LINPUT1` and `RINPUT1`, with microphone bias (`MICBIAS`).
 - 3.5 mm headphone jack and loudspeaker output (class D, four pins `LP`, `LN`, `RN`, `RP`).
-- The ADC settings (input gain, microphone boost, ADC volume, bias) can be adjusted in the widget
-  "WM8960-In" via double-click, see [wm8960-in.html](../../data/help/widgets/wm8960-in.html).
+- Input, gains and output levels are adjusted under **Codec controls** in the settings dialog below; a
+  double-click on the widget "External I2S-In" opens it. The onboard microphones are Input 1.
 
 ## 2. Settings for this combination
 
 The HAT is set up in the web UI: **Settings > Hardware > Configure Audio & I²C**, then **Save** and **Restart now**.
 
-| WM8960 setting | Value |
+| Setting | Value |
 | --- | --- |
+| Audio chip | WM8960 codec |
 | I²C bus | I2C0 (board), SDA GPIO7, SCL GPIO8 |
 | BCLK | 22 |
 | LRCLK / WS | 53 |
 | DIN (from ADC) | 48 |
 | DOUT (to DAC) | 47 |
-| Button | off (for button `K1`: 21) |
+| MCLK | not connected (the HAT has its own 24 MHz oscillator) |
+| Button | not connected (for button `K1`: 21) |
 
 **GPIO53 is only free without the onboard codec.** It is the amplifier control pin of the ES8311 and also the
 LRCLK line of the HAT. There are two ways out:

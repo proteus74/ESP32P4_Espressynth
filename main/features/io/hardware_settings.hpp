@@ -16,7 +16,7 @@
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
-// Add-on hardware (I2C1, WM8960, I2S DAC/amp, PDM microphone, I2C CV modules), wired by the user
+// Add-on hardware (I2C1, one audio chip, PDM microphone, I2C CV modules), wired by the user
 // and configured in the web UI (Settings -> Hardware -> Audio & I2C). Every driver is always
 // compiled in; what runs is decided here, once, at boot.
 //
@@ -33,22 +33,25 @@ struct I2c1Settings {
     int scl = -1;
     uint32_t hz = 50000; // jumper-wired codecs miss writes at higher speeds
 };
-struct Wm8960Settings {
-    bool enabled = false;
+enum class AudioChip : uint8_t {
+    None,
+    I2s,    // any output without registers: PCM5102, MAX98357A, NS4168, ...
+    Wm8960,
+    Es8388,
+};
+// The audio chip wired by the user (features/audio/external_audio.hpp). Which fields a type uses is
+// decided in detail::claims().
+struct AudioChipSettings {
+    AudioChip type = AudioChip::None;
     int i2c_port = 0;
+    int address = 0x10; // ES8388: 0x10 or 0x11, depending on its CE pin
     int bclk = -1;
     int lrck = -1;
     int dout = -1;
     int din = -1;    // -1 = playback only
+    int mclk = -1;   // WM8960: -1 = the module has a 24 MHz oscillator of its own
+    int enable = -1; // active high: NS4168 CTRL, MAX98357A SD, PCM5102 XSMT, amp of a codec board
     int button = -1; // -1 = no button
-};
-// Any I2S output without registers: NS4168, MAX98357A, PCM5102, ...
-struct I2sOutSettings {
-    bool enabled = false;
-    int bclk = -1;
-    int lrck = -1;
-    int dout = -1;
-    int enable = -1; // active high: NS4168 CTRL, MAX98357A SD, PCM5102 XSMT. -1 = not wired
 };
 struct PdmMicSettings {
     bool enabled = false;
@@ -58,20 +61,30 @@ struct PdmMicSettings {
 };
 struct Settings {
     I2c1Settings i2c1;
-    Wm8960Settings wm8960;
-    I2sOutSettings i2s_out;
+    AudioChipSettings audio_chip;
     PdmMicSettings pdm_mic;
     bool ads1115 = false;
     bool gp8413 = false;
 };
 
 #if defined(CONFIG_BOARD_CROWPANEL_5INCH)
-constexpr bool kI2sOutFixed = true;
+constexpr bool kBuiltInSpeaker = true; // speaker_manager.hpp
 constexpr bool kPdmMicFixed = true;
 #else
-constexpr bool kI2sOutFixed = false;
+constexpr bool kBuiltInSpeaker = false;
 constexpr bool kPdmMicFixed = false;
 #endif
+
+/** @brief Name of a chip in JSON and as NVS key. */
+constexpr const char *audio_chip_name(AudioChip chip) {
+    switch (chip) {
+        case AudioChip::I2s:    return "i2s";
+        case AudioChip::Wm8960: return "wm8960";
+        case AudioChip::Es8388: return "es8388";
+        case AudioChip::None:   break;
+    }
+    return "none";
+}
 
 namespace detail {
 constexpr const char *kTag = "HardwareSettings";
@@ -81,8 +94,6 @@ constexpr int kI2sPorts = 3;
 
 inline Settings with_fixed_hardware(Settings s) {
 #if defined(CONFIG_BOARD_CROWPANEL_5INCH)
-    // The amp is switched by the STC8 co-MCU, not by a GPIO (ns4168_manager.hpp).
-    s.i2s_out = {true, CurrentBoard::PIN_I2S_BCLK, CurrentBoard::PIN_I2S_LRCK, CurrentBoard::PIN_I2S_DOUT, -1};
     s.pdm_mic = {true, CurrentBoard::PIN_PDM_MIC_CLK, CurrentBoard::PIN_PDM_MIC_DIN, 8};
 #endif
     return s;
@@ -100,7 +111,7 @@ struct Claim {
     bool required;
     bool fixed;
 };
-constexpr int kMaxClaims = 13;
+constexpr int kMaxClaims = 10;
 
 // Every pin the enabled devices of `s` use, unset optional ones included.
 inline int claims(const Settings &s, Claim (&out)[kMaxClaims]) {
@@ -109,18 +120,20 @@ inline int claims(const Settings &s, Claim (&out)[kMaxClaims]) {
         out[n++] = {s.i2c1.sda, "I2C1", "SDA", true, true, false};
         out[n++] = {s.i2c1.scl, "I2C1", "SCL", true, true, false};
     }
-    if (s.wm8960.enabled) {
-        out[n++] = {s.wm8960.bclk, "WM8960", "BCLK", true, true, false};
-        out[n++] = {s.wm8960.lrck, "WM8960", "LRCLK", true, true, false};
-        out[n++] = {s.wm8960.dout, "WM8960", "DOUT", true, true, false};
-        out[n++] = {s.wm8960.din, "WM8960", "DIN", false, false, false};
-        out[n++] = {s.wm8960.button, "WM8960", "button", false, false, false};
-    }
-    if (s.i2s_out.enabled) {
-        out[n++] = {s.i2s_out.bclk, "I2S DAC", "BCLK", true, true, kI2sOutFixed};
-        out[n++] = {s.i2s_out.lrck, "I2S DAC", "LRCLK", true, true, kI2sOutFixed};
-        out[n++] = {s.i2s_out.dout, "I2S DAC", "DOUT", true, true, kI2sOutFixed};
-        out[n++] = {s.i2s_out.enable, "I2S DAC", "enable", true, false, kI2sOutFixed};
+    const AudioChipSettings &chip = s.audio_chip;
+    if (chip.type != AudioChip::None) {
+        const char *name = chip.type == AudioChip::Wm8960   ? "WM8960"
+                           : chip.type == AudioChip::Es8388 ? "ES8388"
+                                                            : "I2S DAC";
+        out[n++] = {chip.bclk, name, "BCLK", true, true, false};
+        out[n++] = {chip.lrck, name, "LRCLK", true, true, false};
+        out[n++] = {chip.dout, name, "DOUT", true, true, false};
+        if (chip.type != AudioChip::I2s) {
+            out[n++] = {chip.din, name, "DIN", false, false, false};
+            out[n++] = {chip.mclk, name, "MCLK", true, chip.type == AudioChip::Es8388, false};
+        }
+        if (chip.type != AudioChip::Wm8960) out[n++] = {chip.enable, name, "enable", true, false, false};
+        if (chip.type == AudioChip::Wm8960) out[n++] = {chip.button, name, "button", false, false, false};
     }
     if (s.pdm_mic.enabled) {
         out[n++] = {s.pdm_mic.clk, "PDM microphone", "CLK", true, true, kPdmMicFixed};
@@ -220,19 +233,20 @@ inline bool validate(const Settings &s, int led_pin, char *error, size_t error_s
             return false;
         }
     }
-    if (s.wm8960.enabled) {
-        if (s.wm8960.i2c_port == 1 && !s.i2c1.enabled) {
-            snprintf(error, error_size, "WM8960 is set to I2C1, but I2C1 is off");
+    const AudioChipSettings &chip = s.audio_chip;
+    if (chip.type == AudioChip::Wm8960 || chip.type == AudioChip::Es8388) {
+        if (chip.i2c_port == 1 && !s.i2c1.enabled) {
+            snprintf(error, error_size, "The audio chip is set to I2C1, but I2C1 is off");
             return false;
         }
 #if !defined(CONFIG_APP_ENABLE_I2C0)
-        if (s.wm8960.i2c_port == 0) {
-            snprintf(error, error_size, "WM8960 is set to I2C0, but this firmware has no I2C0");
+        if (chip.i2c_port == 0) {
+            snprintf(error, error_size, "The audio chip is set to I2C0, but this firmware has no I2C0");
             return false;
         }
 #endif
     }
-    int i2s_devices = (s.wm8960.enabled ? 1 : 0) + (s.i2s_out.enabled ? 1 : 0) + (s.pdm_mic.enabled ? 1 : 0);
+    int i2s_devices = (chip.type != AudioChip::None ? 1 : 0) + (kBuiltInSpeaker ? 1 : 0) + (s.pdm_mic.enabled ? 1 : 0);
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     ++i2s_devices;
 #endif
@@ -246,8 +260,8 @@ inline bool validate(const Settings &s, int led_pin, char *error, size_t error_s
 
 struct I2sPorts {
     int es8311 = -1;
-    int wm8960 = -1;
-    int i2s_out = -1;
+    int speaker = -1;
+    int audio_chip = -1;
     int pdm_mic = -1;
 };
 
@@ -268,8 +282,8 @@ inline I2sPorts i2s_ports(const Settings &s = active()) {
 #if defined(CONFIG_ONBOARD_AUDIO_ES8311)
     ports.es8311 = take(CONFIG_ONBOARD_AUDIO_ES8311_I2S_PORT);
 #endif
-    if (s.i2s_out.enabled) ports.i2s_out = take(1);
-    if (s.wm8960.enabled) ports.wm8960 = take(1);
+    if (kBuiltInSpeaker) ports.speaker = take(1);
+    if (s.audio_chip.type != AudioChip::None) ports.audio_chip = take(1);
     return ports;
 }
 
@@ -281,20 +295,17 @@ inline cJSON *to_json(const Settings &s) {
     cJSON_AddNumberToObject(o, "sda", s.i2c1.sda);
     cJSON_AddNumberToObject(o, "scl", s.i2c1.scl);
     cJSON_AddNumberToObject(o, "hz", s.i2c1.hz);
-    o = cJSON_AddObjectToObject(root, "wm8960");
-    cJSON_AddBoolToObject(o, "enabled", s.wm8960.enabled);
-    cJSON_AddNumberToObject(o, "i2cPort", s.wm8960.i2c_port);
-    cJSON_AddNumberToObject(o, "bclk", s.wm8960.bclk);
-    cJSON_AddNumberToObject(o, "lrck", s.wm8960.lrck);
-    cJSON_AddNumberToObject(o, "dout", s.wm8960.dout);
-    cJSON_AddNumberToObject(o, "din", s.wm8960.din);
-    cJSON_AddNumberToObject(o, "button", s.wm8960.button);
-    o = cJSON_AddObjectToObject(root, "i2sOut");
-    cJSON_AddBoolToObject(o, "enabled", s.i2s_out.enabled);
-    cJSON_AddNumberToObject(o, "bclk", s.i2s_out.bclk);
-    cJSON_AddNumberToObject(o, "lrck", s.i2s_out.lrck);
-    cJSON_AddNumberToObject(o, "dout", s.i2s_out.dout);
-    cJSON_AddNumberToObject(o, "enable", s.i2s_out.enable);
+    o = cJSON_AddObjectToObject(root, "audioChip");
+    cJSON_AddStringToObject(o, "type", audio_chip_name(s.audio_chip.type));
+    cJSON_AddNumberToObject(o, "i2cPort", s.audio_chip.i2c_port);
+    cJSON_AddNumberToObject(o, "address", s.audio_chip.address);
+    cJSON_AddNumberToObject(o, "bclk", s.audio_chip.bclk);
+    cJSON_AddNumberToObject(o, "lrck", s.audio_chip.lrck);
+    cJSON_AddNumberToObject(o, "dout", s.audio_chip.dout);
+    cJSON_AddNumberToObject(o, "din", s.audio_chip.din);
+    cJSON_AddNumberToObject(o, "mclk", s.audio_chip.mclk);
+    cJSON_AddNumberToObject(o, "enable", s.audio_chip.enable);
+    cJSON_AddNumberToObject(o, "button", s.audio_chip.button);
     o = cJSON_AddObjectToObject(root, "pdmMic");
     cJSON_AddBoolToObject(o, "enabled", s.pdm_mic.enabled);
     cJSON_AddNumberToObject(o, "clk", s.pdm_mic.clk);
@@ -316,12 +327,23 @@ inline Settings from_json(const cJSON *root) {
     for (int allowed : {50000, 100000, 200000, 400000, 1000000}) {
         if (hz == allowed) s.i2c1.hz = static_cast<uint32_t>(hz);
     }
-    o = cJSON_GetObjectItemCaseSensitive(root, "wm8960");
-    s.wm8960 = {json_bool(o, "enabled"), json_int(o, "i2cPort", 0) == 1 ? 1 : 0, json_int(o, "bclk", -1),
-                json_int(o, "lrck", -1), json_int(o, "dout", -1), json_int(o, "din", -1), json_int(o, "button", -1)};
-    o = cJSON_GetObjectItemCaseSensitive(root, "i2sOut");
-    s.i2s_out = {json_bool(o, "enabled"), json_int(o, "bclk", -1), json_int(o, "lrck", -1),
-                 json_int(o, "dout", -1), json_int(o, "enable", -1)};
+    o = cJSON_GetObjectItemCaseSensitive(root, "audioChip");
+    AudioChipSettings &chip = s.audio_chip;
+    const char *type = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, "type"));
+    for (AudioChip known : {AudioChip::I2s, AudioChip::Wm8960, AudioChip::Es8388}) {
+        if (type != nullptr && strcmp(type, audio_chip_name(known)) == 0) chip.type = known;
+    }
+    chip.i2c_port = json_int(o, "i2cPort", 0) == 1 ? 1 : 0;
+    chip.address = json_int(o, "address", 0x10) == 0x11 ? 0x11 : 0x10;
+    chip.bclk = json_int(o, "bclk", -1);
+    chip.lrck = json_int(o, "lrck", -1);
+    chip.dout = json_int(o, "dout", -1);
+    // Pins the selected chip does not use are dropped: the driver would otherwise claim them unchecked.
+    const bool codec = chip.type == AudioChip::Wm8960 || chip.type == AudioChip::Es8388;
+    chip.din = codec ? json_int(o, "din", -1) : -1;
+    chip.mclk = codec ? json_int(o, "mclk", -1) : -1;
+    chip.enable = chip.type != AudioChip::Wm8960 ? json_int(o, "enable", -1) : -1;
+    chip.button = chip.type == AudioChip::Wm8960 ? json_int(o, "button", -1) : -1;
     o = cJSON_GetObjectItemCaseSensitive(root, "pdmMic");
     const int gain = json_int(o, "gain", 8);
     s.pdm_mic = {json_bool(o, "enabled"), json_int(o, "clk", -1), json_int(o, "din", -1),
@@ -396,8 +418,8 @@ inline void load(bool use_it) {
 // Result of each driver's init(), for the settings dialog. NOT_FINISHED until it ran.
 struct Status {
     esp_err_t i2c1 = ESP_ERR_NOT_FINISHED;
-    esp_err_t wm8960 = ESP_ERR_NOT_FINISHED;
-    esp_err_t i2s_out = ESP_ERR_NOT_FINISHED;
+    esp_err_t speaker = ESP_ERR_NOT_FINISHED;
+    esp_err_t audio_chip = ESP_ERR_NOT_FINISHED;
     esp_err_t pdm_mic = ESP_ERR_NOT_FINISHED;
 };
 inline Status &status() {
