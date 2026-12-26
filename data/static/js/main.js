@@ -8,7 +8,7 @@ import { openWavetableEditor, drawWavetablePreview } from "./wavetable-editor.js
 import { openLcdLayoutEditor } from "./lcd-layout-editor.js?v=20261225-lcd-10";
 import { openSamplerEditor } from "./sampler-editor.js?v=20261021-sampler-3";
 import { createMcpHost } from "./mcp-tools.js?v=20261117-mcp-3";
-import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-menu-2";
+import { nodeIconHtml, uiIconHtml } from "./node-icons.js?v=20261226-edit-1";
 import { defaultFm8Keys, handleFm8Midi, isFm8BindingKey, openFm8Dialog, renderFm8Summary } from "./fm8.js?v=20261015-fm8-21";
 
 // Header, status-bar and menu icons: index.html marks them with data-ui-icon, swapped for the SVG tiles here.
@@ -252,11 +252,11 @@ document.getElementById("infoClose").addEventListener("click", closeInfo);
 const toast = document.getElementById("toast");
 let toastTimer = null;
 
-function showToast(message) {
+function showToast(message, durationMs = 2000) {
   toast.textContent = message;
   toast.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.add("hidden"), 2000);
+  toastTimer = setTimeout(() => toast.classList.add("hidden"), durationMs);
 }
 
 
@@ -20690,6 +20690,86 @@ function copyWidgets(ids) {
 
 
 
+// ---- Edit actions, shared by the Edit menu and the keyboard ----
+// The link widgets (To Master, Audio Outputs) can be neither copied nor deleted.
+function editableSelection() {
+  return [...selectedWidgetIds].filter((id) => {
+    const el = document.getElementById(id);
+    return el && !LINK_WIDGET_TYPES.includes(el.dataset.widgetType);
+  });
+}
+
+function copySelection() {
+  const ids = editableSelection();
+  if (ids.length > 0) clipboard = copyWidgets(ids);
+}
+
+function duplicateSelection() {
+  const ids = editableSelection();
+  if (ids.length === 0) return;
+  pushHistorySnapshot();
+  pasteWidgets(copyWidgets(ids), GRID, GRID);
+}
+
+function selectAllWidgets() {
+  selectedWidgetIds = new Set(Array.from(canvasContent.querySelectorAll(".widget-instance"), (el) => el.id));
+  updateSelectionClasses();
+}
+
+function deleteSelection() {
+  const ids = editableSelection();
+  if (ids.length === 0) return;
+  pushHistorySnapshot();
+  ids.forEach((id) => removeWidget(id));
+  clearSelection();
+  drawConnections();
+  savePresetNow();
+}
+
+// Key presses that follow each other within a second share one undo step.
+const NUDGE_RUN_MS = 1000;
+let lastNudge = { at: 0, ids: "", undoStep: null };
+
+function nudgeSelection(dx, dy) {
+  const targets = [...selectedWidgetIds].map((id) => document.getElementById(id)).filter(Boolean);
+  if (targets.length === 0 || suppressHistory) return;
+  const now = performance.now();
+  const ids = targets.map((el) => el.id).join();
+  const sameRun = now - lastNudge.at < NUDGE_RUN_MS && lastNudge.ids === ids && undoStack.at(-1) === lastNudge.undoStep;
+  if (!sameRun) pushHistorySnapshot();
+  lastNudge = { at: now, ids, undoStep: undoStack.at(-1) };
+  targets.forEach((el) => {
+    el.style.left = `${el.offsetLeft + dx}px`;
+    el.style.top = `${el.offsetTop + dy}px`;
+  });
+  drawConnections();
+  markDirty();
+}
+
+const EDIT_MENU_ACTIONS = {
+  menuUndo: { run: undoLastAction, enabled: () => undoStack.length > 0 },
+  menuRedo: { run: redoLastAction, enabled: () => redoStack.length > 0 },
+  menuCopy: { run: copySelection, enabled: () => editableSelection().length > 0 },
+  menuPaste: { run: startPendingPaste, enabled: () => clipboard.widgets.length > 0 },
+  menuDuplicate: { run: duplicateSelection, enabled: () => editableSelection().length > 0 },
+  menuSelectAll: { run: selectAllWidgets, enabled: () => canvasContent.querySelector(".widget-instance") !== null },
+  menuDelete: { run: deleteSelection, enabled: () => editableSelection().length > 0 },
+};
+Object.entries(EDIT_MENU_ACTIONS).forEach(([id, action]) => {
+  document.getElementById(id).addEventListener("click", (event) => {
+    event.stopPropagation();
+    menuItems.forEach((item) => item.classList.remove("open"));
+    action.run();
+  });
+});
+document.getElementById("menuUndo").closest(".menu-item").addEventListener("click", () => {
+  Object.entries(EDIT_MENU_ACTIONS).forEach(([id, action]) => {
+    document.getElementById(id).disabled = !action.enabled();
+  });
+});
+
+const NUDGE_KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
     e.preventDefault();
@@ -20708,26 +20788,27 @@ document.addEventListener("keydown", (e) => {
   if (activeElement?.isContentEditable || activeElement?.closest?.('[contenteditable="true"]')) return;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
 
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && e.shiftKey) {
-    e.preventDefault();
-    redoLastAction();
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-    e.preventDefault();
-    undoLastAction();
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
-    e.preventDefault();
-    redoLastAction();
+  // The canvas behind an open dialog stays as it is.
+  if (document.querySelector(".modal-overlay:not(.hidden)")) return;
+
+  const key = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    if (key === "z") (e.shiftKey ? redoLastAction : undoLastAction)();
+    else if (key === "y") redoLastAction();
+    else if (key === "c" && selectedWidgetIds.size > 0) copySelection();
+    else if (key === "v" && clipboard.widgets.length > 0) startPendingPaste();
+    else if (key === "d") duplicateSelection();
+    else if (key === "a") selectAllWidgets();
+    else return;
+    if (key !== "c") e.preventDefault(); // Ctrl+C still copies marked text
   } else if ((e.key === "Delete" || e.key === "Backspace") && selectedWidgetIds.size > 0) {
     e.preventDefault();
-    pushHistorySnapshot();
-    Array.from(selectedWidgetIds).forEach(removeWidget);
-    selectedWidgetIds.clear();
-    drawConnections();
-    savePresetNow(); 
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && selectedWidgetIds.size > 0) {
-    clipboard = copyWidgets(selectedWidgetIds);
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" && clipboard.widgets.length > 0) {
-    startPendingPaste();
+    deleteSelection();
+  } else if (NUDGE_KEYS[e.key] && !e.altKey && !e.defaultPrevented && selectedWidgetIds.size > 0) {
+    e.preventDefault();
+    const step = e.shiftKey ? 1 : GRID;
+    const [dx, dy] = NUDGE_KEYS[e.key];
+    nudgeSelection(dx * step, dy * step);
   }
 });
 
@@ -24964,6 +25045,12 @@ async function saveToServer(name, options) {
   return saved;
 }
 
+// The device explains a rejected request in a short plain text body.
+async function responseError(res) {
+  const text = (await res.text().catch(() => "")).trim();
+  return text && text.length <= 120 && !text.startsWith("<") ? text : `HTTP ${res.status}`;
+}
+
 async function postPresetToServer(name, { reload = true, layout = false } = {}) {
   try {
     // reload=0: only parameter values changed - the device keeps its running graph instead of
@@ -24975,13 +25062,11 @@ async function postPresetToServer(name, { reload = true, layout = false } = {}) 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(serializePreset()),
     });
-    if (!res.ok) {
-      appendLog(`Preset could not be saved: HTTP ${res.status}`);
-      return false;
-    }
+    if (!res.ok) throw new Error(await responseError(res));
     return true;
   } catch (err) {
     appendLog(`Preset could not be saved: ${err.message}`);
+    showToast(`Preset could not be saved: ${err.message}`, 5000);
     return false;
   }
 }
@@ -25602,6 +25687,11 @@ function fitPageToView() {
 }
 
 async function applyPresetData(data, { fitToView = false } = {}) {
+  if (!suppressHistory) {
+    // Another preset: undoing into the previous one would save its patch under the new name.
+    undoStack = [];
+    redoStack = [];
+  }
   presetDescription = {
     title: typeof data.title === "string" ? data.title : "",
     description: typeof data.description === "string" ? data.description : "",
@@ -25909,11 +25999,11 @@ async function loadPresetByName(name, { activate = true } = {}) {
         : "/api/preset/select";
       const selectRes = await fetch(selectUrl, { method: "POST" });
       if (generation !== presetLoadGeneration) return;
-      if (!selectRes.ok) throw new Error(`Select HTTP ${selectRes.status}`);
+      if (!selectRes.ok) throw new Error(await responseError(selectRes));
     }
     const url = name ? `/api/preset?name=${encodeURIComponent(name)}` : "/api/preset";
     const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(await responseError(res));
     const headerName = res.headers.get("X-Preset-Name") || "";
     const data = await res.json();
     if (generation !== presetLoadGeneration) return;
@@ -25924,7 +26014,9 @@ async function loadPresetByName(name, { activate = true } = {}) {
   } catch (err) {
     if (generation !== presetLoadGeneration) return;
     pendingPresetName = null;
+    presetSelect.value = currentPresetName || ""; // the menu already shows the name that failed
     appendLog(`Preset could not be loaded: ${err.message}`);
+    showToast(`Preset could not be loaded: ${err.message}`, 5000);
     restoringPreset = false;
   }
 }

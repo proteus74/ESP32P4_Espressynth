@@ -300,6 +300,31 @@ button:hover {
   opacity: 1;
 }
 
+.dropdown button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.dropdown button:disabled:hover {
+  background: none;
+}
+
+/* Keyboard shortcut at the right edge of an entry. */
+.dropdown kbd {
+  margin-left: auto;
+  padding-left: 1.5rem;
+  font: inherit;
+  font-size: 0.8rem;
+  opacity: 0.6;
+}
+
+.dropdown hr {
+  width: 100%;
+  margin: 0.25rem 0;
+  border: none;
+  border-top: 1px solid var(--card-border);
+}
+
 .dropdown-check {
   display: flex;
   align-items: center;

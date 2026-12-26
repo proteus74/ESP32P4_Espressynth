@@ -1,0 +1,15 @@
+<h2>What it's for</h2>
+<p>Counts triggers: every time the signal at Count goes high, the output rises by 1. Use it to step
+through sounds or patterns, or to trigger something after a number of beats.</p>
+<h2>Inputs</h2>
+<ul>
+<li><span class="port-label">Count</span> — adds 1 each time the signal rises to 5 V or more. A signal that stays high counts only once.</li>
+<li><span class="port-label">Reset</span> — sets the counter to 0 at 5 V or more. While it stays high, nothing is counted.</li>
+</ul>
+<h2>Output</h2>
+<p><span class="port-label">Counts</span> — the count as a plain number: 3 after three triggers. It is not limited to 10 V and keeps rising until you reset it.</p>
+<h2>Good to know</h2>
+<ul>
+<li>The count is not saved: it starts at 0 when the preset is loaded.</li>
+<li>To bring the count into a CV range, patch it through Divide.</li>
+</ul>

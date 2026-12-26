@@ -1,0 +1,25 @@
+<h2>What it's for</h2>
+<p>Lets only part of a MIDI stream through: one channel, one note, or one note on one channel. Typical
+uses are giving each drum sound its own key, or splitting two keyboards that send on different
+channels.</p>
+<h2>Input</h2>
+<p><span class="port-label">MIDI-In</span> — a MIDI stream, from the MIDI output of a Midi-In or of another MIDI-Filter.</p>
+<h2>Outputs</h2>
+<ul>
+<li><span class="port-label">MIDI-Out</span> — the filtered stream, for other MIDI-aware widgets.</li>
+<li><span class="port-label">Pitch</span> — the note as a pitch CV (1 V per octave).</li>
+<li><span class="port-label">Note (0–127)</span> — the MIDI note number.</li>
+<li><span class="port-label">Velocity</span> — how hard the key was struck, as CV.</li>
+<li><span class="port-label">Gate</span> — high while a matching key is held. Patch it into an ADSR or a drum sound.</li>
+</ul>
+<h2>Settings</h2>
+<ul>
+<li><span class="port-label">Channel</span> — All, or one MIDI channel from 1 to 16.</li>
+<li><span class="port-label">Note</span> — All, or one note.</li>
+</ul>
+<h2>Good to know</h2>
+<ul>
+<li>The Note setting only filters notes. Controllers, pedal and pitch bend of the selected channel always pass.</li>
+<li>If you change a setting while a key is held, its release still gets through, so no note hangs.</li>
+<li>The number of voices comes from the Midi-In in front of the filter.</li>
+</ul>

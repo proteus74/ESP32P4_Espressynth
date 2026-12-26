@@ -44,9 +44,16 @@ The output nodes on the FX page depend on the board configuration:
 | Rename a node | Double-click its title |
 | Delete a node | × in the node header |
 | Select several nodes | Drag a lasso on empty canvas, or Shift/Ctrl-click nodes |
+| Select all nodes of the page | Ctrl+A |
+| Move the selection | Arrow keys by 20 px, with Shift by 1 px |
+| Copy, paste, duplicate | Ctrl+C, Ctrl+V (click to place the copy), Ctrl+D |
+| Delete the selection | Del |
+| Undo, redo | Ctrl+Z, Ctrl+Y (up to 60 steps, until another preset is loaded) |
 | Zoom | Mouse wheel |
 | Pan | Drag with the middle mouse button |
 | Fit everything into view | Middle-click on empty canvas |
+
+The **Edit** menu has the same actions with their shortcuts. *To Master* and *Audio Outputs* can be neither copied nor deleted.
 
 All control signals use a 0–10 V range, like a hardware modular. Pitch follows 1 V per octave.
 

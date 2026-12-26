@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ESPRESSYNTH</title>
 <link rel="icon" type="image/png" href="/static/img/FavLogo.png?v=20260910-64px">
-<link rel="stylesheet" href="/static/css/style.css?v=20261226-menu-2">
+<link rel="stylesheet" href="/static/css/style.css?v=20261226-edit-1">
 </head>
 <body>
 
@@ -30,11 +30,20 @@
     <span>Edit</span>
     <div class="dropdown">
       <button id="menuEditLcdLayout" title="Arrange the current page on the touch display"><span data-ui-icon="layout"></span>Edit UI Layout</button>
+      <hr>
+      <button id="menuUndo"><span data-ui-icon="undo"></span>Undo<kbd>Ctrl+Z</kbd></button>
+      <button id="menuRedo"><span data-ui-icon="redo"></span>Redo<kbd>Ctrl+Y</kbd></button>
+      <hr>
+      <button id="menuCopy"><span data-ui-icon="copy"></span>Copy<kbd>Ctrl+C</kbd></button>
+      <button id="menuPaste"><span data-ui-icon="paste"></span>Paste<kbd>Ctrl+V</kbd></button>
+      <button id="menuDuplicate"><span data-ui-icon="duplicate"></span>Duplicate<kbd>Ctrl+D</kbd></button>
+      <button id="menuSelectAll"><span data-ui-icon="select-all"></span>Select All<kbd>Ctrl+A</kbd></button>
+      <button id="menuDelete"><span data-ui-icon="delete"></span>Delete<kbd>Del</kbd></button>
+      <hr>
       <button id="menuAddPage"><span data-ui-icon="add-page"></span>Add Page</button>
       <button id="menuCopyPage" title="Copy the current sound page"><span data-ui-icon="copy-page"></span>Copy Page</button>
       <button id="menuPastePage" disabled><span data-ui-icon="paste-page"></span>Paste Page</button>
-      <button><span data-ui-icon="undo"></span>Undo</button>
-      <button><span data-ui-icon="copy"></span>Copy</button>
+      <hr>
       <button id="menuPresetDescription"><span data-ui-icon="annotation"></span>Preset Description</button>
     </div>
   </div>
@@ -1472,6 +1481,6 @@
   <div class="log-window-body" id="logWindowBody"></div>
 </div>
 
-<script type="module" src="/static/js/main.js?v=20261226-menu-2"></script>
+<script type="module" src="/static/js/main.js?v=20261226-edit-1"></script>
 </body>
 </html>
