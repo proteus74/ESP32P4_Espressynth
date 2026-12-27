@@ -11,9 +11,9 @@ Built with ESP-IDF 6.1 · [Apache License 2.0](LICENSE)
 ## Highlights
 
 - **Browser patch editor**, served by the device itself. Nothing to install; open `http://espressynth.local` in Chrome or Edge.
-- **About 80 node types**: oscillators, an FM8 (DX7-compatible) engine, sample and SoundFont players, envelopes, sequencers, filters, effects, math and logic, meters and I/O. See [Nodes](#nodes).
+- **More than 80 node types**: oscillators, an FM8 (DX7-compatible) engine, sample and SoundFont players, envelopes, sequencers, filters, effects, math and logic, meters and I/O. See [Nodes](#nodes).
 - **Low latency**: about 11 ms from MIDI note-on to sound with the default settings (calculated, no underruns measured). See [Audio and latency](#audio-and-latency).
-- **Polyphony** through the Midi-In node, with MIDI key filtering.
+- **Polyphony** through the Midi-In node, with MIDI key filtering: up to 16 voices in the ready-made images, 32 in your own build. How many a patch can really play depends on its nodes, see [How many voices](#how-many-voices).
 - **MIDI in and out** with USB devices (host), BLE MIDI, and a computer over USB (switchable in the settings). A Midi-Out node lets the patch play other instruments.
 - **Program Change** selects presets, by numbers that you assign.
 - **MIDI clock**: follow a DAW or drum machine, or send the clock yourself.
@@ -129,6 +129,20 @@ Audio runs at a fixed 44.1 kHz. Output latency is the sum of two stages, both se
 
 That gives roughly 11 ms from a USB-MIDI note-on to sound (calculated). The render task keeps to its time budget per block; the status bar's *Underruns* counter should stay at 0. How the defaults were chosen and measured: [documentation/audio-latency.md](documentation/audio-latency.md). RAM use and PSRAM placement: [documentation/memory.md](documentation/memory.md).
 
+### How many voices
+
+The synth engine has one CPU core almost to itself and runs there with a higher priority than display, network and web editor, which live on the other core. Nodes without a signal rest until something reaches them. Measured on the JC1060P470C (ESP32-P4 v1.3, 360 MHz), share of the time budget per block:
+
+| Patch | Load | Highest number of voices |
+| --- | --- | --- |
+| *In The Air*, nothing playing | 7 % | |
+| *In The Air*, pattern sequencer + 12 voices | 42 % | |
+| 3 oscillators, 2 envelopes, Curtis filter and chorus per voice, plus delay and reverb | 67 % with 12 voices | 16 without dropouts (91 %) |
+| 2 FM oscillators and a wavetable per voice, same filter and effects | 80 % with 12 voices | 14 without dropouts (94 %) |
+| 2 Hammonds with all 9 drawbars per voice, same filter and effects | 78 % with 10 voices | 12 without dropouts (92 %) |
+
+Put effects such as chorus, delay and reverb on the FX page: there they run once, on the Sound Generation page once per voice. Details: [documentation/audio-latency.md](documentation/audio-latency.md#cpu-load-of-the-engine).
+
 A WM8960 or ES8388 is adjusted under **Codec controls** in **Settings > Hardware > Audio & I2C**: input, input gain, mic boost and bias (WM8960), ADC volume, headphone and speaker level. Changes work at once and are kept on the device, not in the preset. **Scan I2C** in the same dialog lists every address that answers, which quickly shows a wiring fault.
 
 ## Reliability
@@ -229,6 +243,11 @@ The tests are in `tools/audio_engine_parity`:
 
 Recent changes (full list in [ChangeLog.MD](ChangeLog.MD), written in German):
 
+- Much faster synth engine: the *In The Air* preset with sequencer and 10 voices needs 39 % of the audio core instead of 91 %, and 7 % when nothing plays. Drawing on MIPI displays no longer disturbs the sound.
+- MIDI clock in and out, Midi-Out node, USB MIDI to a computer, Program Change for presets.
+- Keyboard and pads on the touch display, layout editor for the display pages.
+- Rotary encoders, buttons and pots as hands-on controls.
+- New nodes: Quantizer, Random, Chaos and Slew.
 - MCP server: AI assistants can build and play patches through the editor.
 - Parameter journal for knobs and buttons changed on the device.
 - Add-on hardware (WM8960 and ES8388 codecs with live codec controls, I2S DACs and amps, PDM microphone, second I2C bus, CV modules) is set up in the web UI instead of menuconfig and works with the ready-made images.

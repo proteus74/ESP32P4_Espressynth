@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DspPrimitives.h"
-#include "EspAudioEffectsAdapter.h"
+#include "EqBand.h"
 #include "NodeTypes.h"
 #include "SynthConfig.h"
 
@@ -238,31 +238,24 @@ struct MidiSplitState
 // FilterState is defined (state + render/build/destroy/setParam logic
 // together) in nodes/FilterNode.h.
 
-// First ESP_AUDIO_EFFECTS-backed node. One peaking band keeps the initial
-// preset/UI contract small; the wrapper can later grow into a filter bank
-// without changing the graph's stereo ports or S32 conversion boundary.
+// One-band stereo equalizer, see EspEqEffect.h.
 struct EspEqState
 {
-    void *handle = nullptr;
-    espae::S32PlanarScratch scratch;
+    EqBand band;
     float frequencyHz = 1000.0f;
     float q = 1.0f;
     float gainDb = 0.0f;
     EqFilterKind filterType = EqFilterKind::Peak;
-    bool ready = false;
     bool bypass = false;
 };
 
-// Second ESP_AUDIO_EFFECTS-backed node - an 8-band graphic EQ. Same S32
-// scratch/handle plumbing as EspEqState, just filter_num=8 instead of 1 (see
-// GraphicEqEffect.h). Q is fixed per band (not user-editable, no port for
+// 8-band graphic EQ, see GraphicEqEffect.h. Q is fixed per band (not user-editable, no port for
 // it); only each band's gain (settings-fixed frequency, CV/slider-editable
 // gain) and a final output trim are live-controllable.
 struct GraphicEqState
 {
     static constexpr int kBandCount = 8;
-    void *handle = nullptr;
-    espae::S32PlanarScratch scratch;
+    EqBand bands[kBandCount];
     float frequencyHz[kBandCount] = {63.0f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 14000.0f};
     float gainDb[kBandCount] = {};
     // CV mapping for the "bandN" ports (see PortTables.h / NodeRender.h).
@@ -270,7 +263,6 @@ struct GraphicEqState
     float bandMax[kBandCount] = {};
     bool bandLog[kBandCount] = {};
     float outputGainCv = 10.0f; // 0-10V, 10V = unity (cv::vcaGain)
-    bool ready = false;
     bool bypass = false;
 };
 
@@ -364,6 +356,7 @@ struct EnvelopeFollowerState
     float preGainCv = 5.0f;
     float envelope = 0.0f;
     // Cached derived values (see FilterState::coeffsDirty/audioCoeffsInitialized).
+    float usedAttackCv = 0.0f, usedReleaseCv = 0.0f, usedPreGainCv = 0.0f; // what they were computed from
     float coeffAttack = 0.0f;
     float coeffRelease = 0.0f;
     float preGain = 1.0f;
@@ -634,7 +627,6 @@ struct DrumSequencerState
     uint8_t retriggerGapRemaining[synth::kDrumSequencerMaxTracks] = {};
     float *outPorts[synth::kDrumSequencerMaxTracks * 2 - 2] = {};
     uint32_t connectedOutMask = 0;  // bit per output port with an outgoing edge, set by GraphBuilder
-    bool idleOutputsWritten = false; // stopped: outputs already hold their constant idle values
 };
 
 // ChorusState is defined (state + render/build/destroy/setParam logic
@@ -657,6 +649,7 @@ struct AudioOutState
     float gain = 10.0f;
     bool muted = false;
     float muteSmoothed = 1.0f;
+    float peak = 0.0f; // loudest input sample of the block, 1.0 = full scale (0 while muted)
 };
 
 // vu-meter: smoothed mean square of the input, published by SynthEngine for the touch display.

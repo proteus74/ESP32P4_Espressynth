@@ -164,6 +164,34 @@ inline void triggerStep(DrumSequencerState &s, uint16_t totalSteps)
     }
 }
 
+// Writes `count` samples of one track and runs its pulse/retrigger counters along, in runs of equal
+// values. `gapCounted`: the first sample's step of the retrigger gap has already been taken.
+inline void writeTrack(DrumSequencerState &s, uint8_t track, float *trigger, float *velocity, size_t count,
+                       bool gapCounted)
+{
+    uint32_t &pulse = s.pulseSamplesRemaining[track];
+    auto &gap = s.retriggerGapRemaining[track];
+    if (velocity != nullptr) std::fill_n(velocity, count, s.heldVelocity[track]);
+    for (size_t i = 0; i < count;)
+    {
+        size_t run = count - i;
+        if (gap > 0)
+        {
+            if (gapCounted && i == 0) run = 1;
+            else if (--gap == 0) pulse = s.pendingPulseSamples[track];
+            else run = 1;
+        }
+        const size_t high = pulse < run ? pulse : run;
+        if (trigger != nullptr)
+        {
+            std::fill_n(trigger + i, high, cv::kGateOnVolts);
+            std::fill_n(trigger + i + high, run - high, cv::kGateOffVolts);
+        }
+        pulse -= high;
+        i += run;
+    }
+}
+
 // Mirrors portSample(): a wired gate is checked sample by sample, an unwired
 // one is the single control value.
 inline bool gateLowForBlock(const NodeInstance &inst, size_t frames)
@@ -238,39 +266,51 @@ inline void render(NodeInstance &inst, size_t frames)
 
     // Stopped fast path: with the gate low for the whole block no step can
     // fire and no pulse is pending (a falling gate clears them), so every
-    // output is constant. Write it once, then leave the buffers untouched
-    // until the sequencer runs again. The internal clock phase needs no
-    // update - the next rising gate resets it anyway.
+    // output is constant. It is written in every block all the same: other
+    // widgets may have used the memory since (GraphBuilder's
+    // shareOutputBuffers). The internal clock phase needs no update - the
+    // next rising gate resets it anyway.
     if (!s.gatePrev && gateLowForBlock(inst, frames))
     {
-        if (!s.idleOutputsWritten)
+        for (uint8_t track = 0; track < s.trackCount; ++track)
         {
-            for (uint8_t track = 0; track < s.trackCount; ++track)
-            {
-                if (trigger[track] != nullptr) std::fill_n(trigger[track], frames, cv::kGateOffVolts);
-                if (velocity[track] != nullptr) std::fill_n(velocity[track], frames, s.heldVelocity[track]);
-            }
-            s.idleOutputsWritten = true;
+            if (trigger[track] != nullptr) std::fill_n(trigger[track], frames, cv::kGateOffVolts);
+            if (velocity[track] != nullptr) std::fill_n(velocity[track], frames, s.heldVelocity[track]);
         }
         s.clockPrev = clockWired && portSample(inst, kClockPort, frames - 1) >= cv::kGateThresholdVolts;
         return;
     }
-    s.idleOutputsWritten = false;
+
+    // Tracks only change at a step or a gate edge; everything between two of those is written in one go.
+    size_t written = 0;
+    bool gapCounted = false;
+    auto writeUntil = [&](size_t end) {
+        if (end == written) return;
+        for (uint8_t track = 0; track < s.trackCount; ++track)
+        {
+            writeTrack(s, track, trigger[track] != nullptr ? trigger[track] + written : nullptr,
+                       velocity[track] != nullptr ? velocity[track] + written : nullptr, end - written, gapCounted);
+        }
+        written = end;
+        gapCounted = false;
+    };
+    // Brings the counters to sample i, right before its event changes them.
+    auto beginEvent = [&](size_t i) {
+        writeUntil(i);
+        if (gapCounted) return;
+        for (uint8_t track = 0; track < s.trackCount; ++track)
+        {
+            if (s.retriggerGapRemaining[track] > 0 && --s.retriggerGapRemaining[track] == 0)
+                s.pulseSamplesRemaining[track] = s.pendingPulseSamples[track];
+        }
+        gapCounted = true;
+    };
 
     for (size_t i = 0; i < frames; ++i)
     {
-        for (uint8_t track = 0; track < s.trackCount; ++track)
-        {
-            if (s.retriggerGapRemaining[track] > 0)
-            {
-                --s.retriggerGapRemaining[track];
-                if (s.retriggerGapRemaining[track] == 0)
-                    s.pulseSamplesRemaining[track] = s.pendingPulseSamples[track];
-            }
-        }
-
         const bool gateNow = portSample(inst, kGatePort, i) >= cv::kGateThresholdVolts;
         bool triggeredByGate = false;
+        if (gateNow != s.gatePrev) beginEvent(i);
         if (gateNow && !s.gatePrev)
         {
             s.currentStep = 0;
@@ -319,17 +359,13 @@ inline void render(NodeInstance &inst, size_t frames)
             s.clockPrev = false;
         }
 
-        if (!triggeredByGate && rising && gateNow) triggerStep(s, totalSteps);
-
-        for (uint8_t track = 0; track < s.trackCount; ++track)
+        if (!triggeredByGate && rising && gateNow)
         {
-            if (trigger[track] != nullptr)
-                trigger[track][i] = s.pulseSamplesRemaining[track] > 0 ? cv::kGateOnVolts : cv::kGateOffVolts;
-            if (velocity[track] != nullptr)
-                velocity[track][i] = s.heldVelocity[track];
-            if (s.pulseSamplesRemaining[track] > 0) --s.pulseSamplesRemaining[track];
+            beginEvent(i);
+            triggerStep(s, totalSteps);
         }
     }
+    writeUntil(frames);
 }
 
 inline void build(NodeInstance &inst, const WidgetParams &p)
@@ -364,7 +400,6 @@ inline void build(NodeInstance &inst, const WidgetParams &p)
     memset(s.pulseSamplesRemaining, 0, sizeof(s.pulseSamplesRemaining));
     memset(s.pendingPulseSamples, 0, sizeof(s.pendingPulseSamples));
     memset(s.retriggerGapRemaining, 0, sizeof(s.retriggerGapRemaining));
-    s.idleOutputsWritten = false;
 }
 
 inline void destroy(NodeInstance &inst)

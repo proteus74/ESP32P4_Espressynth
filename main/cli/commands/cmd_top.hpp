@@ -5,6 +5,7 @@
 // (ulTaskGetIdleRunTimePercentForCore(), from freertos/idf_additions.h -- this project's
 // FreeRTOS build is the classic, not the newer "SMP", kernel).
 
+#include "esp_attr.h"
 #include "esp_console.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -16,7 +17,7 @@ namespace Feature::CLI::Commands {
 
 namespace {
 
-constexpr int MAX_LISTED_TASKS = 32;
+constexpr int MAX_LISTED_TASKS = 48; // uxTaskGetSystemState() returns nothing at all when there are more
 
 inline const char* task_state_name(eTaskState state) {
     switch (state) {
@@ -45,7 +46,7 @@ inline int cli_cmd_top(int argc, char** argv) {
     (void)argc;
     (void)argv;
 
-    static TaskStatus_t status[MAX_LISTED_TASKS];
+    EXT_RAM_BSS_ATTR static TaskStatus_t status[MAX_LISTED_TASKS];
     const UBaseType_t count = uxTaskGetSystemState(status, MAX_LISTED_TASKS, nullptr);
 
     // Percentage of one core's wall-clock time each task has consumed since boot -- a task

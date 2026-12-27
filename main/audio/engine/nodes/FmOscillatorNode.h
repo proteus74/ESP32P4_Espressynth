@@ -738,51 +738,38 @@ IRAM_ATTR inline void render(NodeInstance &inst, size_t frames)
         return;
     }
 
-    if (needsAudioRatePitch)
+    if (needsAudioRatePitch && phaseModulatable) // noise has no pitch
     {
-        if (modulationActive)
+        OscillatorBlock block;
+        fillIncrements(block, pitchNeedsAudioRate ? inputOf(inst, 1) : Input{&pitchCvConst, 0},
+                       tuneNeedsAudioRate ? inputOf(inst, 2) : Input{&tuneVoltsConst, 0}, tuneCenterVolts, 1.0f, frames);
+        for (size_t i = 0; i < frames; ++i)
         {
-            for (size_t i = 0; i < frames; ++i)
-            {
-                const float pitchCv = pitchNeedsAudioRate
-                                          ? portSample(inst, 1, i)
-                                          : pitchCvConst;
-                const float tuneVolts = tuneNeedsAudioRate ? portSample(inst, 2, i) : tuneVoltsConst;
-                const float hz = cv::hzFromPitchCv(pitchCv + (tuneVolts - tuneCenterVolts));
-                const float amp = ampConstantForBlock
-                                      ? ampConstantValue
-                                      : (hasAmpRamp ? ampRampStart + ampRampStep * static_cast<float>(i)
+            const float amp = ampConstantForBlock
+                                  ? ampConstantValue
+                                  : (hasAmpRamp ? ampRampStart + ampRampStep * static_cast<float>(i)
                                                 : baseAmp + cv::vcaGain(ampBuf != nullptr ? ampBuf[i] : ampScalar, false));
-                const float gainMul = gainFed ? cv::vcaGain(gainBuf[i], false)
-                                              : (gainConverged ? gainTarget : s.gainSmooth.process(gainTarget));
-                float phaseOffset = fmActive ? fmInBuf[i] * phaseOffsetScale : 0.0f;
-                if (feedbackActive)
-                    phaseOffset += s.feedbackSample * feedbackAmount;
-                const float sample = s.phaseGen.processWithIncrement(wave, hz * kInvSampleRate, phaseOffset, dutyThresholdInt);
-                if (feedbackActive)
-                    s.feedbackSample = sample;
-                inst.outL[i] = sample * amp * gainMul * cv::kAudioPeakVolts;
-            }
+            const float gainMul = gainFed ? cv::vcaGain(gainBuf[i], false)
+                                          : (gainConverged ? gainTarget : s.gainSmooth.process(gainTarget));
+            block.level[i] = amp * gainMul * cv::kAudioPeakVolts;
         }
-        else
-        {
-            for (size_t i = 0; i < frames; ++i)
-            {
-                const float pitchCv = pitchNeedsAudioRate
-                                          ? portSample(inst, 1, i)
-                                          : pitchCvConst;
-                const float tuneVolts = tuneNeedsAudioRate ? portSample(inst, 2, i) : tuneVoltsConst;
-                const float hz = cv::hzFromPitchCv(pitchCv + (tuneVolts - tuneCenterVolts));
-                const float amp = ampConstantForBlock
-                                      ? ampConstantValue
-                                      : (hasAmpRamp ? ampRampStart + ampRampStep * static_cast<float>(i)
-                                                : baseAmp + cv::vcaGain(ampBuf != nullptr ? ampBuf[i] : ampScalar, false));
-                const float gainMul = gainFed ? cv::vcaGain(gainBuf[i], false)
-                                              : (gainConverged ? gainTarget : s.gainSmooth.process(gainTarget));
-                const float sample = s.phaseGen.processWithIncrement(wave, hz * kInvSampleRate, 0.0f, dutyThresholdInt);
-                inst.outL[i] = sample * amp * gainMul * cv::kAudioPeakVolts;
-            }
-        }
+        withPeriodicWave(wave,
+                         [&](auto kWave)
+                         {
+                             constexpr WaveType W = decltype(kWave)::value;
+                             auto run = [&](auto offsetAt)
+                             {
+                                 s.phaseGen.processBlock<W>(block.increments, dutyThresholdInt, s.feedbackSample,
+                                                            block.level, inst.outL, frames, offsetAt);
+                             };
+                             const float silentFmIn = 0.0f;
+                             const Input fmIn = fmActive ? inputOf(inst, 5) : Input{&silentFmIn, 0};
+                             if (modulationActive)
+                                 run([&](size_t i, float previous)
+                                     { return PhaseOsc::toPhaseOffsetInt(fmIn[i] * phaseOffsetScale + previous * feedbackAmount); });
+                             else
+                                 run([](size_t, float) { return 0u; });
+                         });
         return;
     }
 

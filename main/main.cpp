@@ -1,3 +1,4 @@
+#include "esp_attr.h"
 #include "app_events.hpp"
 #include "app_startup.hpp"
 #include "features/display/touch_ui.hpp"
@@ -47,7 +48,7 @@ bool read_json_string(const char *json, const char *field, char *out, size_t out
 }
 
 void read_preset_metadata(const char *path, UiPresetEntry *entry) {
-    static char json[4096];
+    EXT_RAM_BSS_ATTR static char json[4096];
     size_t length = 0;
     // A parked save is newer than the file (PresetWriteCache.hpp).
     if (char *pending = presetcache::copyPending(path, length)) {

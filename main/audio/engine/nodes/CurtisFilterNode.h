@@ -103,19 +103,73 @@ inline float tptG(float hz)
     return tanW / (1.0f + tanW);
 }
 
-inline float processStage(CurtisFilterState &s, int index, float input)
+// The soft clip, drive included, as straight pieces "offset + slope * volts": positive and negative
+// halves clip differently (drive 1.08 and 0.96). Three clips per sample and voice are most of what
+// this filter costs, and each step of one waits several cycles for the FPU: this form needs the
+// fewest steps in a row.
+struct ClipTable
 {
-    const float v = (input - s.stage[index]) * s.g;
-    const float output = v + s.stage[index];
-    s.stage[index] = output + v;
-    return output;
+    static constexpr int kSegments = 512; // power of two: one compare checks two indices at once
+    static constexpr float kRangeVolts = 20.0f;
+    static constexpr float kIndexScale = kSegments / (2.0f * kRangeVolts);
+    static constexpr float kIndexOffset = kSegments / 2;
+    struct Segment
+    {
+        float offset, slope;
+    };
+    Segment segments[kSegments];
+    float low, high; // beyond the range
+
+    static float curve(float volts)
+    {
+        return cv::kAudioPeakVolts * tanhf(volts * cv::kInvAudioPeakVolts * (volts < 0.0f ? 0.96f : 1.08f));
+    }
+    // Moving the corners a little to the outside of the curve halves the error of the straight
+    // pieces. Zero stays exact: silence in, silence out.
+    static float corner(int i)
+    {
+        const float step = 1.0f / kIndexScale;
+        const float volts = (static_cast<float>(i) - kIndexOffset) * step;
+        if (i == kSegments / 2) return 0.0f;
+        return curve(volts) - (curve(volts + step) - 2.0f * curve(volts) + curve(volts - step)) / 16.0f;
+    }
+    ClipTable()
+    {
+        for (int i = 0; i < kSegments; ++i)
+        {
+            const float left = corner(i);
+            const float slope = (corner(i + 1) - left) * kIndexScale;
+            segments[i] = {left - slope * (static_cast<float>(i) - kIndexOffset) / kIndexScale, slope};
+        }
+        low = corner(0);
+        high = corner(kSegments);
+    }
+};
+inline const ClipTable clipTable;
+
+inline int32_t clipIndex(float volts)
+{
+    return static_cast<int32_t>(volts * ClipTable::kIndexScale + ClipTable::kIndexOffset);
 }
 
-inline float asymmetricClip(float value)
+inline float clipPiece(float volts, int32_t index)
 {
-    const float normalized = value * cv::kInvAudioPeakVolts;
-    const float drive = normalized >= 0.0f ? 1.08f : 0.96f;
-    return cv::kAudioPeakVolts * dsp::tanhLookup(normalized * drive);
+    const ClipTable::Segment &segment = clipTable.segments[index];
+    return segment.offset + segment.slope * volts;
+}
+
+// NaN (and everything too large for the conversion) has an index outside the table as well.
+inline bool clipInRange(int32_t index)
+{
+    return static_cast<uint32_t>(index) < static_cast<uint32_t>(ClipTable::kSegments);
+}
+
+inline float asymmetricClip(float volts)
+{
+    const int32_t index = clipIndex(volts);
+    if (clipInRange(index)) [[likely]] return clipPiece(volts, index);
+    if (volts != volts) return volts; // NaN must reach the graph's non-finite recovery
+    return volts < 0.0f ? clipTable.low : clipTable.high;
 }
 
 using cv::filterKindFromCv;
@@ -140,41 +194,141 @@ inline float feedbackFromQ(const CurtisFilterState &s, float q, int poles)
     return amount * ceiling;
 }
 
+inline float ladderG(const CurtisFilterState &s, float cutoffCv)
+{
+    return clampf(tptG(cutoffHz(s, cutoffCv)), 0.0001f, 0.9995f);
+}
+
 inline void updateCoefficients(CurtisFilterState &s, float cutoffCv, float resonanceCv, int poles)
 {
-    s.g = clampf(tptG(cutoffHz(s, cutoffCv)), 0.0001f, 0.9995f);
+    s.g = ladderG(s, cutoffCv);
     s.feedback = isShelfKind(s.kind) ? 0.0f : feedbackFromQ(s, resonanceQ(s, resonanceCv), poles);
     s.coeffsDirty = false;
 }
 
-// Derives the requested response from the ladder taps. `last`/`prev` are the
-// final two one-pole outputs, which behave like a two-pole section - the same
-// identity the CEM3320's configurable wiring exploits (LP + 2*BP + HP = in).
-inline float outputForKind(FilterKind kind, float input, float prev, float last, float shelfMix)
+// The requested response as a mix of the filter input and the last two one-pole outputs, which
+// behave like a two-pole section - the same identity the CEM3320's configurable wiring exploits
+// (LP = last, BP = previous - last, HP = input - 2 * previous + last, LP + 2*BP + HP = in).
+struct OutputMix
 {
-    const float lowpass = last;
-    const float bandpass = prev - last;
-    const float highpass = input - 2.0f * prev + last;
+    float input, previous, last;
+};
+
+inline OutputMix outputMixForKind(FilterKind kind, float shelfMix)
+{
     switch (kind)
     {
     case FilterKind::None:
-        return input;
+        return {1.0f, 0.0f, 0.0f};
     case FilterKind::LowPass:
-        return lowpass;
+        return {0.0f, 0.0f, 1.0f};
     case FilterKind::BandPass:
-        return bandpass;
+        return {0.0f, 1.0f, -1.0f};
     case FilterKind::HighPass:
-        return highpass;
+        return {1.0f, -2.0f, 1.0f};
     case FilterKind::Notch:
-        return lowpass + highpass;
+        return {1.0f, -2.0f, 2.0f};
     case FilterKind::AllPass:
-        return input - 4.0f * bandpass;
+        return {1.0f, -4.0f, 4.0f};
     case FilterKind::LowShelf:
-        return input + shelfMix * lowpass;
+        return {1.0f, 0.0f, shelfMix};
     case FilterKind::HighShelf:
-        return input + shelfMix * highpass;
+        return {1.0f + shelfMix, -2.0f * shelfMix, shelfMix};
     }
-    return lowpass;
+    return {0.0f, 0.0f, 1.0f};
+}
+
+// Poles as a template parameter: the ladder unrolls and its state stays in registers for the
+// whole block instead of being loaded and stored for every pole of every sample.
+template <int Poles>
+inline void renderLadder(NodeInstance &inst, const float *cutoffCv, const float *resonanceCv, const OutputMix mix,
+                         size_t frames)
+{
+    CurtisFilterState &s = *inst.curtisFilter;
+    const float heldInput = inst.controlValue[0];
+    const float *in = inst.inPorts[0] != nullptr ? inst.inPorts[0] : &heldInput;
+    const size_t inStep = inst.inPorts[0] != nullptr ? 1 : 0;
+    float *out = inst.outL;
+    float s0 = s.stage[0], s1 = s.stage[1], s2 = s.stage[2], s3 = s.stage[3], s4 = s.stage[4], s5 = s.stage[5];
+    float &tail = Poles == 1 ? s0 : Poles == 2 ? s1 : Poles == 3 ? s2 : Poles == 4 ? s3 : Poles == 5 ? s4 : s5;
+
+    // The output of a sample is clipped together with the feedback of the next one: neither needs
+    // the other, so each uses the cycles the other one waits for the FPU.
+    float unclipped = 0.0f;
+    float beforeFirst;
+    float *slot = &beforeFirst;
+
+    const size_t step = cutoffCv != nullptr || resonanceCv != nullptr ? synth::controlStride() : frames;
+    for (size_t begin = 0; begin < frames; begin += step)
+    {
+        if (cutoffCv != nullptr || resonanceCv != nullptr)
+        {
+            const float cutoff = cutoffCv != nullptr ? cutoffCv[begin] : s.cutoffCv;
+            const float resonance = resonanceCv != nullptr ? resonanceCv[begin] : s.resonanceCv;
+            if (!s.audioCoeffsInitialized || s.coeffsDirty || cutoff != s.lastAudioCutoffCv || resonance != s.lastAudioResonanceCv)
+            {
+                // An envelope on the cutoff leaves the resonance alone: skip its half then.
+                if (s.audioCoeffsInitialized && !s.coeffsDirty && resonance == s.lastAudioResonanceCv)
+                    s.g = ladderG(s, cutoff);
+                else
+                    updateCoefficients(s, cutoff, resonance, Poles);
+                s.lastAudioCutoffCv = cutoff;
+                s.lastAudioResonanceCv = resonance;
+                s.audioCoeffsInitialized = true;
+            }
+        }
+        const float g = s.g;
+        const float h = 1.0f - g;
+        const float feedback = s.feedback;
+        float throughGain = g;
+        for (int p = 1; p < Poles; ++p) throughGain *= g;
+        const size_t end = frames - begin < step ? frames : begin + step;
+        for (size_t i = begin; i < end; ++i)
+        {
+            const float driven = tail * feedback;
+            const int32_t drivenIndex = clipIndex(driven);
+            const int32_t outputIndex = clipIndex(unclipped);
+            // What the poles already hold reaches the end of the ladder whatever the new input is.
+            float held = s0;
+            if constexpr (Poles > 1) held = held * g + s1;
+            if constexpr (Poles > 2) held = held * g + s2;
+            if constexpr (Poles > 3) held = held * g + s3;
+            if constexpr (Poles > 4) held = held * g + s4;
+            if constexpr (Poles > 5) held = held * g + s5;
+            float bent;
+            if (clipInRange(drivenIndex | outputIndex)) [[likely]]
+            {
+                bent = clipPiece(driven, drivenIndex);
+                *slot = clipPiece(unclipped, outputIndex);
+            }
+            else
+            {
+                bent = asymmetricClip(driven);
+                *slot = asymmetricClip(unclipped);
+            }
+            slot = &out[i];
+
+            const float input = *in;
+            in += inStep;
+            float previous = asymmetricClip(input + bent);
+            const float last = previous * throughGain + held * h;
+            // The poles one after the other: y = g * x + (1 - g) * state, state' = 2 * y - state.
+            const auto pole = [&](float &state) {
+                previous = previous * g + state * h;
+                state = 2.0f * previous - state;
+            };
+            if constexpr (Poles > 1) pole(s0);
+            if constexpr (Poles > 2) pole(s1);
+            if constexpr (Poles > 3) pole(s2);
+            if constexpr (Poles > 4) pole(s3);
+            if constexpr (Poles > 5) pole(s4);
+            tail = 2.0f * last - tail;
+            unclipped = input * mix.input + previous * mix.previous + last * mix.last;
+        }
+    }
+    *slot = asymmetricClip(unclipped);
+    const float stages[kCurtisMaxPoles] = {s0, s1, s2, s3, s4, s5};
+    for (int p = 0; p < Poles; ++p) s.stage[p] = stages[p];
 }
 } // namespace
 
@@ -220,7 +374,6 @@ inline void render(NodeInstance &inst, size_t frames)
     const NodeInstance &source = (globalActive && inst.primary != nullptr) ? *inst.primary : inst;
     const bool cutoffAudioFed = (source.audioConnectedPortMask & static_cast<uint8_t>(1u << 3)) != 0;
     const bool resonanceAudioFed = (source.audioConnectedPortMask & static_cast<uint8_t>(1u << 4)) != 0;
-    const size_t stride = synth::controlStride();
     const int poles = poleCount(s.slopeDb);
 
     if (!cutoffAudioFed && !resonanceAudioFed && s.coeffsDirty)
@@ -232,39 +385,17 @@ inline void render(NodeInstance &inst, size_t frames)
     // per block instead of one per sample.
     const float shelfMix = isShelfKind(kind) ? powf(10.0f, shelfGainDbFromCv(s.resonanceCv) / 20.0f) - 1.0f : 0.0f;
 
-    for (size_t i = 0; i < frames; ++i)
+    const OutputMix mix = outputMixForKind(kind, shelfMix);
+    const float *cutoffCv = cutoffAudioFed ? source.inPorts[3] : nullptr;
+    const float *resonanceCv = resonanceAudioFed ? source.inPorts[4] : nullptr;
+    switch (poles)
     {
-        if (cutoffAudioFed || resonanceAudioFed)
-        {
-            if (i % stride == 0)
-            {
-                const float cutoff = cutoffAudioFed ? source.inPorts[3][i] : s.cutoffCv;
-                const float resonance = resonanceAudioFed ? source.inPorts[4][i] : s.resonanceCv;
-                if (!s.audioCoeffsInitialized || cutoff != s.lastAudioCutoffCv || resonance != s.lastAudioResonanceCv)
-                {
-                    updateCoefficients(s, cutoff, resonance, poles);
-                    s.lastAudioCutoffCv = cutoff;
-                    s.lastAudioResonanceCv = resonance;
-                    s.audioCoeffsInitialized = true;
-                }
-            }
-        }
-
-        const float input = portSample(inst, 0, i);
-        const float feedbackTap = s.stage[poles - 1];
-        const float drivenInput = asymmetricClip(input + asymmetricClip(feedbackTap * s.feedback));
-        // Each pole is one TPT one-pole section, every stage feeding the next.
-        float chain = drivenInput;
-        float previous = drivenInput;
-        for (int p = 0; p < poles; ++p)
-        {
-            previous = chain;
-            chain = processStage(s, p, chain);
-        }
-        const float output = outputForKind(kind, input, previous, chain, shelfMix);
-        // tanhLookup is intrinsically bounded to +/-1, so asymmetricClip is
-        // already guaranteed to remain inside the audio voltage domain.
-        inst.outL[i] = asymmetricClip(output);
+    case 1: renderLadder<1>(inst, cutoffCv, resonanceCv, mix, frames); break;
+    case 2: renderLadder<2>(inst, cutoffCv, resonanceCv, mix, frames); break;
+    case 3: renderLadder<3>(inst, cutoffCv, resonanceCv, mix, frames); break;
+    case 4: renderLadder<4>(inst, cutoffCv, resonanceCv, mix, frames); break;
+    case 5: renderLadder<5>(inst, cutoffCv, resonanceCv, mix, frames); break;
+    default: renderLadder<6>(inst, cutoffCv, resonanceCv, mix, frames); break;
     }
 }
 

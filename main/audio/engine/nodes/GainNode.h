@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "../CvConventions.h"
+#include "../DspPrimitives.h"
 #include "../NodeInstance.h"
 #include "../PresetParser.h"
 #include "../SynthConfig.h"
@@ -57,6 +58,12 @@ inline void render(NodeInstance &inst, size_t frames)
         // before (converge-and-snap, ramp-descriptor shortcut for a tagged
         // ramp on "in").
         const float target = cv::vcaGain(s.amountCv, false) * cv::curveGain(s.curveCv);
+        if (portSilent(inst, 0, frames))
+        {
+            s.amountSmooth.snapTo(target);
+            emitSilence(inst, frames);
+            return;
+        }
         // Smoothing convergence stop (plan section 5, Gain/VCA row: same
         // pattern already applied to Oscillator/Hammond's gain - see
         // OscillatorNode.h): once the smoother has settled within epsilon
@@ -83,10 +90,9 @@ inline void render(NodeInstance &inst, size_t frames)
         }
         if (converged)
         {
-            for (size_t i = 0; i < frames; ++i)
-            {
-                inst.outL[i] = (in != nullptr ? in[i] : inScalar) * target;
-            }
+            if (in != nullptr) dsp::copyScaled(in, target, inst.outL, frames);
+            else
+                for (size_t i = 0; i < frames; ++i) inst.outL[i] = inScalar * target;
             return;
         }
         for (size_t i = 0; i < frames; ++i)
@@ -96,19 +102,36 @@ inline void render(NodeInstance &inst, size_t frames)
         return;
     }
 
-    // At least one of "amount"/"curve" is audio-rate fed - compute per sample.
-    const float *amountBuf = amountFed ? src.inPorts[1] : nullptr;
-    const float *curveBuf = curveFed ? src.inPorts[2] : nullptr;
+    // At least one of "amount"/"curve" is a cable: one stage after the other over the whole block.
+    float *out = inst.outL;
     const float amountTarget = cv::vcaGain(s.amountCv, false);
     const float curveTarget = cv::curveGain(s.curveCv);
-    for (size_t i = 0; i < frames; ++i)
+    if (portSilent(inst, 0, frames) || (amountFed && portSilent(src, 1, frames)) || (curveFed && portSilent(src, 2, frames)))
     {
-        const float outputGain = amountBuf != nullptr ? cv::vcaGain(amountBuf[i], false)
-                                                      : s.amountSmooth.process(amountTarget);
-        const float curveGain = curveBuf != nullptr ? cv::curveGain(curveBuf[i])
-                                                    : s.curveSmooth.process(curveTarget);
-        inst.outL[i] = (in != nullptr ? in[i] : inScalar) * outputGain * curveGain;
+        s.amountSmooth.snapTo(amountTarget);
+        s.curveSmooth.snapTo(curveTarget);
+        emitSilence(inst, frames);
+        return;
     }
+    if (in == nullptr)
+    {
+        for (size_t i = 0; i < frames; ++i) out[i] = inScalar;
+        in = out;
+    }
+    auto turnedByHand = [&](const float *from, OnePoleLowpass &smooth, float target)
+    {
+        if (fabsf(smooth.current() - target) <= 1e-4f)
+        {
+            smooth.snapTo(target);
+            dsp::copyScaled(from, target, out, frames);
+            return;
+        }
+        for (size_t i = 0; i < frames; ++i) out[i] = from[i] * smooth.process(target);
+    };
+    if (amountFed) dsp::multiplyByGain(in, src.inPorts[1], cv::kInvMaxVolts, 1.0f, out, frames);
+    else turnedByHand(in, s.amountSmooth, amountTarget);
+    if (curveFed) dsp::multiplyByGain(out, src.inPorts[2], 2.0f * cv::kInvMaxVolts, 2.0f, out, frames);
+    else turnedByHand(out, s.curveSmooth, curveTarget);
 }
 
 inline void build(NodeInstance &inst, const WidgetParams &p)

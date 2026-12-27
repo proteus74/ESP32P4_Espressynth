@@ -121,7 +121,11 @@ public:
         }
         const double steps = pos_ / kMidiTicksPerStep;
         grid_.phase = static_cast<float>(steps - std::floor(steps));
-        grid_.phasePerSample = static_cast<float>(rate_ / kMidiTicksPerStep);
+        if (rate_ != phaseRate_)
+        {
+            phaseRate_ = rate_;
+            grid_.phasePerSample = static_cast<float>(rate_ / kMidiTicksPerStep);
+        }
         grid_.active = counting;
         grid_.running = running_;
 
@@ -145,9 +149,16 @@ private:
     // Loop filter for the arrival jitter of the clock: critically damped, settles within about a beat.
     static constexpr double kPhaseGain = 0.15, kRateGain = 0.005;
 
-    double ticksPerSample(double bpm) const
+    // The FPU has no double, so a division takes about a microsecond: the ones whose operands
+    // hardly ever change keep their last result.
+    double ticksPerSample(double bpm)
     {
-        return std::isfinite(bpm) && bpm > 0.0 ? bpm * kMidiTicksPerBeat / 60.0 / sampleRate_ : 0.0;
+        if (bpm != ratedBpm_)
+        {
+            ratedBpm_ = bpm;
+            bpmRate_ = std::isfinite(bpm) && bpm > 0.0 ? bpm * kMidiTicksPerBeat / 60.0 / sampleRate_ : 0.0;
+        }
+        return bpmRate_;
     }
 
     int32_t sampleOf(double position) const
@@ -164,7 +175,12 @@ private:
     // Blocks are rendered whenever the output buffer has room. This is the even time behind it.
     void smoothBlockTime(int64_t nowUs, size_t frames)
     {
-        blockUs_ += static_cast<double>(frames) * 1e6 / sampleRate_;
+        if (frames != timedFrames_)
+        {
+            timedFrames_ = frames;
+            framesUs_ = static_cast<double>(frames) * 1e6 / sampleRate_;
+        }
+        blockUs_ += framesUs_;
         const double error = static_cast<double>(nowUs) - blockUs_;
         if (error > 20000.0 || error < -20000.0) blockUs_ = static_cast<double>(nowUs);
         else blockUs_ += error * 0.02;
@@ -267,6 +283,10 @@ private:
 
     const double sampleRate_;
     double blockUs_ = 0.0;
+    double ratedBpm_ = 0.0, bpmRate_ = 0.0; // see ticksPerSample()
+    double framesUs_ = 0.0;                 // length of timedFrames_ samples
+    size_t timedFrames_ = 0;
+    double phaseRate_ = 0.0; // the rate behind grid_.phasePerSample
     size_t previousFrames_ = 0;
     double pos_ = 0.0;  // in MIDI clocks since step one
     double rate_ = 0.0; // MIDI clocks per sample

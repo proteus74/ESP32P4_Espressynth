@@ -4,6 +4,18 @@ Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokument
 
 ## [Unreleased]
 
+- Klangerzeugung deutlich schneller. Gemessen auf dem JC1060P470C mit „In The Air“, Last auf dem Audio-Kern: Stillstand 7 % (vorher 22 %, davor 45 %), Pattern Sequencer mit 10 Stimmen 39 % (vorher 91 %), mit 12 Stimmen 42 %.
+  - Mit 12 Stimmen, Sequencer, Wischen am Display, Netzlast und schnellem Neuanschlagen lief der Audioausgang im Test nie leer. Der längste Block brauchte 2,5 von 2,9 ms.
+  - Nodes ruhen, solange kein Signal anliegt und ihr Nachklang vorbei ist.
+  - Der Curtis-Filter braucht je Stimme rund 1,1 % statt 3,2 %. Ebenfalls deutlich schneller: ESP-EQ, Graphic EQ, Overdrive, Wave Folder, Comb Filter, Chorus, Delay und Frequency Divider.
+  - Der Klang der mitgelieferten Presets weicht je Terzband höchstens 0,05 dB ab (am PC gerechnet).
+- ESP-EQ und Graphic EQ rechnen mit eigenen Filtern statt mit der Bibliothek `esp_audio_effects`: gleiche Kurve wie in der Browser-Vorschau, genauer bei tiefen Frequenzen, kein Abschneiden mehr bei 5 V. Die Abhängigkeit ist entfernt, die Firmware rund 36 KB kleiner.
+- Chorus: Die LFO-Rate stimmt jetzt genau.
+- Touch-Display (Boards mit MIPI-Display): LVGL zeichnet in internen Speicher, die PPA kopiert in den Bildspeicher. Zeichnen verdrängt damit nicht mehr die Audiodaten aus dem Cache, den beide Kerne teilen. Nur auf dem JC1060P470C geprüft.
+- Textpuffer von Webserver, Konsole und Display liegen im PSRAM, das lässt mehr internen Speicher für den Ton (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`). Eine vorhandene `sdkconfig` braucht diese Option einmal in menuconfig, sonst bleiben die Puffer im internen Speicher.
+- ESP32-P4 vor v3: Die Firmware leert beim Start den Befehls-Cache. Bisher konnten je nach Build Reste des Bootloaders ausgeführt werden, das Gerät hing dann in einer Neustart-Schleife.
+- Konsole: `top` und `htop` zeigen wieder alle Tasks. Bei mehr als 32 blieb die Liste leer.
+- Die Messungen stammen vom JC1060P470C. Auf den anderen Boards ist diese Fassung **nicht auf Hardware getestet**.
 - Drehgeber, Taster und Potis als Bedienelemente: bis zu 16 Stück direkt an den Pins des Geräts („Panel 1“ bis „Panel 16“). **Potis nur an 3,3 V anschließen, nie an 5 V.** 5 V an einem Pin zerstören den Chip.
   - Eingerichtet werden sie im Browser unter Settings > Hardware > „Controls“: Drehgeber mit oder ohne Taster (EC11, KY-040), Taster, Potis an analogen Pins und Potis an einem normalen ADS1115. Belegte Pins sind gesperrt, eine Live-Anzeige hilft beim Prüfen der Verdrahtung. Änderungen gelten sofort, nur ein neu eingeschalteter ADS1115 braucht einen Neustart.
   - Ohne weitere Einstellung bewegen sie der Reihe nach die Regler und Taster der offenen Display-Seite. Ein kleines Schild („P1“) zeigt am Regler, welches Element dran ist. Abschaltbar.

@@ -67,6 +67,55 @@ RAM: the block size scales the graph's block buffers (32 buffers: 64 KB at 512, 
 16 KB at 128) and more internal buffers; the DMA ring itself shrinks from 5.8 KB to 3 KB. Together
 the free internal RAM rose by about 80 KB.
 
+## CPU load of the engine
+
+Measured in December 2026 on the JC1060P470C (ESP32-P4 v1.3, 360 MHz, ES8311 output), block 128, ring 3 x 128,
+after the engine was made faster. Load = share of the 2902 us budget of one block. The engine has its
+core almost to itself and a higher priority than display, network and web server, which run on the other core.
+
+Preset *In The Air* (Curtis filter, FM oscillators, two reverbs, chorus, pattern sequencer):
+
+| | before | now |
+|---|---|---|
+| Nothing playing | 22 % | 7 % |
+| Sequencer | not measured | 21 % |
+| Sequencer + 6 voices | not measured | 33 % |
+| Sequencer + 10 voices | 91 % | 39 % |
+| Sequencer + 12 voices | not measured | 42 % (p99 1737 us, peak 2347 us) |
+
+With 12 voices, the sequencer, swiping on the display, web load and fast retriggering at the same time: 41-48 %, p99 up to
+2112 us, peak up to 2516 us, 0 budget misses, 0 underruns in several runs of about one minute.
+
+Limits, found with test patches that put everything on the voice (Curtis filter and chorus per voice, plus one delay and
+one reverb). A budget miss is absorbed by the DMA ring, an underrun is audible:
+
+| Per voice | Voices | Load | Budget misses | Underruns |
+|---|---|---|---|---|
+| 3 oscillators, 2 envelopes | 12 / 14 / 16 | 67 / 79 / 91 % | 0 / 1 / 8 | 0 / 0 / 0 |
+| 2 FM oscillators, wavetable | 12 / 14 / 16 | 80 / 94 % / - | 0 / 20 / - | 0 / 0 / yes |
+| 2 Hammonds, all drawbars | 10 / 12 / 14 | 78 / 92 % / - | 1 / 7 / - | 0 / 0 / yes |
+
+Cost of one node instance per block, all inputs unconnected / with cables on the inputs (us, 29 us = 1 %):
+
+| Node | us | Node | us |
+|---|---|---|---|
+| Reverb Light | 115 / 126 | Wavetable | 30 / 30 |
+| Overdrive | 68 / 195 | Curtis Filter | 26 / 41 |
+| Hammond | 47 / 158 | Wave Folder | 26 / 34 |
+| Delay | 41 / 114 | FM oscillator | 25 / 51 |
+| Chorus | 40 / 44 | Oscillator | 24 / 49 |
+| Quantizer | 36 / 17 | Comb Filter | 23 / 47 |
+| Random | 33 / 36 | FM8 | 22 / 36 |
+
+Overdrive with cables was measured before its last speed-up. Reverb Light mostly waits for its delay lines in PSRAM. All
+other nodes that were measured stay below 20 us, except the Envelope Follower with cables (39 us). "FM oscillator" is the
+node type `fm-oscillator`, called *Oscillator* in the editor; "Oscillator" is the older type `oscillator`, which the node
+picker no longer offers.
+
+What keeps the load down: nodes rest while they get no signal and their tail has faded; blocks of audio come from
+a pool in internal RAM; the display draws into internal RAM and the PPA copies the result into the frame buffer, so
+drawing does not evict audio data from the L2 cache that both cores share.
+
 ## Underruns at boot: harmless gap, fixed
 
 Before, every boot counted **40-87 underruns** (about 0.23 s dry time, the same for every ring size).
@@ -80,6 +129,9 @@ disabled, and `SynthEngine` enables each channel right before its first block. M
 CrowPanel: **0 underruns during boot** (before 86). ES8311 and WM8960 keep RX running, so BCLK/WS/MCLK
 stay on; the ES8311 and WM8960 paths compile but were not run on hardware. Without the synth engine
 the channels are enabled in `init()` as before.
+
+On the JC1060P470C the counter still shows about 130-139 underruns right after the start (December 2026). They all
+happen before the first patch plays, in silence, and the number does not rise afterwards. The cause has not been examined.
 
 ## Reproduce
 
@@ -98,7 +150,8 @@ the script.
 
 ## Limits of the measurement
 
-- One board (CrowPanel, NS4168). The tables above use a light preset (at most 4 active voices). The
+- The latency measurements come from one board (CrowPanel, NS4168), before the engine was made faster (see
+  [CPU load of the engine](#cpu-load-of-the-engine)), with a light preset (at most 4 active voices). The
   heavier `FM8` preset (8 voices) reached 37-43 % audio-core load, 50-60 budget misses per 20 s and a
   peak render time of 4.4 ms (6.7 ms with the web-download stress) at block 128, and still had **0 DMA
   underruns** with 3 x 128, but only about 2 ms of reserve under stress. A preset heavier than that, or

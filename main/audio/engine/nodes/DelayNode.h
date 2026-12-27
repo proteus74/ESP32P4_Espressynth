@@ -58,6 +58,7 @@ struct DelayState
     float tapSamples = -1.0f;
     float tapeLpL = 0.0f, tapeLpR = 0.0f; // tape: one-pole low-pass in the feedback path
     uint32_t wowPhase = 0;                 // tape: 0.5 Hz wobble of the tap
+    uint32_t quietSamples = 0;             // written in a row without a sound: a full line of them stays silent
 };
 
 constexpr float kMaxFeedback = 0.98f; // |feedback| above 1 grows without bound
@@ -85,6 +86,7 @@ inline void resetState(NodeInstance &inst)
     s.delayR.clear();
     s.tapeLpL = s.tapeLpR = 0.0f;
     s.tapSamples = -1.0f;
+    s.quietSamples = 0;
 }
 
 inline void render(NodeInstance &inst, size_t frames)
@@ -104,6 +106,7 @@ inline void render(NodeInstance &inst, size_t frames)
             inst.outL[i] = portSample(inst, 0, i);
             inst.outR[i] = portSample(inst, 1, i);
         }
+        s.quietSamples = 0; // the lines were not fed, what they hold is older
         return;
     }
     // "time"/"feedback"/"mix" (Port-Index 3/4/5) are real, but control-only
@@ -151,71 +154,113 @@ inline void render(NodeInstance &inst, size_t frames)
     const float wetGain = s.wetGain;
     const bool pingPong = s.mode == DelayMode::PingPong;
 
-    if (!tape && s.tapSamples == targetTap)
+    const bool silentInput = portSilent(inst, 0, frames) && portSilent(inst, 1, frames);
+    if (silentInput && s.quietSamples >= capacity)
     {
-        // Resting time: the original integer tap, no interpolation.
-        const uint32_t delaySamples = static_cast<uint32_t>(targetTap);
-        for (size_t i = 0; i < frames; ++i)
-        {
-            const float xl = portSample(inst, 0, i);
-            const float xr = portSample(inst, 1, i);
-            const float dl = s.delayL.readExact(delaySamples);
-            const float dr = s.delayR.readExact(delaySamples);
-            if (pingPong)
-            {
-                s.delayL.write(dsp::flushDenorm(0.5f * (xl + xr) + dr * feedback));
-                s.delayR.write(dsp::flushDenorm(dl * feedback));
-            }
-            else
-            {
-                s.delayL.write(dsp::flushDenorm(xl + dl * feedback));
-                s.delayR.write(dsp::flushDenorm(xr + dr * feedback));
-            }
-            inst.outL[i] = xl * dryGain + dl * wetGain;
-            inst.outR[i] = xr * dryGain + dr * wetGain;
-        }
+        s.tapSamples = targetTap; // nothing in the lines that could bend
+        s.tapeLpL = s.tapeLpR = 0.0f;
+        emitSilence(inst, frames);
         return;
     }
 
-    // Time in motion (or tape): glide the tap and read between samples.
-    // 1 - exp(-1 / (tau * 44100)): 30 ms normally, 120 ms on tape.
-    const float glide = tape ? 0.000189f : 0.000756f;
-    constexpr float kTapeLpCoeff = 0.348f; // 1 - exp(-2 pi 3000 / 44100): 3 kHz low-pass
-    constexpr float kInvSaturation = 1.0f / kTapeSaturationVolts;
-    float tap = s.tapSamples;
-    for (size_t i = 0; i < frames; ++i)
+    const Input inL = inputOf(inst, 0), inR = inputOf(inst, 1);
+    float *const outL = inst.outL, *const outR = inst.outR;
+    // Both lines have the same length and are written in step: one position for the two.
+    float *const lineL = s.delayL.data(), *const lineR = s.delayR.data();
+    if (lineL == nullptr || lineR == nullptr || s.delayR.capacitySamples() != capacity) // out of memory
     {
-        tap += (targetTap - tap) * glide;
-        const float xl = portSample(inst, 0, i);
-        const float xr = portSample(inst, 1, i);
-        const float dl = s.delayL.readInterpolated(tap);
-        const float dr = s.delayR.readInterpolated(tap);
-        if (tape)
+        for (size_t i = 0; i < frames; ++i)
         {
-            s.tapeLpL += kTapeLpCoeff * (dl - s.tapeLpL);
-            s.tapeLpR += kTapeLpCoeff * (dr - s.tapeLpR);
-            const float inL = xl + s.tapeLpL * feedback;
-            const float inR = xr + s.tapeLpR * feedback;
-            s.delayL.write(dsp::flushDenorm(kTapeSaturationVolts * dsp::tanhLookup(inL * kInvSaturation)));
-            s.delayR.write(dsp::flushDenorm(kTapeSaturationVolts * dsp::tanhLookup(inR * kInvSaturation)));
+            outL[i] = inL[i] * dryGain;
+            outR[i] = inR[i] * dryGain;
         }
-        else if (pingPong)
-        {
-            s.delayL.write(dsp::flushDenorm(0.5f * (xl + xr) + dr * feedback));
-            s.delayR.write(dsp::flushDenorm(dl * feedback));
-        }
-        else
-        {
-            s.delayL.write(dsp::flushDenorm(xl + dl * feedback));
-            s.delayR.write(dsp::flushDenorm(xr + dr * feedback));
-        }
-        inst.outL[i] = xl * dryGain + dl * wetGain;
-        inst.outR[i] = xr * dryGain + dr * wetGain;
+        return;
     }
-    // Close enough: land on the whole sample, so the next block takes the plain path again.
-    s.tapSamples = fabsf(targetTap - tap) < 0.01f ? targetTap : tap;
-    s.tapeLpL = dsp::flushDenorm(s.tapeLpL);
-    s.tapeLpR = dsp::flushDenorm(s.tapeLpR);
+    uint32_t write = s.delayL.writeIndex();
+    float energy = 0.0f; // of everything written in this block
+
+    if (!tape && s.tapSamples == targetTap)
+    {
+        // Resting time: the original integer tap, no interpolation.
+        uint32_t read = write + capacity - 1 - static_cast<uint32_t>(targetTap);
+        if (read >= capacity) read -= capacity;
+        for (size_t i = 0; i < frames;)
+        {
+            // Up to the next end of the ring, so that no sample has to look for it.
+            size_t end = i + (capacity - (write > read ? write : read));
+            if (end > frames) end = frames;
+            for (; i < end; ++i, ++write, ++read)
+            {
+                const float xl = inL[i], xr = inR[i];
+                const float dl = lineL[read], dr = lineR[read];
+                const float toL = dsp::flushDenorm(pingPong ? 0.5f * (xl + xr) + dr * feedback : xl + dl * feedback);
+                const float toR = dsp::flushDenorm(pingPong ? dl * feedback : xr + dr * feedback);
+                lineL[write] = toL;
+                lineR[write] = toR;
+                energy += toL * toL + toR * toR;
+                outL[i] = xl * dryGain + dl * wetGain;
+                outR[i] = xr * dryGain + dr * wetGain;
+            }
+            if (write == capacity) write = 0;
+            if (read == capacity) read = 0;
+        }
+    }
+    else
+    {
+        // Time in motion (or tape): glide the tap and read between samples.
+        // 1 - exp(-1 / (tau * 44100)): 30 ms normally, 120 ms on tape.
+        const float glide = tape ? 0.000189f : 0.000756f;
+        constexpr float kTapeLpCoeff = 0.348f; // 1 - exp(-2 pi 3000 / 44100): 3 kHz low-pass
+        constexpr float kInvSaturation = 1.0f / kTapeSaturationVolts;
+        float tap = s.tapSamples, lpL = s.tapeLpL, lpR = s.tapeLpR;
+        for (size_t i = 0; i < frames; ++i)
+        {
+            tap += (targetTap - tap) * glide;
+            // tap is within 0..capacity - 2, tap 0 is the sample before this one.
+            const uint32_t whole = static_cast<uint32_t>(static_cast<int32_t>(tap));
+            const float fraction = tap - static_cast<float>(static_cast<int32_t>(whole));
+            uint32_t newer = write + capacity - 1 - whole;
+            if (newer >= capacity) newer -= capacity;
+            const uint32_t older = newer == 0 ? capacity - 1 : newer - 1;
+            const float xl = inL[i], xr = inR[i];
+            const float dl = lineL[newer] + (lineL[older] - lineL[newer]) * fraction;
+            const float dr = lineR[newer] + (lineR[older] - lineR[newer]) * fraction;
+            float toL, toR;
+            if (tape)
+            {
+                lpL += kTapeLpCoeff * (dl - lpL);
+                lpR += kTapeLpCoeff * (dr - lpR);
+                toL = kTapeSaturationVolts * dsp::tanhLookup((xl + lpL * feedback) * kInvSaturation);
+                toR = kTapeSaturationVolts * dsp::tanhLookup((xr + lpR * feedback) * kInvSaturation);
+            }
+            else if (pingPong)
+            {
+                toL = 0.5f * (xl + xr) + dr * feedback;
+                toR = dl * feedback;
+            }
+            else
+            {
+                toL = xl + dl * feedback;
+                toR = xr + dr * feedback;
+            }
+            toL = dsp::flushDenorm(toL);
+            toR = dsp::flushDenorm(toR);
+            lineL[write] = toL;
+            lineR[write] = toR;
+            if (++write == capacity) write = 0;
+            energy += toL * toL + toR * toR;
+            outL[i] = xl * dryGain + dl * wetGain;
+            outR[i] = xr * dryGain + dr * wetGain;
+        }
+        // Close enough: land on the whole sample, so the next block takes the plain path again.
+        s.tapSamples = fabsf(targetTap - tap) < 0.01f ? targetTap : tap;
+        s.tapeLpL = dsp::flushDenorm(lpL);
+        s.tapeLpR = dsp::flushDenorm(lpR);
+    }
+    s.delayL.setWriteIndex(write);
+    s.delayR.setWriteIndex(write);
+    // Below 1e-9 V nothing of it can be heard any more, whatever the feedback adds up to.
+    s.quietSamples = silentInput && energy < 1e-18f ? s.quietSamples + frames : 0;
 }
 
 inline void build(NodeInstance &inst, const WidgetParams &p, bool psram)

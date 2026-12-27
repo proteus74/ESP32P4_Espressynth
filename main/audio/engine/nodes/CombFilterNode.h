@@ -29,6 +29,7 @@ struct CombFilterState
     float lastDamping = -1.0f, targetDampingCoeff = 0.0f;
     float smoothing = 0.0f;
     bool initialized = false;
+    uint32_t quietSamples = 0; // written in a row without a sound: a full line of them stays silent
 };
 
 inline void render(NodeInstance &inst, size_t frames)
@@ -59,21 +60,98 @@ inline void render(NodeInstance &inst, size_t frames)
         s.dampingCoeff = s.targetDampingCoeff;
         s.initialized = true;
     }
-    for (size_t i = 0; i < frames; ++i)
+    float *const line = s.delay.data();
+    const uint32_t length = s.delay.capacitySamples();
+    const bool silentInput = portSilent(inst, 0, frames);
+    if (silentInput && s.quietSamples >= length)
     {
-        s.delaySamples += s.smoothing * (delayTarget - s.delaySamples);
-        s.feedback += s.smoothing * (feedbackTarget - s.feedback);
-        s.mix += s.smoothing * (mixTarget - s.mix);
-        s.dampingCoeff += s.smoothing * (s.targetDampingCoeff - s.dampingCoeff);
-        const float gainTarget = clampCv(portIsFed(inst, 6) ? portSample(inst, 6, i) : s.volts[5]) / cv::kMaxVolts;
-        s.gain += s.smoothing * (gainTarget - s.gain);
-        const float input = portSample(inst, 0, i);
-        // DelayLine's tap 0 is the preceding sample: subtract one for exact delay timing.
-        const float wet = s.delay.readInterpolated(s.delaySamples - 1.0f);
-        s.dampingState = dsp::flushDenorm(wet * (1.0f - s.dampingCoeff) + s.dampingState * s.dampingCoeff);
-        s.delay.write(dsp::flushDenorm(input + s.feedback * s.dampingState));
-        inst.outL[i] = (input * (1.0f - s.mix) + wet * s.mix) * s.gain;
+        s.initialized = false; // the settings may jump, there is nothing to hear
+        s.dampingState = 0.0f;
+        emitSilence(inst, frames);
+        return;
     }
+    const Input in = inputOf(inst, 0);
+    float *const out = inst.outL;
+    const float smoothing = s.smoothing;
+    const float maxDelay = static_cast<float>(length - 2);
+    uint32_t write = s.delay.writeIndex();
+    float dampingState = s.dampingState;
+    float energy = 0.0f; // of everything written in this block
+
+    // A setting has arrived when another step of its smoother would not change it any more.
+    auto arrived = [smoothing](float value, float target) { return value + smoothing * (target - value) == value; };
+    float gainCv = 0.0f;
+    if (settingConstantForBlock(inst, 6, s.volts[5], frames, gainCv) && arrived(s.gain, clampCv(gainCv) / cv::kMaxVolts) &&
+        arrived(s.delaySamples, delayTarget) && arrived(s.feedback, feedbackTarget) && arrived(s.mix, mixTarget) &&
+        arrived(s.dampingCoeff, s.targetDampingCoeff))
+    {
+        // DelayLine's tap 0 is the preceding sample: subtract one for exact delay timing.
+        const float tap = dsp::minf(dsp::maxf(s.delaySamples - 1.0f, 0.0f), maxDelay);
+        const uint32_t whole = static_cast<uint32_t>(tap);
+        const float fraction = tap - static_cast<float>(whole);
+        const float feedback = s.feedback, damping = s.dampingCoeff;
+        const float wetGain = s.mix * s.gain, dryGain = (1.0f - s.mix) * s.gain;
+        uint32_t read = write + length - 1 - whole;
+        if (read >= length) read -= length;
+        float older = line[read == 0 ? length - 1 : read - 1]; // from now on the sample read before
+        for (size_t i = 0; i < frames;)
+        {
+            // Up to the next end of the ring, so that no sample has to look for it.
+            size_t end = i + (length - (write > read ? write : read));
+            if (end > frames) end = frames;
+            for (; i < end; ++i, ++write, ++read)
+            {
+                const float input = in[i], newer = line[read];
+                const float wet = newer + (older - newer) * fraction;
+                older = newer;
+                dampingState = dsp::flushDenorm(wet * (1.0f - damping) + dampingState * damping);
+                const float fed = dsp::flushDenorm(input + feedback * dampingState);
+                line[write] = fed;
+                energy += fed * fed;
+                out[i] = input * dryGain + wet * wetGain;
+            }
+            if (write == length) write = 0;
+            if (read == length) read = 0;
+        }
+    }
+    else
+    {
+        const Input gains = inputOf(inst, 6, s.volts[5]);
+        float delaySamples = s.delaySamples, feedback = s.feedback, mix = s.mix, gain = s.gain;
+        float damping = s.dampingCoeff;
+        const float dampingTarget = s.targetDampingCoeff;
+        for (size_t i = 0; i < frames; ++i)
+        {
+            delaySamples += smoothing * (delayTarget - delaySamples);
+            feedback += smoothing * (feedbackTarget - feedback);
+            mix += smoothing * (mixTarget - mix);
+            damping += smoothing * (dampingTarget - damping);
+            const float gainVolts = dsp::minf(dsp::maxf(gains[i], 0.0f), cv::kMaxVolts);
+            gain += smoothing * (gainVolts * cv::kInvMaxVolts - gain);
+            const float tap = dsp::minf(dsp::maxf(delaySamples - 1.0f, 0.0f), maxDelay);
+            const int32_t whole = static_cast<int32_t>(tap);
+            const float fraction = tap - static_cast<float>(whole);
+            uint32_t read = write + length - 1 - static_cast<uint32_t>(whole);
+            if (read >= length) read -= length;
+            const float input = in[i], newer = line[read], older = line[read == 0 ? length - 1 : read - 1];
+            const float wet = newer + (older - newer) * fraction;
+            dampingState = dsp::flushDenorm(wet * (1.0f - damping) + dampingState * damping);
+            const float fed = dsp::flushDenorm(input + feedback * dampingState);
+            line[write] = fed;
+            if (++write == length) write = 0;
+            energy += fed * fed;
+            out[i] = (input * (1.0f - mix) + wet * mix) * gain;
+        }
+        s.delaySamples = delaySamples;
+        s.feedback = feedback;
+        s.mix = mix;
+        s.gain = gain;
+        s.dampingCoeff = damping;
+    }
+    s.dampingState = dampingState;
+    s.delay.setWriteIndex(write);
+    // Below 1e-9 V nothing of it can be heard any more, whatever the feedback adds up to.
+    s.quietSamples = silentInput && energy < 1e-18f ? s.quietSamples + frames : 0;
 }
 
 inline void build(NodeInstance &inst, const WidgetParams &p, bool psram)

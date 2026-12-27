@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "esp_attr.h"
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_core_dump.h"
@@ -359,7 +360,7 @@ inline void broadcast_sampler_status_tick() {
     const uint8_t count = engine().samplerStatusCount();
     if (count == 0) return;
 
-    static char json[1024];
+    EXT_RAM_BSS_ATTR static char json[1024];
     int offset = snprintf(json, sizeof(json), "{\"type\":\"samplerPos\",\"w\":[");
     bool anyPlaying = false;
     bool firstWidget = true;
@@ -394,7 +395,7 @@ inline void broadcast_sampler_status_tick() {
 inline void broadcast_cv_status_tick() {
     if (Feature::Web::handle() == nullptr) return;
 
-    static char json[4096];
+    EXT_RAM_BSS_ATTR static char json[4096];
     int offset = snprintf(json, sizeof(json), "{\"type\":\"cvStatus\",\"w\":[");
     const uint16_t count = engine().cvStatusCount();
     if (count == 0) return;
@@ -580,7 +581,7 @@ inline void broadcast_status_tick() {
     // Status tick runs on app_main's small stack. Keep both large JSON
     // staging buffers in BSS; placing this one beside node_cpu_json on the
     // stack caused an immediate stack-protection reset loop.
-    static char json[1536];
+    EXT_RAM_BSS_ATTR static char json[1536];
     const int json_length = snprintf(json, sizeof(json),
              "{\"type\":\"cpuLoad\",\"core0\":%.1f,\"core1\":%.1f,"
              "\"tasks\":{\"lvgl\":%.1f,\"httpd\":%.1f,\"main\":%.1f},\"peakUs\":%lu,\"budgetUs\":%lu,"
@@ -629,7 +630,7 @@ inline void broadcast_status_tick() {
              static_cast<unsigned long>(stats.instancesRenderedWhileIdle));
     if (json_length > 0 && static_cast<size_t>(json_length) < sizeof(json)) broadcast_json(json, &cpu_status_pending);
 
-    static char node_cpu_json[1536];
+    EXT_RAM_BSS_ATTR static char node_cpu_json[1536];
     int offset = snprintf(node_cpu_json, sizeof(node_cpu_json), "{\"type\":\"nodeCpu\",\"w\":[");
     const uint16_t widget_load_count = engine().widgetLoadCount();
     bool first = true;

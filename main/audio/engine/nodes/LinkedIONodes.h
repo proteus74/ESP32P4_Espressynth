@@ -12,15 +12,22 @@
 // mono port each, no LinkState, no gain stage, no bus loop). GraphBuilder
 // resolves the hidden linked-input -> linked-output edge at build time
 // (see GraphBuilder.h) and lands it on inPorts[0] for both types; render()
-// just needs to copy that hidden port to the visible outL.
+// only copies the ports GraphBuilder could not pass through (passThroughPortMask).
 namespace nodes::linkedio
 {
 
 inline void render(NodeInstance &inst, size_t frames)
 {
     const uint8_t count = inst.link != nullptr ? inst.link->activeBusCount : 1;
+    // One bus: what the source said about its block (one value, a ramp) holds here as well.
+    inst.outIsConstant = count == 1 && (inst.constantPortMask & synth::portBit(0)) != 0;
+    if (inst.outIsConstant) inst.outConstantValue = inst.constDesc[0].value;
+    inst.outIsRamp = count == 1 && (inst.rampPortMask & synth::portBit(0)) != 0;
+    if (inst.outIsRamp) inst.outRamp = {inst.rampDesc[0].start, inst.rampDesc[0].inc};
+    inst.silentOutputMask = inst.silentPortMask;
     for (uint8_t port = 0; port < count; ++port)
     {
+        if ((inst.passThroughPortMask & synth::portBit(port)) != 0) continue;
         float *output = outputPortBuffer(inst, port);
         const float *source = inst.inPorts[port];
         if (source != nullptr)

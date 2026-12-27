@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "../CvConventions.h"
+#include "../DspPrimitives.h"
 #include "../NodeInstance.h"
 #include "../PresetParser.h"
 
@@ -45,14 +46,30 @@ inline void renderMultiplier(NodeInstance &inst, size_t frames)
         }
         return;
     }
-    for (size_t i = 0; i < frames; ++i)
+    // Input by input over the whole block, in the same order as sample by sample.
+    float factor = 0.0f;
+    for (int p = 0; p < inst.audioInPortCount; ++p)
     {
-        float product = portSample(inst, 0, i);
-        for (int p = 1; p < inst.audioInPortCount; ++p)
+        if (audioPortConstantForBlock(inst, p, frames, factor) && factor == 0.0f)
         {
-            product *= portSample(inst, p, i);
+            emitSilence(inst, frames);
+            return;
         }
-        inst.outL[i] = product;
+    }
+    float *out = inst.outL;
+    for (int p = 0; p < inst.audioInPortCount; ++p)
+    {
+        const bool constant = audioPortConstantForBlock(inst, p, frames, factor);
+        const float *in = inst.inPorts[p];
+        if (p == 0)
+        {
+            if (!constant) memcpy(out, in, frames * sizeof(float));
+            else
+                for (size_t i = 0; i < frames; ++i) out[i] = factor;
+        }
+        else if (constant) dsp::copyScaled(out, factor, out, frames);
+        else
+            for (size_t i = 0; i < frames; ++i) out[i] *= in[i];
     }
 }
 
@@ -113,14 +130,18 @@ inline void renderAdder(NodeInstance &inst, size_t frames)
             return;
         }
     }
-    for (size_t i = 0; i < frames; ++i)
+    // Input by input over the whole block, in the same order as sample by sample.
+    float *out = inst.outL;
+    for (int p = 0; p < inst.audioInPortCount; ++p)
     {
-        float sum = 0.0f;
-        for (int p = 0; p < inst.audioInPortCount; ++p)
-        {
-            sum += portSample(inst, p, i);
-        }
-        inst.outL[i] = sum;
+        float offset = 0.0f;
+        const bool constant = audioPortConstantForBlock(inst, p, frames, offset);
+        if (p == 0 && !constant) memcpy(out, inst.inPorts[p], frames * sizeof(float));
+        else if (p == 0)
+            for (size_t i = 0; i < frames; ++i) out[i] = offset;
+        else if (!constant) dsp::addScaled(inst.inPorts[p], 1.0f, out, frames);
+        else if (offset != 0.0f)
+            for (size_t i = 0; i < frames; ++i) out[i] += offset;
     }
 }
 
@@ -223,7 +244,7 @@ inline float frequencyDividerPitchOffset(float divider)
 inline float applyFrequencyDividerOffset(float inputCv, float pitchOffsetVolts)
 {
     const float outputCv = inputCv - pitchOffsetVolts;
-    return fminf(cv::kMaxVolts, fmaxf(0.0f, outputCv));
+    return dsp::minf(cv::kMaxVolts, dsp::maxf(0.0f, outputCv));
 }
 
 inline float dividePitchCv(float inputCv, float divider)
@@ -255,6 +276,15 @@ inline void renderFrequencyDivider(NodeInstance &inst, size_t frames)
         {
             inst.outL[i] = result;
         }
+        return;
+    }
+    if (dividerConstant)
+    {
+        const float offset =
+            dividerConnected ? frequencyDividerPitchOffset(dividerValue) : inst.frequencyDivider.pitchOffsetVolts;
+        const float *in = inst.inPorts[0]; // it varies, so there is a buffer
+        float *out = inst.outL;
+        for (size_t i = 0; i < frames; ++i) out[i] = applyFrequencyDividerOffset(in[i], offset);
         return;
     }
     for (size_t i = 0; i < frames; ++i)

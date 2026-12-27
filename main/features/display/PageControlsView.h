@@ -7,6 +7,7 @@
 #include <vector>
 #include <utility>
 
+#include "esp_attr.h"
 #include "lvgl.h"
 #include "touch_ui.hpp"
 #include "touch_ui_widgets.hpp"
@@ -119,7 +120,7 @@ class PageControlsView
         ui_watch_widgets(ids, count);
 
         // The same for the panel: its elements move these controls, unless they were learned for others.
-        static panel::Page page; // LVGL task only; too large for its stack
+        EXT_RAM_BSS_ATTR static panel::Page page; // LVGL task only; too large for its stack
         page = panel::Page();
         std::vector<panel::Placed> placed;
         for (size_t i = 0; i < cards_.size(); ++i)

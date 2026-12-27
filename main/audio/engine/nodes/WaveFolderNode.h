@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "../CvConventions.h"
+#include "../DspPrimitives.h"
 #include "../NodeInstance.h"
 #include "../PresetParser.h"
 
@@ -20,40 +21,51 @@ inline float clampCv(float value)
 // folding for arbitrarily high Drive values without producing a DC jump.
 inline float fold(float sample)
 {
-    const float limit = cv::kAudioPeakVolts;
-    const float period = limit * 4.0f;
-    float phase = fmodf(sample + limit, period);
-    if (phase < 0.0f)
-        phase += period;
-    return limit - fabsf(phase - limit * 2.0f);
-}
-
-inline bool portFed(const NodeInstance &inst, uint8_t port)
-{
-    return noderender::controlPortConnected(inst, port) ||
-           (inst.audioConnectedPortMask & synth::portBit(port)) != 0;
+    constexpr float kLimit = cv::kAudioPeakVolts;
+    constexpr float kPeriod = kLimit * 4.0f;
+    const float shifted = sample + kLimit;
+    const float phase = shifted - kPeriod * floorf(shifted * (1.0f / kPeriod));
+    return kLimit - fabsf(phase - kLimit * 2.0f);
 }
 
 inline void render(NodeInstance &inst, size_t frames)
 {
     using namespace noderender;
     auto &s = inst.waveFolder;
-    const bool driveFed = portFed(inst, 1);
-    const bool symmetryFed = portFed(inst, 2);
-    const bool gainFed = portFed(inst, 3);
-    const bool mixFed = portFed(inst, 4);
-
+    const Input in = inputOf(inst, 0);
+    float *out = inst.outL;
+    float driveCv, symmetryCv, gainCv, mixCv;
+    if (settingConstantForBlock(inst, 1, s.drive, frames, driveCv) &&
+        settingConstantForBlock(inst, 2, s.symmetry, frames, symmetryCv) &&
+        settingConstantForBlock(inst, 3, s.gain, frames, gainCv) &&
+        settingConstantForBlock(inst, 4, s.mix, frames, mixCv))
+    {
+        const float drive = 1.0f + clampCv(driveCv) * (7.0f * cv::kInvMaxVolts);
+        const float bias = clampCv(symmetryCv) - cv::kMaxVolts * 0.5f;
+        const float mix = clampCv(mixCv) * cv::kInvMaxVolts;
+        const float gain = cv::vcaGain(gainCv, false);
+        // Symmetry turns silence into a constant voltage.
+        if (mix * gain * fold(bias) == 0.0f && portSilent(inst, 0, frames))
+        {
+            emitSilence(inst, frames);
+            return;
+        }
+        for (size_t i = 0; i < frames; ++i)
+        {
+            const float dry = in[i];
+            out[i] = (dry + (fold(dry * drive + bias) - dry) * mix) * gain;
+        }
+        return;
+    }
+    const Input drives = inputOf(inst, 1, s.drive), symmetries = inputOf(inst, 2, s.symmetry);
+    const Input gains = inputOf(inst, 3, s.gain), mixes = inputOf(inst, 4, s.mix);
+    auto unit = [](float volts) { return dsp::minf(dsp::maxf(volts * cv::kInvMaxVolts, 0.0f), 1.0f); };
     for (size_t i = 0; i < frames; ++i)
     {
-        const float driveCv = clampCv(driveFed ? portSample(inst, 1, i) : s.drive);
-        const float symmetryCv = clampCv(symmetryFed ? portSample(inst, 2, i) : s.symmetry);
-        const float gainCv = clampCv(gainFed ? portSample(inst, 3, i) : s.gain);
-        const float mix = clampCv(mixFed ? portSample(inst, 4, i) : s.mix) / cv::kMaxVolts;
-        const float drive = 1.0f + 7.0f * (driveCv / cv::kMaxVolts);
-        const float bias = symmetryCv - cv::kMaxVolts * 0.5f;
-        const float dry = portSample(inst, 0, i);
-        const float wet = fold(dry * drive + bias);
-        inst.outL[i] = (dry + (wet - dry) * mix) * cv::vcaGain(gainCv, false);
+        const float drive = 1.0f + 7.0f * unit(drives[i]);
+        const float bias = unit(symmetries[i]) * cv::kMaxVolts - cv::kMaxVolts * 0.5f;
+        const float dry = in[i];
+        out[i] = (dry + (fold(dry * drive + bias) - dry) * unit(mixes[i])) * unit(gains[i]);
     }
 }
 

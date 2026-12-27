@@ -38,8 +38,7 @@ inline void render(NodeInstance &inst, size_t frames)
 
     if (!s.playing)
     {
-        memset(inst.outL, 0, frames * sizeof(float));
-        memset(inst.outR, 0, frames * sizeof(float));
+        emitSilence(inst, frames);
         return;
     }
 

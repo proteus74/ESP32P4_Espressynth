@@ -53,25 +53,18 @@ inline void render(NodeInstance &inst, size_t frames)
         gain[activeCount] = s.inputGain[p];
         ++activeCount;
     }
-    const float outputGain = s.outputGain;
     if (activeCount == 0)
     {
-        const float value = constSum * outputGain;
-        for (size_t i = 0; i < frames; ++i)
-        {
-            inst.outL[i] = value;
-        }
+        const float value = constSum * s.outputGain;
+        if (value == 0.0f) return emitSilence(inst, frames);
+        for (size_t i = 0; i < frames; ++i) inst.outL[i] = value;
         return;
     }
-    for (size_t i = 0; i < frames; ++i)
-    {
-        float sum = constSum;
-        for (uint8_t idx = 0; idx < activeCount; ++idx)
-        {
-            sum += buf[idx][i] * gain[idx];
-        }
-        inst.outL[i] = sum * outputGain;
-    }
+    dsp::copyScaled(buf[0], gain[0], inst.outL, frames);
+    for (uint8_t idx = 1; idx < activeCount; ++idx) dsp::addScaled(buf[idx], gain[idx], inst.outL, frames);
+    if (constSum != 0.0f)
+        for (size_t i = 0; i < frames; ++i) inst.outL[i] += constSum;
+    if (s.outputGain != 1.0f) dsp::copyScaled(inst.outL, s.outputGain, inst.outL, frames);
 }
 
 inline void build(NodeInstance &inst, const WidgetParams &p)

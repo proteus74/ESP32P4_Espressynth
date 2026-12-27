@@ -139,7 +139,11 @@ inline void render(NodeInstance &inst, size_t frames)
         // cheap as this gets - memcpy instead of a manual per-sample loop
         // lets the compiler/hardware use a wider copy than one float at a
         // time.
-        memcpy(inst.outL, inst.primary->outL, frames * sizeof(float));
+        // A sleeping voice 0 is silent, and its buffer may hold another widget's block.
+        if (inst.primary->wasRenderedLastBlock)
+            memcpy(inst.outL, inst.primary->outL, frames * sizeof(float));
+        else
+            noderender::emitSilence(inst, frames);
         return;
     }
     // The LFO's "value" output always swings within the project's 0-10V CV
@@ -284,6 +288,17 @@ inline void render(NodeInstance &inst, size_t frames)
                 }
             }
             s.phaseGen.advancePhaseOnly(inc, 1);
+        }
+        return;
+    }
+    if (s.wave != WaveType::Sine && s.wave != WaveType::Noise && s.wave != WaveType::PinkNoise && !oneShotOn)
+    {
+        const uint32_t step = PhaseOsc::toPhaseInt(s.rate / kSampleRate);
+        for (size_t i = 0; i < frames; ++i)
+        {
+            const float raw = s.phaseGen.currentSample(s.wave, phaseOffset);
+            s.phaseGen.advancePhaseOnly(step, 1);
+            inst.outL[i] = clampf(center + raw * halfSwing, clampLo, clampHi);
         }
         return;
     }

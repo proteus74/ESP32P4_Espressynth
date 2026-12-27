@@ -38,6 +38,7 @@
 #if defined(CONFIG_BOARD_JC1060P470C_7_INCH) || defined(CONFIG_BOARD_CROWPANEL_5INCH)
     // JC1060P470C 7" (JD9165) and CrowPanel 5" (RGB): GT911 touch, natively landscape (no rotation).
     #include "esp_lcd_touch_gt911.h"
+    #include "driver/ppa.h"
 #else
     // JC8012P4A1 and friends: JD9365 panel, GSL3680 touch, portrait panel driven landscape.
     #include "esp_lcd_gsl3680.h"
@@ -51,7 +52,6 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
-#include "src/display/lv_display_private.h" // the areas of the next frame, frame_buffer()
 // Private on purpose (see draw/lv_draw_buf.h's lv_draw_buf_get_image_handlers() doc comment:
 // "Custom callback can be set on the returned value") - this is LVGL's own documented mechanism
 // for redirecting decoded-image buffers to a different allocator; see the comment above
@@ -589,49 +589,111 @@ void on_direct_flush_finished(lv_event_t* event) {
 }
 #endif
 
-// A frame that changes a large area at once (scrolling a list) takes the memory bus from the audio
-// render long enough to be heard. So large areas are drawn as strips with a pause after each; the
-// panel still switches to the new frame only after the last one.
-constexpr int32_t kPacedStripHeight = 48;
+// LVGL draws into a strip in internal RAM, the PPA copies it into the frame buffer that is not shown.
+// Drawing straight into the frame buffers (PSRAM) runs every pixel through the L2 cache both cores
+// share and evicts the audio render's code and data: a running sequencer grid made render blocks miss
+// their deadline on every step.
+constexpr int kStripLines = 8;
+constexpr uint32_t kMaxFrameAreas = 32; // more changed areas than that: the whole frame is copied
+uint8_t* s_dsi_frame_buffers[2] = {};
+uint8_t s_dsi_back = 1; // index of the buffer that is not shown
+ppa_client_handle_t s_dsi_ppa_client = nullptr;
+SemaphoreHandle_t s_dsi_frame_done = nullptr;
+lv_area_t s_dsi_areas[kMaxFrameAreas]; // drawn in this frame, still missing in the other buffer
+uint32_t s_dsi_area_count = 0;
 
-void split_large_areas(lv_event_t* event) {
-    auto* display = static_cast<lv_display_t*>(lv_event_get_target(event));
-    for (uint32_t i = 0; i < display->inv_p && display->inv_p < LV_INV_BUF_SIZE; ++i) {
-        lv_area_t& area = display->inv_areas[i];
-        if (lv_area_get_height(&area) <= kPacedStripHeight || lv_area_get_width(&area) < display->hor_res / 2) continue;
-        lv_area_t& rest = display->inv_areas[display->inv_p++];
-        rest = area;
-        area.y2 = area.y1 + kPacedStripHeight - 1;
-        rest.y1 = area.y2 + 1;
-    }
+IRAM_ATTR bool on_dsi_frame_done(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void*) {
+    BaseType_t high_task_woken = pdFALSE;
+    xSemaphoreGiveFromISR(s_dsi_frame_done, &high_task_woken);
+    return high_task_woken == pdTRUE;
 }
 
-void pause_after_strip(lv_event_t* event) {
-    auto* display = static_cast<lv_display_t*>(lv_event_get_target(event));
-    const auto* area = static_cast<const lv_area_t*>(lv_event_get_param(event));
-    if (lv_area_get_width(area) >= display->hor_res / 2 && !lv_display_flush_is_last(display)) vTaskDelay(pdMS_TO_TICKS(2));
+// `source`: the pixels of `area` alone, or a whole frame buffer.
+void copy_to_frame_buffer(const uint8_t* source, bool whole_frame, uint8_t* target, const lv_area_t& area) {
+    ppa_srm_oper_config_t copy = {};
+    copy.in.buffer = source;
+    copy.in.block_w = lv_area_get_width(&area);
+    copy.in.block_h = lv_area_get_height(&area);
+    copy.in.pic_w = whole_frame ? CurrentBoard::DISPLAY_NATIVE_WIDTH : copy.in.block_w;
+    copy.in.pic_h = whole_frame ? CurrentBoard::DISPLAY_NATIVE_HEIGHT : copy.in.block_h;
+    copy.in.block_offset_x = whole_frame ? area.x1 : 0;
+    copy.in.block_offset_y = whole_frame ? area.y1 : 0;
+    copy.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    copy.out.buffer = target;
+    copy.out.buffer_size = CurrentBoard::DISPLAY_NATIVE_WIDTH * CurrentBoard::DISPLAY_NATIVE_HEIGHT * sizeof(uint16_t);
+    copy.out.pic_w = CurrentBoard::DISPLAY_NATIVE_WIDTH;
+    copy.out.pic_h = CurrentBoard::DISPLAY_NATIVE_HEIGHT;
+    copy.out.block_offset_x = area.x1;
+    copy.out.block_offset_y = area.y1;
+    copy.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    copy.rotation_angle = PPA_SRM_ROTATION_ANGLE_0;
+    copy.scale_x = 1.0f;
+    copy.scale_y = 1.0f;
+    copy.mode = PPA_TRANS_MODE_BLOCKING;
+    const esp_err_t err = ppa_do_scale_rotate_mirror(s_dsi_ppa_client, &copy);
+    if (err != ESP_OK) ESP_LOGW("FeatureLVGL", "PPA copy failed (%s)", esp_err_to_name(err));
+}
+
+void add_dsi_area(const lv_area_t& area) {
+    if (s_dsi_area_count > 0) {
+        lv_area_t& last = s_dsi_areas[s_dsi_area_count - 1];
+        if (area.x1 == last.x1 && area.x2 == last.x2 && area.y1 == last.y2 + 1) { // next strip of the same area
+            last.y2 = area.y2;
+            return;
+        }
+    }
+    if (s_dsi_area_count == kMaxFrameAreas) {
+        s_dsi_areas[0] = {0, 0, CurrentBoard::DISPLAY_NATIVE_WIDTH - 1, CurrentBoard::DISPLAY_NATIVE_HEIGHT - 1};
+        s_dsi_area_count = 1;
+        return;
+    }
+    s_dsi_areas[s_dsi_area_count++] = area;
+}
+
+void dsi_flush_cb(lv_display_t* display, const lv_area_t* area, uint8_t* px_map) {
+    uint8_t* back = s_dsi_frame_buffers[s_dsi_back];
+    copy_to_frame_buffer(px_map, false, back, *area);
+    add_dsi_area(*area);
+    if (lv_display_flush_is_last(display)) {
+        // A pointer into a frame buffer only switches to it.
+        esp_lcd_panel_draw_bitmap(static_cast<esp_lcd_panel_handle_t>(lv_display_get_user_data(display)), 0, 0,
+                                  CurrentBoard::DISPLAY_NATIVE_WIDTH, 1, back);
+        xSemaphoreTake(s_dsi_frame_done, 0);
+        xSemaphoreTake(s_dsi_frame_done, portMAX_DELAY);
+        s_dsi_back ^= 1;
+        for (uint32_t i = 0; i < s_dsi_area_count; ++i)
+            copy_to_frame_buffer(back, true, s_dsi_frame_buffers[s_dsi_back], s_dsi_areas[i]);
+        s_dsi_area_count = 0;
+    }
+    lv_display_flush_ready(display);
 }
 
 lv_display_t* create_direct_display(esp_lcd_panel_handle_t panel) {
-    // Reuse the two DPI framebuffers in PSRAM. DIRECT redraws/synchronizes only dirty
-    // areas; screen changes render in one pass, without copying visible half-frames.
-    // The port flips on the final flush and waits for on_frame_buf_complete before
-    // LVGL can reuse the old front buffer. No extra strip buffers are allocated.
-    lvgl_port_display_cfg_t config = {};
-    config.panel_handle = panel;
-    config.hres = CurrentBoard::DISPLAY_NATIVE_WIDTH;
-    config.vres = CurrentBoard::DISPLAY_NATIVE_HEIGHT;
-    config.buffer_size = config.hres * config.vres;
-    config.double_buffer = true;
-    config.color_format = LV_COLOR_FORMAT_RGB565;
-    config.flags.direct_mode = true;
-    lvgl_port_display_dsi_cfg_t dsi_config = {};
-    dsi_config.flags.avoid_tearing = true;
-    lv_display_t* display = lvgl_port_add_disp_dsi(&config, &dsi_config);
-    if (display != nullptr) {
-        lv_display_add_event_cb(display, split_large_areas, LV_EVENT_REFR_START, nullptr);
-        lv_display_add_event_cb(display, pause_after_strip, LV_EVENT_FLUSH_FINISH, nullptr);
+    void *first = nullptr, *second = nullptr;
+    if (esp_lcd_dpi_panel_get_frame_buffer(panel, 2, &first, &second) != ESP_OK) return nullptr;
+    s_dsi_frame_buffers[0] = static_cast<uint8_t*>(first);
+    s_dsi_frame_buffers[1] = static_cast<uint8_t*>(second);
+    ppa_client_config_t ppa_config = {};
+    ppa_config.oper_type = PPA_OPERATION_SRM;
+    s_dsi_frame_done = xSemaphoreCreateBinary();
+    esp_lcd_dpi_panel_event_callbacks_t callbacks = {};
+    callbacks.on_frame_buf_complete = on_dsi_frame_done;
+    constexpr size_t strip_bytes = CurrentBoard::DISPLAY_NATIVE_WIDTH * kStripLines * sizeof(uint16_t);
+    void* strip = heap_caps_aligned_alloc(64, strip_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (strip == nullptr || s_dsi_frame_done == nullptr || ppa_register_client(&ppa_config, &s_dsi_ppa_client) != ESP_OK ||
+        esp_lcd_dpi_panel_register_event_callbacks(panel, &callbacks, nullptr) != ESP_OK) {
+        heap_caps_free(strip);
+        return nullptr;
     }
+    lv_display_t* display = lv_display_create(CurrentBoard::DISPLAY_NATIVE_WIDTH, CurrentBoard::DISPLAY_NATIVE_HEIGHT);
+    if (display == nullptr) {
+        heap_caps_free(strip);
+        return nullptr;
+    }
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, strip, nullptr, strip_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_user_data(display, panel);
+    lv_display_set_flush_cb(display, dsi_flush_cb);
 #if APP_BOOT_SPLASH
     if (display != nullptr) {
         lv_display_add_event_cb(display, on_direct_flush_finished, LV_EVENT_FLUSH_FINISH, nullptr);
@@ -905,10 +967,7 @@ inline const uint8_t* frame_buffer() {
 #if defined(CONFIG_APP_DISPLAY_OUTPUT_RGB)
     return s_rgb_frame_buffer;
 #elif defined(CONFIG_BOARD_JC1060P470C_7_INCH)
-    // LVGL draws straight into the panel's two buffers and has already moved on to the next one: the other is shown.
-    const lv_display_t* display = lv_display_get_default();
-    const lv_draw_buf_t* buffer = display->buf_act == display->buf_1 ? display->buf_2 : display->buf_1;
-    return buffer != nullptr ? buffer->data : nullptr;
+    return s_dsi_frame_buffers[s_dsi_back ^ 1];
 #elif defined(CONFIG_APP_ENABLE_MIPI_DSI)
     return static_cast<const uint8_t*>(s_frame_buffers[(s_next_frame_buffer + FRAME_BUFFER_COUNT - 1) % FRAME_BUFFER_COUNT]);
 #else
@@ -1259,7 +1318,7 @@ inline esp_err_t init() {
 
 #if defined(CONFIG_APP_ENABLE_MIPI_DSI)
 #if defined(CONFIG_BOARD_JC1060P470C_7_INCH)
-    ESP_LOGI(TAG, "LVGL: direct rendering into two DPI PSRAM buffers, frame-synchronized switching");
+    ESP_LOGI(TAG, "LVGL: internal strip, PPA copy into two DPI PSRAM buffers, frame-synchronized switching");
 #else
     const size_t draw_buffer_size = CurrentBoard::DISPLAY_NATIVE_WIDTH *
                                     CurrentBoard::DISPLAY_NATIVE_HEIGHT *

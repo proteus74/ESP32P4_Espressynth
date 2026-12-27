@@ -73,9 +73,8 @@ inline float velocityToVoltage(float velocity127) { return (velocity127 / 127.0f
 // this every sample per voice (audio-rate FM/vibrato), not just once per block.
 inline float hzFromPitchCv(float volts)
 {
-    const float note = (volts - kMaxVolts / 2.0f) / kPitchCvVoltsPerOctave * 12.0f + kPitchCvAnchorNote;
-    constexpr float kInvSemitonesPerOctave = 1.0f / 12.0f;
-    return 440.0f * dsp::pow2Lookup((note - 69.0f) * kInvSemitonesPerOctave);
+    constexpr float kConcertA = kMaxVolts / 2.0f + (69.0f - kPitchCvAnchorNote) / 12.0f * kPitchCvVoltsPerOctave;
+    return 440.0f * dsp::pow2Lookup((volts - kConcertA) * (1.0f / kPitchCvVoltsPerOctave));
 }
 
 // Maps a 0-10V CV value onto [minVal, maxVal] - linear, or true logarithmic

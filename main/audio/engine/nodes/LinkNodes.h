@@ -31,6 +31,11 @@ inline void render(NodeInstance &inst, size_t frames)
 {
     for (int bus = 0; bus < static_cast<int>(synth::kLinkBusCount); ++bus)
     {
+        if ((inst.passThroughPortMask & synth::portBit(bus)) != 0)
+        {
+            inst.silentOutputMask |= inst.silentPortMask & synth::portBit(bus);
+            continue;
+        }
         float *output = outputPortBuffer(inst, static_cast<uint8_t>(bus));
         const float *source = inst.inPorts[bus];
         float sourceScalar = inst.controlValue[bus];
@@ -50,7 +55,10 @@ inline void render(NodeInstance &inst, size_t frames)
         const uint8_t busBit = static_cast<uint8_t>(1u << bus);
         if (source == nullptr && sourceScalar == 0.0f)
         {
-            if ((inst.link->zeroBusMask & busBit) == 0)
+            inst.silentOutputMask |= busBit;
+            // Buses 0 and 1 are outL/outR: other widgets may have used their memory since the
+            // last block (GraphBuilder's shareOutputBuffers).
+            if (bus < 2 || (inst.link->zeroBusMask & busBit) == 0)
             {
                 memset(output, 0, frames * sizeof(float));
                 inst.link->zeroBusMask |= busBit;
@@ -84,21 +92,19 @@ inline void render(NodeInstance &inst, size_t frames)
         const bool gainConnected = (inst.audioConnectedPortMask & synth::portBit(gainPort)) != 0;
         if (gainConnected)
         {
-            for (size_t i = 0; i < frames; ++i)
+            if (source == nullptr)
             {
-                const float value = source != nullptr ? source[i] : sourceScalar;
-                output[i] = value * cv::vcaGain(noderender::portSample(inst, gainPort, i), false);
+                for (size_t i = 0; i < frames; ++i) output[i] = sourceScalar;
             }
+            dsp::multiplyByGain(source != nullptr ? source : output, inst.inPorts[gainPort], cv::kInvMaxVolts, 1.0f, output,
+                                frames);
         }
         else
         {
             const float gain = cv::vcaGain(inst.link->gainCv[bus], false);
             if (source != nullptr)
             {
-                for (size_t i = 0; i < frames; ++i)
-                {
-                    output[i] = source[i] * gain;
-                }
+                dsp::copyScaled(source, gain, output, frames);
             }
             else
             {

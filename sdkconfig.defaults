@@ -30,6 +30,9 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_SPIRAM=y
 # Keep TCP/IP buffers out of the internal DMA heap needed by ESP-Hosted SDIO.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Large text and list buffers of the web server, console and touch UI (EXT_RAM_BSS_ATTR): the internal
+# RAM they would take is what the audio blocks and the Wi-Fi start need.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # Run the app from PSRAM instead of flash. With code in flash, every flash access (LittleFS
 # read of a web asset, preset/NVS write) disables the cache and parks the other core in a busy
 # loop (spi_flash cache_utils.c), which stalls the render task. With XIP the cache stays on.

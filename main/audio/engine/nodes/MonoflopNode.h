@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include "../CvConventions.h"
+#include "../DspPrimitives.h"
 #include "../NodeInstance.h"
 #include "../PresetParser.h"
 #include "../SynthConfig.h"
@@ -23,19 +24,29 @@ inline void render(NodeInstance &inst, size_t frames)
 {
     using namespace noderender;
     auto &s = inst.monoflop;
-    const bool thresholdFed = controlPortConnected(inst, 1) ||
-                              (inst.audioConnectedPortMask & synth::portBit(1)) != 0;
+    const Input in = inputOf(inst, 0);
+    const Input thresholds = inputOf(inst, 1, s.threshold);
+    float *out = inst.outL;
+    // clampThreshold() without its library calls.
+    auto thresholdAt = [&](size_t i)
+    {
+        const float value = thresholds[i];
+        return fabsf(value) < 1e30f ? dsp::minf(dsp::maxf(value, 0.0f), cv::kMaxVolts) : 5.0f;
+    };
+    uint32_t samplesLeft = s.samplesLeft;
+    bool wasAbove = s.wasAbove;
     for (size_t i = 0; i < frames; ++i)
     {
-        const float threshold = thresholdFed ? clampThreshold(portSample(inst, 1, i)) : s.threshold;
-        const bool above = portSample(inst, 0, i) > threshold;
+        const bool above = in[i] > thresholdAt(i);
         // Ignore crossings during an active pulse; held-high input never repeats.
-        if (above && !s.wasAbove && s.samplesLeft == 0)
-            s.samplesLeft = static_cast<uint32_t>(ceilf(s.pulseMs * (synth::kSampleRate / 1000.0f)));
-        inst.outL[i] = s.samplesLeft > 0 ? cv::kGateOnVolts : cv::kGateOffVolts;
-        if (s.samplesLeft > 0) --s.samplesLeft;
-        s.wasAbove = above;
+        if (above && !wasAbove && samplesLeft == 0)
+            samplesLeft = static_cast<uint32_t>(ceilf(s.pulseMs * (synth::kSampleRate / 1000.0f)));
+        out[i] = samplesLeft > 0 ? cv::kGateOnVolts : cv::kGateOffVolts;
+        if (samplesLeft > 0) --samplesLeft;
+        wasAbove = above;
     }
+    s.samplesLeft = samplesLeft;
+    s.wasAbove = wasAbove;
 }
 
 inline void build(NodeInstance &inst, const WidgetParams &p)

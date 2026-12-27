@@ -69,6 +69,46 @@
 #include "nodes/WavePlayerNode.h"
 #include "nodes/SamplerNode.h"
 
+// Not in the dispatcher itself, which is internal RAM: the equalizers are not worth any of it.
+__attribute__((noinline)) inline void renderEspEq(NodeInstance &inst, size_t frames)
+{
+    using namespace noderender;
+    // Wired control ports override the widget's settings once per block, same raw units
+    // as the browser preview (Hz / Q / dB), clamped to the widget's slider ranges. The
+    // filter coefficients are only recomputed when a value actually changes.
+    auto &eq = *inst.espEq;
+    if (portIsFed(inst, 2)) eq.bypass = portSample(inst, 2, 0) >= cv::kGateThresholdVolts;
+    float frequency = eq.frequencyHz, q = eq.q, gainDb = eq.gainDb;
+    if (portIsFed(inst, 3)) frequency = clampToRange(portSample(inst, 3, 0), 20.0f, 22049.0f);
+    if (portIsFed(inst, 4)) q = clampToRange(portSample(inst, 4, 0), 0.1f, 20.0f);
+    if (portIsFed(inst, 5)) gainDb = clampToRange(portSample(inst, 5, 0), -15.0f, 15.0f);
+    if (frequency != eq.frequencyHz || q != eq.q || gainDb != eq.gainDb)
+        updateEspEq(eq, eq.filterType, frequency, q, gainDb);
+    if (processEspEq(eq, inst.inPorts[0], inst.inPorts[1], inst.outL, inst.outR, frames,
+                     portSilent(inst, 0, frames) && portSilent(inst, 1, frames)))
+        inst.silentOutputMask = ~0u;
+}
+
+__attribute__((noinline)) inline void renderGraphicEq(NodeInstance &inst, size_t frames)
+{
+    using namespace noderender;
+    // Same override pattern as EspEq above: "bandN" maps 0-10V through that band's
+    // min/max/curve (like the browser's EFFECT_CV_PARAMS), "gain" is raw 0-10V.
+    auto &geq = *inst.graphicEq;
+    if (portIsFed(inst, 2)) geq.bypass = portSample(inst, 2, 0) >= cv::kGateThresholdVolts;
+    for (int band = 0; band < GraphicEqState::kBandCount; ++band)
+    {
+        if (!portIsFed(inst, 3 + band)) continue;
+        const float volts = clampToRange(portSample(inst, 3 + band, 0), 0.0f, cv::kMaxVolts);
+        const float gainDb = cv::cvToRange(volts, geq.bandMin[band], geq.bandMax[band], geq.bandLog[band]);
+        if (gainDb != geq.gainDb[band]) updateGraphicEqBandGain(geq, band, gainDb);
+    }
+    if (portIsFed(inst, 11)) geq.outputGainCv = clampToRange(portSample(inst, 11, 0), 0.0f, cv::kMaxVolts);
+    if (processGraphicEq(geq, inst.inPorts[0], inst.inPorts[1], inst.outL, inst.outR, frames,
+                         portSilent(inst, 0, frames) && portSilent(inst, 1, frames)))
+        inst.silentOutputMask = ~0u;
+}
+
 // Switch-dispatch DSP render for one block, aggregating every node type's
 // own render() (see nodes/*.h) into one call site. Reads inst.inPorts
 // (already filled by Graph::renderBlock's connection-summing pass) and
@@ -202,40 +242,11 @@ IRAM_ATTR inline void processNodeBlock(NodeInstance &inst, size_t frames)
         nodes::outputmultiplexer::render(inst, frames);
         break;
     case NodeType::EspEq:
-    {
-        using namespace noderender;
-        // Wired control ports override the widget's settings once per block, same raw units
-        // as the browser preview (Hz / Q / dB), clamped to the widget's slider ranges. The
-        // filter coefficients are only recomputed when a value actually changes.
-        auto &eq = *inst.espEq;
-        if (portIsFed(inst, 2)) eq.bypass = portSample(inst, 2, 0) >= cv::kGateThresholdVolts;
-        float frequency = eq.frequencyHz, q = eq.q, gainDb = eq.gainDb;
-        if (portIsFed(inst, 3)) frequency = clampToRange(portSample(inst, 3, 0), 20.0f, 22049.0f);
-        if (portIsFed(inst, 4)) q = clampToRange(portSample(inst, 4, 0), 0.1f, 20.0f);
-        if (portIsFed(inst, 5)) gainDb = clampToRange(portSample(inst, 5, 0), -15.0f, 15.0f);
-        if (frequency != eq.frequencyHz || q != eq.q || gainDb != eq.gainDb)
-            updateEspEq(eq, eq.filterType, frequency, q, gainDb);
-        processEspEq(eq, inst.inPorts[0], inst.inPorts[1], inst.outL, inst.outR, frames);
+        renderEspEq(inst, frames);
         break;
-    }
     case NodeType::GraphicEq:
-    {
-        using namespace noderender;
-        // Same override pattern as EspEq above: "bandN" maps 0-10V through that band's
-        // min/max/curve (like the browser's EFFECT_CV_PARAMS), "gain" is raw 0-10V.
-        auto &geq = *inst.graphicEq;
-        if (portIsFed(inst, 2)) geq.bypass = portSample(inst, 2, 0) >= cv::kGateThresholdVolts;
-        for (int band = 0; band < GraphicEqState::kBandCount; ++band)
-        {
-            if (!portIsFed(inst, 3 + band)) continue;
-            const float volts = clampToRange(portSample(inst, 3 + band, 0), 0.0f, cv::kMaxVolts);
-            const float gainDb = cv::cvToRange(volts, geq.bandMin[band], geq.bandMax[band], geq.bandLog[band]);
-            if (gainDb != geq.gainDb[band]) updateGraphicEqBandGain(geq, band, gainDb);
-        }
-        if (portIsFed(inst, 11)) geq.outputGainCv = clampToRange(portSample(inst, 11, 0), 0.0f, cv::kMaxVolts);
-        processGraphicEq(geq, inst.inPorts[0], inst.inPorts[1], inst.outL, inst.outR, frames);
+        renderGraphicEq(inst, frames);
         break;
-    }
     case NodeType::Multiplier:
         nodes::arithmetic::renderMultiplier(inst, frames);
         break;
@@ -356,15 +367,13 @@ IRAM_ATTR inline void processNodeBlock(NodeInstance &inst, size_t frames)
             constexpr float kSilentGain = 1e-4f;
             if (!gainFed && gainTarget <= 0.0f && s.gainSmooth.current() <= kSilentGain)
             {
-                memset(inst.outL, 0, frames * sizeof(float));
-                memset(inst.outR, 0, frames * sizeof(float));
+                noderender::emitSilence(inst, frames);
                 break;
             }
             const float *planar = soundfont::renderPlanar(s, frames);
             if (planar == nullptr)
             {
-                memset(inst.outL, 0, frames * sizeof(float));
-                memset(inst.outR, 0, frames * sizeof(float));
+                noderender::emitSilence(inst, frames);
                 break;
             }
             const float *planarL = planar;
@@ -458,9 +467,16 @@ inline void resetNodeDspState(NodeInstance &inst)
         inst.combFilter->delay.clear();
         inst.combFilter->dampingState = 0.0f;
         inst.combFilter->initialized = false;
+        inst.combFilter->quietSamples = 0;
         break;
     case NodeType::Chorus:
         inst.chorus->delay.clear();
+        break;
+    case NodeType::EspEq:
+        inst.espEq->band.reset();
+        break;
+    case NodeType::GraphicEq:
+        for (EqBand &band : inst.graphicEq->bands) band.reset();
         break;
     case NodeType::Delay:
         nodes::delay::resetState(inst);

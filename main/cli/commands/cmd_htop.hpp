@@ -12,6 +12,7 @@
 // use doesn't support it, select() returning an error just falls back to a plain delay,
 // so the display still refreshes -- only the keypress-quit stops working (reset to exit).
 
+#include "esp_attr.h"
 #include "cli/commands/cmd_clear.hpp"
 #include "esp_console.h"
 #include "freertos/FreeRTOS.h"
@@ -32,7 +33,7 @@ namespace {
 // commands are header-only, cmd_top.hpp's and this file's "namespace {}" are the very
 // same namespace once both get included into main.cpp -- same-named symbols in both
 // would be a redefinition error, not two independent file-local ones.
-constexpr int HTOP_MAX_LISTED_TASKS = 32;
+constexpr int HTOP_MAX_LISTED_TASKS = 48; // uxTaskGetSystemState() returns nothing at all when there are more
 constexpr int HISTORY_LENGTH = 40;
 // 8 shading levels, 0-100% in ~12.5% steps, ASCII-only so it renders on any terminal.
 constexpr char SPARKLINE_RAMP[] = " .:-=+*#";
@@ -112,7 +113,7 @@ inline int cli_cmd_htop(int argc, char** argv) {
     (void)argc;
     (void)argv;
 
-    static TaskStatus_t status[HTOP_MAX_LISTED_TASKS];
+    EXT_RAM_BSS_ATTR static TaskStatus_t status[HTOP_MAX_LISTED_TASKS];
     uint8_t history[configNUMBER_OF_CORES][HISTORY_LENGTH]{};
     int history_count = 0;
     int history_head = 0; // next write position (ring buffer)

@@ -18,6 +18,7 @@ for (const file of [
   mkdirSync(path.dirname(path.join(temporary, file)), { recursive: true });
   copyFileSync(path.join(root, "main", file), path.join(temporary, file));
 }
+writeFileSync(path.join(temporary, "esp_attr.h"), "#define EXT_RAM_BSS_ATTR\n");
 writeFileSync(path.join(temporary,"esp_heap_caps.h"),`#pragma once
 #include <cstdlib>
 constexpr int MALLOC_CAP_INTERNAL=1,MALLOC_CAP_8BIT=2,MALLOC_CAP_SPIRAM=4;

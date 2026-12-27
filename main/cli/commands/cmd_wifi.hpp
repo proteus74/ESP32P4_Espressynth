@@ -6,6 +6,7 @@
 // registered when Wi-Fi is enabled (CONFIG_APP_ENABLE_WIFI); backed by
 // main/features/wifi/wifi_manager.hpp.
 
+#include "esp_attr.h"
 #include "esp_console.h"
 #include "esp_wifi.h"
 #include "features/wifi/wifi_manager.hpp"
@@ -65,7 +66,7 @@ inline int wifi_scan() {
     printf("Scanning...\n");
 
     constexpr int MAX_RESULTS = 20;
-    static Feature::WiFi::ScanResult results[MAX_RESULTS];
+    EXT_RAM_BSS_ATTR static Feature::WiFi::ScanResult results[MAX_RESULTS];
     const int count = Feature::WiFi::scan(results, MAX_RESULTS);
     if (count < 0) {
         printf("Scan failed.\n");

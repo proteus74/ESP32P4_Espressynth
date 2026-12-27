@@ -201,7 +201,7 @@ IRAM_ATTR inline void render(NodeInstance &inst, size_t frames)
     // fades through the normal per-sample path below - never a click.
     if (!gainAudioFed && gainTarget <= 0.0f && s.gainSmooth.current() <= kSilentGain)
     {
-        memset(inst.outL, 0, frames * sizeof(float));
+        noderender::emitSilence(inst, frames);
         return;
     }
 
@@ -320,7 +320,7 @@ IRAM_ATTR inline void render(NodeInstance &inst, size_t frames)
             if (gainSmoothing)
                 for (size_t i = 0; i < frames; ++i)
                     s.gainSmooth.process(gainTarget);
-            memset(inst.outL, 0, frames * sizeof(float));
+            noderender::emitSilence(inst, frames);
             return;
         }
 

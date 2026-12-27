@@ -140,7 +140,7 @@ The AP netif is created at startup when the captive portal function is enabled, 
 
 `SPIRAM_MALLOC_ALWAYSINTERNAL=16384` may later be experimentally lowered to 4096, after allocations in audio, flash and driver paths have been checked. Explicit PSRAM allocations for known non-critical data are more targeted in the first step. `SPIRAM_MALLOC_RESERVE_INTERNAL=32768` is not a proven "wasted 32 KiB buffer"; changing it creates no additional physical RAM. Keep DMA/stack reserves.
 
-Disable IPv6 only in a profile explicitly intended as IPv4-only. `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` or targeted `EXT_RAM_BSS_ATTR` placement can move static, non-time-critical data; check the linker map first, then test cache-off paths. No blanket relocation of the audio state. The IDF documentation explains the malloc threshold, BSS placement and cache restrictions: [External RAM, v6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/api-guides/external-ram.html).
+Disable IPv6 only in a profile explicitly intended as IPv4-only. `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` is on in `sdkconfig.defaults` since December 2026: text and list buffers of the web server, console, Wi-Fi/BLE scan and touch UI are placed in PSRAM with `EXT_RAM_BSS_ATTR`. Use it only for static, non-time-critical data that no code touches while the cache is off. No blanket relocation of the audio state. The IDF documentation explains the malloc threshold, BSS placement and cache restrictions: [External RAM, v6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/api-guides/external-ram.html).
 
 ## 3. Already implemented and further limits
 

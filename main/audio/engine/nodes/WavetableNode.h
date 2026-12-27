@@ -49,12 +49,15 @@ inline void render(NodeInstance &inst, size_t frames)
                                                          : s.global;
     if (globalActive && inst.primary != nullptr && inst.primary != &inst)
     {
-        memcpy(inst.outL, inst.primary->outL, frames * sizeof(float));
+        if (inst.primary->wasRenderedLastBlock)
+            memcpy(inst.outL, inst.primary->outL, frames * sizeof(float));
+        else
+            noderender::emitSilence(inst, frames);
         return;
     }
     if (s.wavetableBank == nullptr)
     {
-        memset(inst.outL, 0, frames * sizeof(float));
+        noderender::emitSilence(inst, frames);
         return;
     }
 

@@ -44,9 +44,8 @@ inline void render(NodeInstance &inst, size_t frames)
     constexpr float kSilentGain = 1e-4f;
     if (targetMute <= 0.0f && s.muteSmoothed <= kSilentGain)
     {
-        memset(inst.outL, 0, frames * sizeof(float));
-        memset(inst.outR, 0, frames * sizeof(float));
-        return;
+        s.peak = 0.0f;
+        return emitSilence(inst, frames);
     }
     // Mute-ramp convergence stop (plan section 5, AudioOut row: "konvergierte
     // Mute-Rampe stoppen") - once muteSmoothed has settled within epsilon of
@@ -63,33 +62,32 @@ inline void render(NodeInstance &inst, size_t frames)
     {
         s.muteSmoothed = targetMute;
     }
-    // Silent input with a released limiter and a settled mute ramp: every
-    // sample of the loop below would be 0 and change no state, so skip it.
-    float inL = 0.0f;
-    float inR = 0.0f;
-    if (muteConverged && s.limiter.idle() &&
-        audioPortConstantForBlock(inst, 0, frames, inL) && inL == 0.0f &&
-        audioPortConstantForBlock(inst, 1, frames, inR) && inR == 0.0f)
+    // The inputs arrive in the +/-5V audio domain (cv::kAudioPeakVolts) - rescale back to the
+    // limiter's native +/-1.0 domain, so SoftLimiter/the downstream int16 PCM conversion in
+    // SynthEngine.h stay completely unchanged.
+    const float peakL = dsp::scaleWithPeak(inst.inPorts[0], inst.controlValue[0], s.leftLevel * cv::kInvAudioPeakVolts,
+                                           inst.outL, frames);
+    const float peakR = dsp::scaleWithPeak(inst.inPorts[1], inst.controlValue[1], s.rightLevel * cv::kInvAudioPeakVolts,
+                                           inst.outR, frames);
+    s.peak = dsp::maxf(peakL, peakR);
+    if (s.peak == 0.0f) inst.silentOutputMask = ~0u;
+    s.limiter.process(inst.outL, inst.outR, frames, s.peak);
+    if (!muteConverged)
     {
-        memset(inst.outL, 0, frames * sizeof(float));
-        memset(inst.outR, 0, frames * sizeof(float));
-        return;
-    }
-    for (size_t i = 0; i < frames; ++i)
-    {
-        // portSample() arrives in the +/-5V audio domain (cv::kAudioPeakVolts)
-        // - rescale back to the limiter's native +/-1.0 domain before calling
-        // it, so SoftLimiter/the downstream int16 PCM conversion in
-        // SynthEngine.h stay completely unchanged.
-        float l = portSample(inst, 0, i) * s.leftLevel * cv::kInvAudioPeakVolts;
-        float r = portSample(inst, 1, i) * s.rightLevel * cv::kInvAudioPeakVolts;
-        s.limiter.process(l, r);
-        if (!muteConverged)
+        for (size_t i = 0; i < frames; ++i)
         {
             s.muteSmoothed = muteCoeff * s.muteSmoothed + (1.0f - muteCoeff) * targetMute;
+            inst.outL[i] *= s.muteSmoothed;
+            inst.outR[i] *= s.muteSmoothed;
         }
-        inst.outL[i] = l * s.muteSmoothed;
-        inst.outR[i] = r * s.muteSmoothed;
+    }
+    else if (targetMute != 1.0f)
+    {
+        for (size_t i = 0; i < frames; ++i)
+        {
+            inst.outL[i] *= targetMute;
+            inst.outR[i] *= targetMute;
+        }
     }
 }
 

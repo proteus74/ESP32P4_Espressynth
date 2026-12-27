@@ -1,5 +1,6 @@
 #pragma once
 
+#include "esp_attr.h"
 #include "boards/board_init.hpp"
 
 #include "boards/board_config.hpp"
@@ -86,7 +87,7 @@ constexpr const char* TAG = "FeatureBLE";
 inline int active_connections = 0;
 
 constexpr int MAX_DISCOVERED_DEVICES = 16;
-inline DiscoveredDevice discovered_devices[MAX_DISCOVERED_DEVICES]{};
+EXT_RAM_BSS_ATTR inline DiscoveredDevice discovered_devices[MAX_DISCOVERED_DEVICES]{};
 inline int discovered_device_total = 0;
 
 constexpr int MAX_TRACKED_CONNECTIONS = MYNEWT_VAL(BLE_MAX_CONNECTIONS);

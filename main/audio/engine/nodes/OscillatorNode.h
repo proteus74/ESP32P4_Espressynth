@@ -250,7 +250,16 @@ IRAM_ATTR inline void render(NodeInstance &inst, size_t frames)
     float constantTuneVolts = s.tuneVolts;
     const bool tuneAudioConstant = tuneAudioFed && audioPortConstantForBlock(inst, 2, frames, constantTuneVolts);
     const bool tuneNeedsAudioRate = tuneAudioFed && !tuneAudioConstant;
-    const bool needsAudioRate = pitchNeedsAudioRate || tuneNeedsAudioRate;
+    // "waveform" (port 3) is control-only too (see isControlOnlyInput) -
+    // stays read once per block: an audio-rate switch between discrete
+    // waveforms has no meaningful "signal shape" (unlike cutoff/pitch), it
+    // would just glitch. Not wired: falls back to the widget's own waveform
+    // dropdown (s.wave), unchanged from before.
+    const bool waveFed = portIsFed(inst, 3);
+    const WaveType wave = waveFed ? waveTypeFromCv(portSample(inst, 3, 0)) : s.wave;
+    // Noise has no pitch.
+    const bool needsAudioRate = (pitchNeedsAudioRate || tuneNeedsAudioRate) && wave != WaveType::Noise &&
+                                wave != WaveType::PinkNoise;
     if (pitchNeedsAudioRate) ++enginestats::current.oscPitchAudioRate;
     else ++enginestats::current.oscPitchConstant;
     if (tuneAudioFed)
@@ -258,13 +267,6 @@ IRAM_ATTR inline void render(NodeInstance &inst, size_t frames)
         if (tuneNeedsAudioRate) ++enginestats::current.oscTuneAudioRate;
         else ++enginestats::current.oscTuneConstant;
     }
-    // "waveform" (port 3) is control-only too (see isControlOnlyInput) -
-    // stays read once per block: an audio-rate switch between discrete
-    // waveforms has no meaningful "signal shape" (unlike cutoff/pitch), it
-    // would just glitch. Not wired: falls back to the widget's own waveform
-    // dropdown (s.wave), unchanged from before.
-    const bool waveFed = controlPortConnected(inst, 3) || (inst.audioConnectedPortMask & static_cast<uint8_t>(1u << 3)) != 0;
-    const WaveType wave = waveFed ? waveTypeFromCv(portSample(inst, 3, 0)) : s.wave;
     const bool feedbackFed =
         controlPortConnected(inst, 5) || (inst.audioConnectedPortMask & static_cast<uint8_t>(1u << 5)) != 0;
     const float feedbackCv = feedbackFed ? portSample(inst, 5, 0) : s.feedbackCv;
@@ -342,13 +344,14 @@ IRAM_ATTR inline void render(NodeInstance &inst, size_t frames)
     }
     if (needsAudioRate)
     {
+        const float heldPitchCv =
+            pitchAudioFed ? constantPitchCv : (pitchControlFed ? portSample(inst, 1, 0) : kCenterVolts);
+        const float heldTuneVolts = tuneAudioFed ? constantTuneVolts : s.tuneVolts;
+        OscillatorBlock block;
+        fillIncrements(block, pitchNeedsAudioRate ? inputOf(inst, 1) : Input{&heldPitchCv, 0},
+                       tuneNeedsAudioRate ? inputOf(inst, 2) : Input{&heldTuneVolts, 0}, kCenterVolts, s.detuneMul, frames);
         for (size_t i = 0; i < frames; ++i)
         {
-            const float pitchCv =
-                pitchNeedsAudioRate ? portSample(inst, 1, i) : (pitchAudioFed ? constantPitchCv : (pitchControlFed ? portSample(inst, 1, 0) : kCenterVolts));
-            const float tuneVolts =
-                tuneNeedsAudioRate ? portSample(inst, 2, i) : (tuneAudioFed ? constantTuneVolts : s.tuneVolts);
-            const float hz = cv::hzFromPitchCv(pitchCv + (tuneVolts - kCenterVolts)) * s.detuneMul;
             // A genuine DSP edge on "amplitude" (e.g. an ADSR/LFO output) is
             // 0-10V CV like every other CV-carrying port (see
             // CvConventions.h) - vcaGain() turns it back into the 0..1
@@ -360,12 +363,20 @@ IRAM_ATTR inline void render(NodeInstance &inst, size_t frames)
                                                    : baseAmp + cv::vcaGain(ampBuf != nullptr ? ampBuf[i] : ampScalar, false);
             const float gainMul =
                 gainFed ? cv::vcaGain(gainBuf[i], false) : (gainConverged ? gainTarget : s.gainSmooth.process(gainTarget));
-            const float phaseOffset = feedbackActive ? s.feedbackSample * feedbackAmount : 0.0f;
-            const float sample = s.phaseGen.process(wave, hz, kSampleRate, phaseOffset);
-            if (feedbackActive)
-                s.feedbackSample = sample;
-            inst.outL[i] = sample * amp * gainMul * cv::kAudioPeakVolts;
+            block.level[i] = amp * gainMul * cv::kAudioPeakVolts;
         }
+        withPeriodicWave(wave,
+                         [&](auto kWave)
+                         {
+                             constexpr WaveType W = decltype(kWave)::value;
+                             if (feedbackActive)
+                                 s.phaseGen.processBlock<W>(block.increments, 0x80000000u, s.feedbackSample, block.level,
+                                                            inst.outL, frames, [&](size_t, float previous)
+                                                            { return PhaseOsc::toPhaseOffsetInt(previous * feedbackAmount); });
+                             else
+                                 s.phaseGen.processBlock<W>(block.increments, 0x80000000u, s.feedbackSample, block.level,
+                                                            inst.outL, frames, [](size_t, float) { return 0u; });
+                         });
         return;
     }
     const float pitchCv = pitchAudioFed ? constantPitchCv : (pitchControlFed ? portSample(inst, 1, 0) : kCenterVolts);

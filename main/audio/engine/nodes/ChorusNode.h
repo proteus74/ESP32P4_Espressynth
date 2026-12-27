@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstring>
 
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 
 #include "../CvConventions.h"
@@ -28,6 +29,7 @@ struct ChorusState
     // und spart einen Schreibstrom sowie etwa 17.6 KiB pro Instanz").
     DelayLine delay;
     float lfoPhase = 0.0f;
+    uint32_t silentSamples = 0; // zeros written in a row: a full ring of them can only read back zeros
     float rateHz = 1.5f;
     float offsetSec = 0.02f;
     float depthSec = 0.003f;
@@ -56,6 +58,42 @@ inline float clampChorus(float value, float lo, float hi)
     return !(value >= lo) ? lo : (value > hi ? hi : value);
 }
 
+template <bool kClamp>
+IRAM_ATTR inline void renderTaps(ChorusState &s, noderender::Input in, float *outL, float *outR, size_t frames)
+{
+    float *const ring = s.delay.data();
+    const uint32_t length = s.delay.capacitySamples();
+    const float maxDelay = static_cast<float>(length - 2);
+    const float offset = s.offsetSamples, depth = s.depthSamples;
+    uint32_t write = s.delay.writeIndex();
+    // A whole-numbered phase wraps on its own. The float one stays the memory between two blocks.
+    uint32_t phase = PhaseOsc::toPhaseInt(s.lfoPhase);
+    const uint32_t phaseStep = PhaseOsc::toPhaseInt(s.lfoStep);
+    auto read = [&](float delay)
+    {
+        if constexpr (kClamp) delay = dsp::minf(dsp::maxf(delay, 0.0f), maxDelay);
+        const int32_t whole = static_cast<int32_t>(delay);
+        const float fraction = delay - static_cast<float>(whole);
+        int32_t newer = static_cast<int32_t>(write) - whole; // tap 0 is the sample written now
+        if (newer < 0) newer += static_cast<int32_t>(length);
+        const int32_t older = newer == 0 ? static_cast<int32_t>(length) - 1 : newer - 1;
+        const float value = ring[newer];
+        return value + (ring[older] - value) * fraction;
+    };
+    for (size_t i = 0; i < frames; ++i)
+    {
+        phase += phaseStep;
+        const float swing = depth * dsp::sineLookupInt(phase);
+        ring[write] = in[i];
+        outL[i] = read(offset + swing);
+        outR[i] = read(offset - swing);
+        if (++write == length) write = 0;
+    }
+    s.delay.setWriteIndex(write);
+    s.lfoPhase += s.lfoStep * static_cast<float>(frames);
+    s.lfoPhase -= floorf(s.lfoPhase);
+}
+
 inline void render(NodeInstance &inst, size_t frames)
 {
     using namespace noderender;
@@ -82,27 +120,37 @@ inline void render(NodeInstance &inst, size_t frames)
             inst.outL[i] = x;
             inst.outR[i] = x;
         }
+        s.silentSamples = 0; // the ring was not fed, what it holds is older
         return;
     }
-    for (size_t i = 0; i < frames; ++i)
+    float constantInput = 0.0f;
+    if (!audioPortConstantForBlock(inst, 0, frames, constantInput) || constantInput != 0.0f)
     {
-        const float x = portSample(inst, 0, i);
-        s.lfoPhase += s.lfoStep;
-        if (s.lfoPhase >= 1.0f)
-        {
-            s.lfoPhase -= floorf(s.lfoPhase);
-        }
-        const float lfo = dsp::sineLookup(s.lfoPhase);
-        float dtL = s.offsetSamples + s.depthSamples * lfo;
-        float dtR = s.offsetSamples - s.depthSamples * lfo;
-        if (dtL < 0.0f)
-            dtL = 0.0f;
-        if (dtR < 0.0f)
-            dtR = 0.0f;
-        s.delay.write(x);
-        inst.outL[i] = s.delay.readInterpolated(dtL);
-        inst.outR[i] = s.delay.readInterpolated(dtR);
+        s.silentSamples = 0;
     }
+    else if (s.silentSamples >= s.delay.capacitySamples())
+    {
+        emitSilence(inst, frames);
+        s.lfoPhase += s.lfoStep * static_cast<float>(frames);
+        s.lfoPhase -= floorf(s.lfoPhase);
+        return;
+    }
+    else
+    {
+        s.silentSamples += frames;
+    }
+    if (s.delay.capacitySamples() < 2) // out of memory
+    {
+        emitSilence(inst, frames);
+        return;
+    }
+    // Clamping two taps for every sample is needed only while the settings let them leave the ring.
+    const float reach = fabsf(s.depthSamples);
+    const float maxDelay = static_cast<float>(s.delay.capacitySamples() - 2);
+    if (s.offsetSamples - reach >= 0.0f && s.offsetSamples + reach <= maxDelay)
+        renderTaps<false>(s, inputOf(inst, 0), inst.outL, inst.outR, frames);
+    else
+        renderTaps<true>(s, inputOf(inst, 0), inst.outL, inst.outR, frames);
 }
 
 inline void build(NodeInstance &inst, const WidgetParams &p, bool psram)

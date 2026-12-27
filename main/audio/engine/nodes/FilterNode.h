@@ -295,6 +295,14 @@ inline void processChainBlock(FilterState &s, const ChainShape &c, const float *
     }
 }
 
+// Nothing audible left to come out once the input is silent.
+inline bool chainDecayed(const FilterState &s, const ChainShape &c)
+{
+    for (int i = 0; i < c.count; ++i)
+        if (!c.stages[i]->decayed()) return false;
+    return !c.onePole || fabsf(s.onePole.current()) < 1e-9f;
+}
+
 // Once per block - see Biquad::process's comment on why not per sample.
 inline void flushChain(const ChainShape &c)
 {
@@ -379,6 +387,14 @@ inline void render(NodeInstance &inst, size_t frames)
     // through the same NodeInstance (aliasing).
     const float *in = inst.inPorts[0];
     float *out = inst.outL;
+    const ChainShape chain = chainShape(s, kind);
+    if ((in != nullptr ? (inst.silentPortMask & synth::portBit(0)) != 0 : inst.controlValue[0] == 0.0f) &&
+        chainDecayed(s, chain))
+    {
+        for (int i = 0; i < chain.count; ++i) chain.stages[i]->reset();
+        s.onePole.reset();
+        return emitSilence(inst, frames);
+    }
     if (in == nullptr)
     {
         // No cable: the input is one block-constant value - materialize it
@@ -388,7 +404,6 @@ inline void render(NodeInstance &inst, size_t frames)
             out[i] = inScalar;
         in = out;
     }
-    const ChainShape chain = chainShape(s, kind);
     if (cutoffAudioFed || resonanceAudioFed)
     {
         // Coefficients are constant inside each control-stride-long chunk, so

@@ -1,10 +1,12 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <new>
+#include <vector>
 
 #include "esp_heap_caps.h"
 #include "esp_memory_utils.h"
@@ -136,20 +138,23 @@ constexpr char kGraphBuilderTag[] = "GraphBuilder";
 // 17 KB DMA-capable. ESP-Hosted needs a DMA buffer for every frame to the C6, so Wi-Fi/BLE
 // failed at boot ("tx_bytes failed", looks like a dead co-processor) and a browser's parallel
 // connections stalled (httpd send timeouts). Allocations outside this check take another
-// ~40 KB, so 144 KB here leaves ~100 KB internal / ~64 KB DMA with that patch (measured).
-constexpr size_t kInternalReserveBytes = 144 * 1024;
+// ~40 KB, so 104 KB here leaves ~64 KB with that patch (measured).
+constexpr size_t kInternalReserveBytes = 104 * 1024;
+// DMA-capable excludes the LP RAM: MALLOC_CAP_INTERNAL offers it as well, but every access takes
+// about ten times longer there than in the other internal RAM.
+constexpr uint32_t kFastRamCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
 
 inline bool internalRamLow(size_t aboutToAllocate)
 {
-    return heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kInternalReserveBytes + aboutToAllocate;
+    return heap_caps_get_free_size(kFastRamCaps) < kInternalReserveBytes + aboutToAllocate;
 }
 
 inline float *allocateBlockBuffer(bool preferPsram, uint16_t &psramFallbacks)
 {
     constexpr size_t bytes = synth::kBlockSize * sizeof(float);
     const bool usePsram = preferPsram || internalRamLow(bytes);
-    const uint32_t primaryCaps = usePsram ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    const uint32_t fallbackCaps = usePsram ? (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const uint32_t primaryCaps = usePsram ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : kFastRamCaps;
+    const uint32_t fallbackCaps = usePsram ? kFastRamCaps : (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     float *buffer = static_cast<float *>(heap_caps_calloc(1, bytes, primaryCaps));
     if (buffer == nullptr)
     {
@@ -170,7 +175,7 @@ inline float *allocateBlockBuffer(bool preferPsram, uint16_t &psramFallbacks)
 template <typename T>
 T *allocateNodeState(uint16_t &psramFallbacks)
 {
-    void *raw = internalRamLow(sizeof(T)) ? nullptr : heap_caps_malloc(sizeof(T), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    void *raw = internalRamLow(sizeof(T)) ? nullptr : heap_caps_malloc(sizeof(T), kFastRamCaps);
     if (raw == nullptr)
     {
         raw = heap_caps_malloc(sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -488,7 +493,7 @@ inline void classifyVoiced(const PresetDoc &doc, bool *voiced)
 }
 
 // Voice groups: per-voice widgets joined by cables, with the MIDI In / MIDI Split driving them,
-// share one row of Graph::voiceStillSounding. Group 0 is everything that is not per voice.
+// share one row of Graph::awakeVoices. Group 0 is everything that is not per voice.
 // More chains than rows share the last row, which is how all of them behaved before.
 inline uint8_t classifyVoiceGroups(const PresetDoc &doc, const bool *voiced, uint8_t *group)
 {
@@ -666,6 +671,451 @@ inline void groupEdgesBySourceWidget(Graph &g)
     }
 }
 
+// Which outputs of a widget may share their memory with other widgets: those that are written
+// completely in every rendered block and read only by cables. Everything else keeps its own buffer:
+// sinks are copied out at the end of the block, controls are read for the editor's value display,
+// Bitcrusher and the like never write their right output, displays write none at all.
+struct ShareableOutputs
+{
+    bool left, right;
+};
+inline ShareableOutputs shareableOutputs(NodeType type)
+{
+    switch (type)
+    {
+    case NodeType::Oscillator:
+    case NodeType::FmOscillator:
+    case NodeType::Fm8:
+    case NodeType::Hammond:
+    case NodeType::Lfo:
+    case NodeType::Wavetable:
+    case NodeType::Detune:
+    case NodeType::Adsr:
+    case NodeType::DxEnvelope:
+    case NodeType::Filter:
+    case NodeType::CurtisFilter:
+    case NodeType::CombFilter:
+    case NodeType::Gain:
+    case NodeType::Mixer:
+    case NodeType::Multiplier:
+    case NodeType::Adder:
+    case NodeType::Divide:
+    case NodeType::FrequencyDivider:
+    case NodeType::Abs:
+    case NodeType::LogicAnd:
+    case NodeType::LogicOr:
+    case NodeType::LogicXor:
+    case NodeType::LogicNot:
+    case NodeType::ValueMapper:
+    case NodeType::Slew:
+    case NodeType::Bitcrusher:
+    case NodeType::WaveFolder:
+    case NodeType::Overdrive:
+    case NodeType::EnvelopeFollower:
+    case NodeType::LinkedInput:
+    case NodeType::LinkedOutput:
+        return {true, false};
+    case NodeType::Pan:
+    case NodeType::Chorus:
+    case NodeType::Delay:
+    case NodeType::ReverbLight:
+    case NodeType::AudioOutputLink:
+    case NodeType::AudioInputLink:
+    case NodeType::WavePlayer:
+    case NodeType::Sampler:
+    case NodeType::Quantizer:
+    case NodeType::Random:
+        return {true, true};
+    default:
+        return {false, false};
+    }
+}
+
+// Inputs of a sleeping voice that its awake neighbours read: most settings come from the first voice
+// in "Global" mode, and the reset of a global LFO from any voice (lfo::globalUpdate()).
+inline bool readWhileAsleep(NodeType type, uint16_t voice, int port)
+{
+    switch (type)
+    {
+    case NodeType::Lfo:
+    case NodeType::Wavetable:
+        return voice == 0 || port == 0;
+    case NodeType::Filter:
+    case NodeType::CurtisFilter:
+    case NodeType::Gain:
+    case NodeType::MidiOut:
+        return voice == 0;
+    default:
+        return false;
+    }
+}
+
+// Inputs that a MIDI note reads as soon as it arrives, so before the block that renders it: the
+// envelopes' shape (updateParameters() of AdsrNode.h and DxEnvelopeNode.h).
+inline bool readBetweenBlocks(NodeType type, int port)
+{
+    return (type == NodeType::Adsr && port < 4) || (type == NodeType::DxEnvelope && (port < 8 || port == 10));
+}
+
+// Hands the memory of an output on to later widgets as soon as the last widget that reads it has
+// rendered. The samples of a whole patch then pass through a few KB of internal RAM; with 512 bytes
+// for every output of every voice they ended up in PSRAM, and the audio core spent more time
+// waiting for the L2 cache than calculating.
+inline void shareOutputBuffers(Graph &g, uint32_t &blockBufferCount)
+{
+    struct Slot
+    {
+        float **owner;
+        uint16_t firstUse, lastUse; // positions in the render order
+        bool shareable;
+    };
+    uint16_t position[synth::kMaxWidgets] = {};
+    for (uint16_t r = 0; r < g.renderOrderCount; ++r) position[g.renderOrder[r]] = r;
+
+    std::vector<Slot> slots;
+    slots.reserve(static_cast<size_t>(g.instanceCount) * 2);
+    for (uint16_t i = 0; i < g.instanceCount; ++i)
+    {
+        NodeInstance &inst = g.instances[i];
+        const uint16_t at = position[inst.widgetIndex];
+        const ShareableOutputs shareable = shareableOutputs(inst.type);
+        const auto add = [&](float *&buffer, bool share) {
+            if (buffer != nullptr) slots.push_back({&buffer, at, at, share});
+        };
+        add(inst.outL, shareable.left);
+        add(inst.outR, shareable.right);
+        if (inst.type == NodeType::DrumSequencer && inst.drumSequencer != nullptr)
+            for (float *&buffer : inst.drumSequencer->outPorts) add(buffer, true);
+    }
+    std::sort(slots.begin(), slots.end(), [](const Slot &a, const Slot &b) { return *a.owner < *b.owner; });
+    const auto slotOf = [&](const float *buffer) -> Slot * {
+        const auto it = std::lower_bound(slots.begin(), slots.end(), buffer,
+                                         [](const Slot &slot, const float *wanted) { return *slot.owner < wanted; });
+        return it != slots.end() && *it->owner == buffer ? &*it : nullptr;
+    };
+
+    // Everyone who reads an output directly (NodeInstance::viewPortMask). All other cables are
+    // summed up right behind their source.
+    std::vector<uint16_t> sourceInstance(slots.size());
+    for (uint16_t i = 0; i < g.instanceCount; ++i)
+    {
+        const NodeInstance &inst = g.instances[i];
+        const auto note = [&](const float *buffer) {
+            if (Slot *slot = buffer != nullptr ? slotOf(buffer) : nullptr) sourceInstance[slot - slots.data()] = i;
+        };
+        note(inst.outL);
+        note(inst.outR);
+        if (inst.type == NodeType::DrumSequencer && inst.drumSequencer != nullptr)
+            for (const float *buffer : inst.drumSequencer->outPorts) note(buffer);
+    }
+    struct Reader
+    {
+        float **port;
+        uint16_t slot;
+    };
+    std::vector<Reader> readers;
+    for (uint16_t i = 0; i < g.instanceCount; ++i)
+    {
+        NodeInstance &dst = g.instances[i];
+        const WidgetSlot &dstWidget = g.widgets[dst.widgetIndex];
+        for (int p = 0; p < dst.audioInPortCount; ++p)
+        {
+            if ((dst.viewPortMask & synth::portBit(p)) == 0) continue;
+            Slot *slot = slotOf(dst.inPorts[p]);
+            if (slot == nullptr) continue;
+            readers.push_back({&dst.inPorts[p], static_cast<uint16_t>(slot - slots.data())});
+            slot->lastUse = std::max(slot->lastUse, position[dst.widgetIndex]);
+            if (readBetweenBlocks(dst.type, p)) slot->shareable = false;
+            const NodeInstance &src = g.instances[sourceInstance[slot - slots.data()]];
+            const WidgetSlot &srcWidget = g.widgets[src.widgetIndex];
+            if (srcWidget.voiced && !srcWidget.renderWhenIdle)
+            {
+                // The output of a sleeping voice has to read as silence: only for readers that
+                // sleep together with it the memory may hold something else meanwhile.
+                const bool sleepsToo = dstWidget.voiced && !dstWidget.renderWhenIdle &&
+                                       dstWidget.voiceGroup == srcWidget.voiceGroup && dst.voiceIndex == src.voiceIndex;
+                if (!sleepsToo || (dstWidget.instanceCount > 1 && readWhileAsleep(dst.type, dst.voiceIndex, p)))
+                    slot->shareable = false;
+            }
+            for (uint16_t r = 0; r < g.controlRouteCount; ++r) // the editor displays this input
+                if (g.controlRoutes[r].targetWidget == dst.widgetIndex && g.controlRoutes[r].targetPort == p)
+                    slot->shareable = false;
+        }
+    }
+
+    // Walk along the render order: a block is free again behind the last reader of its last owner.
+    std::vector<uint16_t> order(slots.size()), blockOf(slots.size()), blockBusyUntil;
+    for (size_t s = 0; s < slots.size(); ++s) order[s] = static_cast<uint16_t>(s);
+    std::stable_sort(order.begin(), order.end(), [&](uint16_t a, uint16_t b) { return slots[a].firstUse < slots[b].firstUse; });
+    for (const uint16_t s : order)
+    {
+        if (!slots[s].shareable) continue;
+        size_t block = 0;
+        while (block < blockBusyUntil.size() && blockBusyUntil[block] >= slots[s].firstUse) ++block;
+        if (block == blockBusyUntil.size()) blockBusyUntil.push_back(0);
+        blockBusyUntil[block] = slots[s].lastUse;
+        blockOf[s] = static_cast<uint16_t>(block);
+    }
+    if (blockBusyUntil.empty()) return;
+
+    // The first blocks change hands most often: they get the fastest memory.
+    const blockpool::Pool &fast = blockpool::pool();
+    if (blockBusyUntil.size() > fast.count())
+    {
+        const size_t rest = blockBusyUntil.size() - fast.count();
+        g.sharedBlocks = static_cast<float *>(
+            heap_caps_aligned_calloc(64, rest, blockpool::kBlockBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (g.sharedBlocks == nullptr) return; // every output keeps its own buffer
+        g.sharedBlocksEnd = g.sharedBlocks + rest * synth::kBlockSize;
+    }
+    const auto blockAddress = [&](uint16_t s) {
+        const uint16_t block = blockOf[s];
+        return block < fast.count() ? fast.block(block)
+                                    : g.sharedBlocks + static_cast<size_t>(block - fast.count()) * synth::kBlockSize;
+    };
+    for (const Reader &reader : readers)
+        if (slots[reader.slot].shareable) *reader.port = blockAddress(reader.slot);
+    uint16_t shared = 0;
+    for (uint16_t s = 0; s < slots.size(); ++s)
+    {
+        if (!slots[s].shareable) continue;
+        heap_caps_free(*slots[s].owner);
+        *slots[s].owner = blockAddress(s);
+        ++shared;
+    }
+    // Fast blocks nobody needed go to the inputs that add up cables: each cable reads and writes
+    // the whole block there. Inputs that are read before they were first prepared stay out: these
+    // blocks still hold what the previous preset left.
+    uint16_t spare = static_cast<uint16_t>(blockBusyUntil.size());
+    for (uint16_t i = 0; i < g.instanceCount; ++i)
+    {
+        NodeInstance &inst = g.instances[i];
+        if (!g.widgets[inst.widgetIndex].needed) continue;
+        for (int p = 0; p < inst.audioInPortCount && spare < fast.count(); ++p)
+        {
+            const synth::PortMask port = synth::portBit(p);
+            float *const old = inst.inPorts[p];
+            if (old == nullptr || (inst.audioConnectedPortMask & port) == 0 ||
+                ((inst.viewPortMask | inst.feedbackPortMask) & port) != 0 || readBetweenBlocks(inst.type, p) ||
+                readWhileAsleep(inst.type, inst.voiceIndex, p)) continue;
+            float *const block = fast.block(spare++);
+            for (uint16_t r = 0; r < g.instanceCount; ++r) // a link may have handed it on
+                for (float *&reader : g.instances[r].inPorts)
+                    if (reader == old) reader = block;
+            heap_caps_free(old);
+        }
+    }
+    blockBufferCount = blockBufferCount - shared + blockBusyUntil.size();
+    ESP_LOGI(kGraphBuilderTag, "%u of %u outputs share %u blocks (fast memory: %u)", static_cast<unsigned>(shared),
+             static_cast<unsigned>(slots.size()), static_cast<unsigned>(blockBusyUntil.size()),
+             static_cast<unsigned>(fast.count()));
+}
+
+// The voices of a group (WidgetSlot::voiceGroup) sound as long as one of these does.
+inline bool tellsWhetherVoiceSounds(const WidgetSlot &w)
+{
+    return w.voiced && w.outgoingEdgeCount != 0 &&
+           (w.type == NodeType::Adsr || w.type == NodeType::DxEnvelope || w.type == NodeType::Fm8 ||
+            w.type == NodeType::Sampler);
+}
+
+// Fills Graph::plan (see RenderPlan.h). Has to run last: it keeps the final buffer addresses.
+inline void buildRenderPlan(Graph &g)
+{
+    using Plan = RenderPlan;
+    const auto bit = [](unsigned voice) { return static_cast<Plan::VoiceMask>(1u << voice); };
+    const auto groupOf = [](const WidgetSlot &w) {
+        return w.voiced && !w.renderWhenIdle ? w.voiceGroup : Plan::kAlwaysAwake;
+    };
+    // An LFO or wavetable nobody listens to stands still, its display included.
+    const auto renders = [](const WidgetSlot &w) {
+        return w.needed && ((w.type != NodeType::Lfo && w.type != NodeType::Wavetable) || w.outgoingEdgeCount != 0);
+    };
+
+    // A link that only hands on its source's buffer has nothing to do: its cables start at that
+    // source instead. Not with a feedback cable, whose one block of delay counts from the link.
+    const auto onlyCableInto = [&g](uint16_t instance, int port) {
+        uint16_t e = 0;
+        while (g.edges[e].toInstance != instance || g.edges[e].toPort != port) ++e;
+        return e;
+    };
+    bool skipped[synth::kMaxWidgets] = {};
+    for (uint16_t w = 0; w < g.widgetCount; ++w)
+    {
+        const WidgetSlot &link = g.widgets[w];
+        if ((link.type != NodeType::LinkedInput && link.type != NodeType::LinkedOutput &&
+             link.type != NodeType::AudioOutputLink) || link.outgoingEdgeCount == 0) continue;
+        skipped[w] = true;
+        for (uint16_t e = link.outgoingEdgeStart; e < link.outgoingEdgeStart + link.outgoingEdgeCount; ++e)
+        {
+            const NodeInstance &from = g.instances[g.edges[e].fromInstance];
+            const synth::PortMask port = synth::portBit(g.edges[e].fromPort);
+            if (g.edges[e].feedback || (from.passThroughPortMask & from.viewPortMask & port) == 0) skipped[w] = false;
+        }
+    }
+
+    std::vector<Plan::Step> steps;
+    std::vector<Plan::Envelope> envelopes;
+    std::vector<Plan::Inputs> inputs;
+    Plan::VoiceMask groupsWithEnvelope = 0;
+    for (uint16_t r = 0; r < g.renderOrderCount; ++r)
+    {
+        const WidgetSlot &w = g.widgets[g.renderOrder[r]];
+        if (!renders(w) || skipped[g.renderOrder[r]]) continue;
+        const int gatePort = w.type == NodeType::Adsr         ? 4
+                             : w.type == NodeType::Fm8        ? 1
+                             : w.type == NodeType::Sampler    ? nodes::sampler::kGatePort
+                             : w.type == NodeType::DxEnvelope ? 8
+                                                              : -1;
+        if (tellsWhetherVoiceSounds(w))
+        {
+            Plan::Envelope envelope;
+            envelope.instanceBase = w.instanceBase;
+            envelope.group = w.voiceGroup;
+            envelope.type = w.type;
+            for (uint16_t v = 0; v < w.instanceCount; ++v)
+            {
+                envelope.voices |= bit(v);
+                // Without rendering, an idle envelope would never see the edge that wakes it. (A
+                // MIDI gate needs no rendering, see Graph::deliverNoteControlRoutes.)
+                if ((g.instances[w.instanceBase + v].audioConnectedPortMask & synth::portBit(gatePort)) != 0)
+                    envelope.alwaysSounding |= bit(v);
+            }
+            groupsWithEnvelope |= bit(w.voiceGroup);
+            envelopes.push_back(envelope);
+        }
+
+        Plan::Step step;
+        step.widget = g.renderOrder[r];
+        step.instanceBase = w.instanceBase;
+        step.instanceCount = static_cast<uint8_t>(w.instanceCount);
+        step.group = groupOf(w);
+        step.soundGroup = w.voiced ? w.voiceGroup : Plan::kAlwaysAwake;
+        step.type = w.type;
+        for (uint16_t v = 0; v < w.instanceCount; ++v)
+        {
+            const NodeInstance &inst = g.instances[w.instanceBase + v];
+            step.voices |= bit(v);
+            if (inst.feedbackPortMask != 0) step.feedback |= bit(v);
+
+            Plan::Inputs in;
+            in.instance = static_cast<uint16_t>(w.instanceBase + v);
+            in.group = step.group;
+            in.voice = static_cast<uint8_t>(v);
+            for (int p = 0; p < inst.audioInPortCount; ++p)
+            {
+                const synth::PortMask port = synth::portBit(p);
+                // A view is filled by its source, and a feedback input holds what arrived after
+                // this widget rendered the last block (cleared right after it rendered this one).
+                if (inst.inPorts[p] == nullptr || ((inst.viewPortMask | inst.feedbackPortMask) & port) != 0) continue;
+                // Oscillator and Hammond take a control on "amplitude" and "tune" straight into
+                // their own fields (ParamDispatch) and read these ports only for a real cable.
+                const bool ownField =
+                    (inst.type == NodeType::Oscillator || inst.type == NodeType::Hammond) && (p == 0 || p == 2);
+                if ((inst.audioConnectedPortMask & port) != 0) in.clear |= port;
+                else if (!ownField && (inst.controlConnectedPortMask & port) != 0) in.control |= port;
+                else in.defaults |= port;
+            }
+            if ((in.clear | in.control | in.defaults) != 0) inputs.push_back(in);
+        }
+        step.rendered = step.voices; // zeroes the outputs of every voice that starts out asleep
+        steps.push_back(step);
+    }
+
+    // Cables, grouped by the instance they come from.
+    struct Cable
+    {
+        uint16_t from;
+        uint8_t fromPort;
+        uint16_t edge;
+    };
+    std::vector<Cable> order;
+    for (uint16_t e = 0; e < g.edgeCount; ++e)
+    {
+        const Edge &edge = g.edges[e];
+        uint16_t from = edge.fromInstance;
+        uint8_t fromPort = edge.fromPort;
+        if (skipped[g.instances[edge.toInstance].widgetIndex] || !renders(g.widgets[g.instances[from].widgetIndex]) ||
+            !renders(g.widgets[g.instances[edge.toInstance].widgetIndex])) continue;
+        while (skipped[g.instances[from].widgetIndex])
+        {
+            const Edge &into = g.edges[onlyCableInto(from, fromPort)];
+            from = into.fromInstance;
+            fromPort = into.fromPort;
+        }
+        order.push_back({from, fromPort, e});
+    }
+    std::stable_sort(order.begin(), order.end(), [](const Cable &a, const Cable &b) { return a.from < b.from; });
+    std::vector<Plan::Sum> sums;
+    std::vector<Plan::View> views;
+    std::vector<Plan::Cables> cables(static_cast<size_t>(g.instanceCount) + 1);
+    size_t next = 0;
+    for (uint16_t i = 0; i < g.instanceCount; ++i)
+    {
+        cables[i] = {static_cast<uint16_t>(sums.size()), static_cast<uint16_t>(views.size())};
+        for (; next < order.size() && order[next].from == i; ++next)
+        {
+            const Cable &cable = order[next];
+            const Edge &edge = g.edges[cable.edge];
+            NodeInstance &src = g.instances[i];
+            const NodeInstance &dst = g.instances[edge.toInstance];
+            const uint8_t group = groupOf(g.widgets[dst.widgetIndex]);
+            if ((dst.viewPortMask & synth::portBit(edge.toPort)) != 0)
+            {
+                views.push_back({edge.toInstance, cable.fromPort, edge.toPort, group, dst.voiceIndex});
+                continue;
+            }
+            const float *from = outputPortBuffer(src, cable.fromPort);
+            if (from == nullptr || dst.inPorts[edge.toPort] == nullptr) continue;
+            const uint8_t monitored =
+                edge.monitorTap ? g.instances[edge.fromInstance].voiceIndex : static_cast<uint8_t>(0xFF);
+            sums.push_back({from, dst.inPorts[edge.toPort], edge.scale, group, dst.voiceIndex, monitored,
+                            cable.fromPort, edge.toPort, edge.toInstance});
+        }
+    }
+    cables[g.instanceCount] = {static_cast<uint16_t>(sums.size()), static_cast<uint16_t>(views.size())};
+
+    // Pointer-aligned parts first, the order needs no padding then.
+    const size_t bytes = sums.size() * sizeof(Plan::Sum) + steps.size() * sizeof(Plan::Step) +
+                         envelopes.size() * sizeof(Plan::Envelope) + inputs.size() * sizeof(Plan::Inputs) +
+                         views.size() * sizeof(Plan::View) + cables.size() * sizeof(Plan::Cables);
+    void *storage = internalRamLow(bytes) ? nullptr : heap_caps_malloc(bytes, kFastRamCaps);
+    if (storage == nullptr) storage = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (storage == nullptr)
+    {
+        ESP_LOGE(kGraphBuilderTag, "No memory for the render plan (%u B), the preset stays silent",
+                 static_cast<unsigned>(bytes));
+        return;
+    }
+    Plan &plan = g.plan;
+    plan.storage = storage;
+    uint8_t *at = static_cast<uint8_t *>(storage);
+    const auto place = [&at]<typename T>(const std::vector<T> &items, T *&target) {
+        target = reinterpret_cast<T *>(at);
+        std::uninitialized_copy(items.begin(), items.end(), target);
+        at += items.size() * sizeof(T);
+    };
+    place(sums, plan.sums);
+    place(steps, plan.steps);
+    place(envelopes, plan.envelopes);
+    place(inputs, plan.inputs);
+    place(cables, plan.cables);
+    place(views, plan.views);
+    plan.stepCount = static_cast<uint16_t>(steps.size());
+    plan.envelopeCount = static_cast<uint16_t>(envelopes.size());
+    plan.inputCount = static_cast<uint16_t>(inputs.size());
+    for (const Plan::Step &step : steps)
+    {
+        if (step.type == NodeType::MicIn) plan.readsMicrophone = true;
+        if (step.type == NodeType::Wm8960In) plan.readsLineIn = true;
+    }
+    for (uint8_t group = 0; group < g.voiceGroupCount; ++group)
+        if ((groupsWithEnvelope & bit(group)) == 0) plan.withoutEnvelope |= bit(group);
+    ESP_LOGI(kGraphBuilderTag, "Render plan: %u widgets, %u summed cables, %u views, %u B",
+             static_cast<unsigned>(steps.size()), static_cast<unsigned>(sums.size()),
+             static_cast<unsigned>(views.size()), static_cast<unsigned>(bytes));
+}
+
 // Resolves widgetIndex's WAV file at most once per Graph build (see
 // WaveSampleCache), then copies the resulting pointer/metadata into this one
 // voice instance. Called once per voice instance (up to SYNTH_VOICE_COUNT
@@ -795,7 +1245,7 @@ inline void applyParams(NodeInstance &inst, NodeType type, const WidgetParams &p
         nodes::curtisfilter::build(inst, p);
         break;
     case NodeType::EspEq:
-        initEspEq(*inst.espEq, p.eqFilterType, p.eqFrequency, p.eqQ, p.eqGainDb);
+        updateEspEq(*inst.espEq, p.eqFilterType, p.eqFrequency, p.eqQ, p.eqGainDb);
         inst.espEq->bypass = p.eqBypass;
         break;
     case NodeType::GraphicEq:
@@ -1101,7 +1551,7 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
     const size_t instanceBytes = static_cast<size_t>(allocCount) * sizeof(NodeInstance);
     bool instancesInternal = true;
     void *rawInstances =
-        internalRamLow(instanceBytes) ? nullptr : heap_caps_malloc(instanceBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        internalRamLow(instanceBytes) ? nullptr : heap_caps_malloc(instanceBytes, kFastRamCaps);
     if (rawInstances == nullptr)
     {
         instancesInternal = false;
@@ -2191,8 +2641,18 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
             }
             targetEdgeIndex[key] = e;
         }
-        for (uint16_t i = 0; i < g->instanceCount; ++i)
+        // In render order: a link further up has its own view by the time its readers get theirs,
+        // so a chain of links resolves to the buffer of the node that computes the signal.
+        uint16_t *viewOrder = new uint16_t[g->instanceCount];
+        uint16_t viewOrderCount = 0;
+        for (uint16_t r = 0; r < g->renderOrderCount; ++r)
         {
+            const WidgetSlot &slot = g->widgets[g->renderOrder[r]];
+            for (uint16_t v = 0; v < slot.instanceCount; ++v) viewOrder[viewOrderCount++] = slot.instanceBase + v;
+        }
+        for (uint16_t n = 0; n < viewOrderCount; ++n)
+        {
+            const uint16_t i = viewOrder[n];
             NodeInstance &dst = g->instances[i];
             for (int p = 0; p < dst.audioInPortCount; ++p)
             {
@@ -2230,8 +2690,32 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
                 dst.inPorts[p] = srcBuf;
                 dst.viewPortMask |= synth::portBit(p);
                 ++viewPortCount;
+                if (dst.type == NodeType::LinkedInput || dst.type == NodeType::LinkedOutput ||
+                    dst.type == NodeType::AudioOutputLink)
+                {
+                    // A link that falls silent with its voice may only hand on a buffer that
+                    // falls silent with the same voice.
+                    const WidgetSlot &link = g->widgets[dst.widgetIndex];
+                    const WidgetSlot &from = g->widgets[src.widgetIndex];
+                    const bool linkSleeps = link.voiced && !link.renderWhenIdle;
+                    const bool sourceSleepsToo = from.voiced && !from.renderWhenIdle &&
+                                                 from.voiceGroup == link.voiceGroup &&
+                                                 src.voiceIndex == dst.voiceIndex;
+                    if (!linkSleeps || sourceSleepsToo) dst.passThroughPortMask |= synth::portBit(p);
+                }
+            }
+            // The same for the sum of several cables. (A feedback input is cleared before the link's
+            // output travels on, and a sleeping link only silences its own output buffers.)
+            const WidgetSlot &slot = g->widgets[dst.widgetIndex];
+            if ((dst.type == NodeType::LinkedInput || dst.type == NodeType::LinkedOutput ||
+                 dst.type == NodeType::AudioOutputLink) && (!slot.voiced || slot.renderWhenIdle))
+            {
+                for (int p = 0; p < dst.audioInPortCount; ++p)
+                    if (dst.inPorts[p] != nullptr && ((dst.viewPortMask | dst.feedbackPortMask) & synth::portBit(p)) == 0)
+                        dst.passThroughPortMask |= synth::portBit(p);
             }
         }
+        delete[] viewOrder;
         delete[] targetEdgeCount;
         delete[] targetEdgeIndex;
     }
@@ -2295,9 +2779,9 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
     {
         bool *needed = new bool[g->widgetCount]();
         if (g->usbOutWidget >= 0) needed[g->usbOutWidget] = true;
-        if (g->es8311OutWidget >= 0) needed[g->es8311OutWidget] = true;
-        if (g->wm8960OutWidget >= 0) needed[g->wm8960OutWidget] = true;
-        if (g->ns4168OutWidget >= 0) needed[g->ns4168OutWidget] = true;
+        if (g->es8311OutWidget >= 0) needed[g->es8311OutWidget] = gSinkHardware.es8311;
+        if (g->wm8960OutWidget >= 0) needed[g->wm8960OutWidget] = gSinkHardware.wm8960;
+        if (g->ns4168OutWidget >= 0) needed[g->ns4168OutWidget] = gSinkHardware.ns4168;
         for (uint16_t w = 0; w < g->widgetCount; ++w)
         {
             if (g->widgets[w].type == NodeType::CvIn || g->widgets[w].type == NodeType::CvOut ||
@@ -2309,6 +2793,8 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
             }
             if (g->widgets[w].type == NodeType::VuMeter && g->meterCount < Graph::kMaxMeters)
                 g->meterWidgets[g->meterCount++] = w;
+            if (g->widgets[w].type == NodeType::Knob || g->widgets[w].type == NodeType::Button)
+                g->feedbackWidgets[g->feedbackWidgetCount++] = w;
         }
         for (uint16_t e = 0; e < g->edgeCount; ++e)
         {
@@ -2350,6 +2836,18 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
                     changed = true;
                 }
             }
+            // An envelope decides how long the voices of its group render. If it did not render
+            // itself, it would never end - and the voices would not either.
+            uint32_t groupsNeeded = 0;
+            for (uint16_t w = 0; w < g->widgetCount; ++w)
+                if (needed[w] && g->widgets[w].voiced) groupsNeeded |= 1u << g->widgets[w].voiceGroup;
+            for (uint16_t w = 0; w < g->widgetCount; ++w)
+            {
+                if (needed[w] || !tellsWhetherVoiceSounds(g->widgets[w]) ||
+                    (groupsNeeded >> g->widgets[w].voiceGroup & 1u) == 0) continue;
+                needed[w] = true;
+                changed = true;
+            }
         }
         uint32_t prunedWidgetCount = 0;
         for (uint16_t w = 0; w < g->widgetCount; ++w)
@@ -2367,6 +2865,9 @@ inline Graph *buildWithVoiceCap(const PresetDoc &doc, uint16_t voiceCountCap, bo
                      static_cast<unsigned>(prunedWidgetCount), static_cast<unsigned>(g->widgetCount));
         }
     }
+
+    shareOutputBuffers(*g, blockBufferCount);
+    buildRenderPlan(*g);
 
     const size_t internalFreeAfter = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const size_t internalLargestAfter = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);

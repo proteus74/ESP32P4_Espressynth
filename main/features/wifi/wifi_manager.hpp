@@ -1,5 +1,6 @@
 #pragma once
 
+#include "esp_attr.h"
 #include "boards/board_init.hpp"
 
 #include "boards/board_config.hpp"
@@ -345,7 +346,7 @@ inline int scan(ScanResult* out, int max_results) {
     if (ap_count == 0) return 0;
 
     constexpr uint16_t MAX_SCAN_RECORDS = 20;
-    static wifi_ap_record_t ap_records[MAX_SCAN_RECORDS];
+    EXT_RAM_BSS_ATTR static wifi_ap_record_t ap_records[MAX_SCAN_RECORDS];
     uint16_t to_fetch = ap_count > MAX_SCAN_RECORDS ? MAX_SCAN_RECORDS : ap_count;
     if (esp_wifi_scan_get_ap_records(&to_fetch, ap_records) != ESP_OK) return -1;
 
@@ -361,7 +362,7 @@ inline int scan(ScanResult* out, int max_results) {
 // Asynchronous scan for the web UI: scan_start() returns at once, a small task runs the blocking
 // scan() above, scan_get() reports the result.
 enum class ScanState { Idle, Running, Done, Failed };
-inline ScanResult async_scan_results[20];
+EXT_RAM_BSS_ATTR inline ScanResult async_scan_results[20];
 inline int async_scan_count = 0;
 inline volatile ScanState async_scan_state = ScanState::Idle;
 

@@ -49,15 +49,23 @@ inline void render(NodeInstance &inst, size_t frames)
         }
         return;
     }
+    const Input pans = inputOf(inst, 1), dry = inputOf(inst, 0);
+    float *left = inst.outL, *right = inst.outR;
+    // A quarter turn: the sine starts at the table's first entry, the cosine a quarter later, and
+    // neither can run over the end.
+    constexpr size_t kQuarter = synth::kSineLutSize / 4;
     for (size_t i = 0; i < frames; ++i)
     {
-        const float panCv = clampCv(portSample(inst, 1, i));
-        const float phase = (panCv * cv::kInvMaxVolts) * 0.25f;
-        const float gain2 = dsp::sineLookup(phase);
-        const float gain1 = dsp::sineLookup(phase + 0.25f);
-        const float dry = in != nullptr ? in[i] : inScalar;
-        inst.outL[i] = dry * gain1;
-        inst.outR[i] = dry * gain2;
+        const float position =
+            dsp::minf(dsp::maxf(pans[i], 0.0f), cv::kMaxVolts) * (cv::kInvMaxVolts * static_cast<float>(kQuarter));
+        const int32_t index = static_cast<int32_t>(position);
+        const float fraction = position - static_cast<float>(index);
+        const float *sine = dsp::sineLutTable + index;
+        const float gain2 = sine[0] + (sine[1] - sine[0]) * fraction;
+        const float gain1 = sine[kQuarter] + (sine[kQuarter + 1] - sine[kQuarter]) * fraction;
+        const float x = dry[i];
+        left[i] = x * gain1;
+        right[i] = x * gain2;
     }
 }
 

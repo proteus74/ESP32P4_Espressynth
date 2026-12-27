@@ -652,7 +652,7 @@ private:
     void applyLiveWavetables(Graph *graph)
     {
         LiveWavetableMsg msg;
-        while (liveWavetableQueue_ != nullptr && xQueueReceive(liveWavetableQueue_, &msg, 0) == pdTRUE)
+        while (queued(liveWavetableQueue_) && xQueueReceive(liveWavetableQueue_, &msg, 0) == pdTRUE)
         {
             if (graph != nullptr)
             {
@@ -718,8 +718,8 @@ private:
         if (generation != midiFeedbackGeneration_) {
             midiFeedbackGeneration_ = generation;
             synth::masterClock().midiFeedback = UINT32_MAX;
-            for (uint16_t w = 0; w < liveGraph_->widgetCount; ++w) {
-                auto &inst = liveGraph_->instances[liveGraph_->widgets[w].instanceBase];
+            for (uint16_t i = 0; i < liveGraph_->feedbackWidgetCount; ++i) {
+                auto &inst = liveGraph_->instances[liveGraph_->widgets[liveGraph_->feedbackWidgets[i]].instanceBase];
                 if (inst.type == NodeType::Knob) inst.knob->feedbackLayer = UINT8_MAX;
                 if (inst.type == NodeType::Button) inst.button->feedbackLayer = UINT8_MAX;
             }
@@ -746,9 +746,10 @@ private:
             ++sent;
             return true;
         };
-        for (uint16_t checked = 0; checked < liveGraph_->widgetCount; ++checked) {
-            if (midiFeedbackWidget_ >= liveGraph_->widgetCount) midiFeedbackWidget_ = 0;
-            auto &inst = liveGraph_->instances[liveGraph_->widgets[midiFeedbackWidget_].instanceBase];
+        for (uint16_t checked = 0; checked < liveGraph_->feedbackWidgetCount; ++checked) {
+            if (midiFeedbackWidget_ >= liveGraph_->feedbackWidgetCount) midiFeedbackWidget_ = 0;
+            auto &inst = liveGraph_->instances[
+                liveGraph_->widgets[liveGraph_->feedbackWidgets[midiFeedbackWidget_]].instanceBase];
             auto synchronize = [&](auto &state, auto value) {
                 if (state.feedbackLayer != state.activeLayer) {
                     state.feedbackLayer = state.activeLayer;
@@ -1009,7 +1010,7 @@ private:
         transport.beginBlock(nowUs, synth::kBlockSize, synth::gExternalClock.load(std::memory_order_relaxed),
                              mc.roundBpm ? roundf(mc.bpm) : mc.bpm);
         ClockMessage message;
-        while (clockQueue_ != nullptr && xQueueReceive(clockQueue_, &message, 0) == pdTRUE)
+        while (queued(clockQueue_) && xQueueReceive(clockQueue_, &message, 0) == pdTRUE)
             transport.clockIn(message.status, message.us);
         transport.finishBlock();
         if (synth::gMidiSend == nullptr) return;
@@ -1034,7 +1035,7 @@ private:
         std::atomic<float> meanSquare{0.0f};
     };
     Meter meters_[Graph::kMaxMeters];
-    uint8_t meterBlock_ = 0;
+    uint8_t statusBlock_ = 0; // counts blocks, see kStatusEveryBlocks
 
     static uint32_t meterHash(const char *id) { return widgetViewHash(id); }
 
@@ -1053,6 +1054,10 @@ private:
     std::atomic<ViewSlot *> viewSlots_{nullptr}; // PSRAM, allocated with the first watched widget
     WidgetView viewScratch_{};
     uint8_t viewCursor_ = 0;
+
+    // Looks without the critical section of xQueueReceive(): half a dozen queues are empty in
+    // nearly every block. A message that arrives right now is seen in the next one.
+    static bool queued(QueueHandle_t queue) { return queue != nullptr && uxQueueMessagesWaitingFromISR(queue) != 0; }
 
     void publishWidgetView() // at most one per block
     {
@@ -1094,9 +1099,8 @@ private:
         slot.sequence.store(sequence + 2, std::memory_order_release);
     }
 
-    void publishMeterLevels() // every 8th block (~20 ms)
+    void publishMeterLevels()
     {
-        if ((++meterBlock_ & 7u) != 0) return;
         for (uint8_t i = 0; i < Graph::kMaxMeters; ++i)
         {
             uint32_t id = 0;
@@ -1649,12 +1653,14 @@ inline void SynthEngine::begin(esp_codec_dev_handle_t codecHandle, i2s_chan_hand
     secondaryI2sTxHandle_ = secondaryI2sTxHandle;
     ns4168I2sTxHandle_ = ns4168I2sTxHandle;
     esI2sTxHandle_ = esI2sTxHandle;
+    gSinkHardware = {codecHandle != nullptr, secondaryI2sTxHandle != nullptr, ns4168I2sTxHandle != nullptr};
     presetChangedQueue_ = presetChangedQueue;
     liveParamQueue_ = liveParamQueue;
     snprintf(currentPresetPath_, sizeof(currentPresetPath_), "%s", initialPresetPath);
     setCurrentPresetNameFromPath(initialPresetPath);
     snprintf(loaderKnownPresetPath_, sizeof(loaderKnownPresetPath_), "%s", initialPresetPath);
 
+    blockpool::pool(); // before the network and the first graph take their memory
     midiEventQueue_ = xQueueCreate(kSynthEngineMidiQueueDepth, sizeof(UsbMidiEvent));
     panel_.events = xQueueCreate(32, sizeof(panel::Event));
     panel_.changes = xQueueCreateWithCaps(64, sizeof(PanelChange), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1718,7 +1724,7 @@ inline void SynthEngine::handlePanel()
     }
 
     panel::Event event;
-    for (int i = 0; i < 8 && xQueueReceive(panel_.events, &event, 0) == pdTRUE; ++i)
+    for (int i = 0; i < 8 && queued(panel_.events) && xQueueReceive(panel_.events, &event, 0) == pdTRUE; ++i)
     {
         const bool resets = panel_.resets.load(std::memory_order_relaxed) >> event.element & 1;
         panel::applyEvent(graph, event, resets, panel_.shared->assignment,
@@ -2051,7 +2057,7 @@ inline void SynthEngine::taskLoop()
         // stays in the queue and is only picked up after the current fade
         // completes.
         BuiltGraphMsg builtMsg;
-        if (outputFadeState_ == OutputFadeState::Idle && builtGraphQueue_ != nullptr &&
+        if (outputFadeState_ == OutputFadeState::Idle && queued(builtGraphQueue_) &&
             xQueueReceive(builtGraphQueue_, &builtMsg, 0) == pdTRUE)
         {
             pendingGraph_ = builtMsg.graph;
@@ -2076,7 +2082,7 @@ inline void SynthEngine::taskLoop()
             {
                 xQueueReset(midiEventQueue_);
             }
-            while (midiEventQueue_ != nullptr && xQueueReceive(midiEventQueue_, &event, 0) == pdTRUE)
+            while (queued(midiEventQueue_) && xQueueReceive(midiEventQueue_, &event, 0) == pdTRUE)
             {
                 liveGraph_->handleMidiEvent(event);
                 handleMasterClockMidi(event);
@@ -2101,7 +2107,7 @@ inline void SynthEngine::taskLoop()
             const int64_t liveParamStartUs = esp_timer_get_time();
             // Bounded per block: a flood (slider drag) spreads over the next blocks instead of
             // eating one block's budget.
-            while (liveParamCount < kSynthEngineMaxLiveParamsPerBlock && liveParamQueue_ != nullptr &&
+            while (liveParamCount < kSynthEngineMaxLiveParamsPerBlock && queued(liveParamQueue_) &&
                    xQueueReceive(liveParamQueue_, &paramMsg, 0) == pdTRUE)
             {
                 applyLiveParamMessage(*this, *liveGraph_, paramMsg.root);
@@ -2113,34 +2119,30 @@ inline void SynthEngine::taskLoop()
         }
 
         const int64_t renderStartUs = esp_timer_get_time();
-        Graph::Outputs gout;
-        gout.usbL = usbL; gout.usbR = usbR;
-        gout.esL = esL; gout.esR = esR;
-        gout.wmL = wmL; gout.wmR = wmR;
-        gout.nsL = nsL; gout.nsR = nsR;
-        if (micRead_ != nullptr) micRead_(nodes::micin::micInputBlock(), synth::kBlockSize);
-        if (wm8960Read_ != nullptr)
+        Graph::Outputs gout; // only what this device has
+        if (submitOut_ != nullptr) { gout.usbL = usbL; gout.usbR = usbR; }
+        if (codecHandle_ != nullptr) { gout.esL = esL; gout.esR = esR; }
+        if (secondaryI2sTxHandle_ != nullptr) { gout.wmL = wmL; gout.wmR = wmR; }
+        if (ns4168I2sTxHandle_ != nullptr) { gout.nsL = nsL; gout.nsR = nsR; }
+        if (micRead_ != nullptr && liveGraph_->plan.readsMicrophone)
+            micRead_(nodes::micin::micInputBlock(), synth::kBlockSize);
+        if (wm8960Read_ != nullptr && liveGraph_->plan.readsLineIn)
             wm8960Read_(nodes::wm8960in::inputBlockL(), nodes::wm8960in::inputBlockR(), synth::kBlockSize);
         liveGraph_->renderBlock(gout, synth::kBlockSize);
-        {
-            // Silence detector for deferred flash writes (see outputSilentFor). One pass over
-            // the active sinks' block - well below the cost of the PCM conversion below.
-            constexpr float kAudibleThreshold = 1e-3f;
-            bool audible = false;
-            const float *bufs[] = {usbL, usbR, esL, esR, wmL, wmR, nsL, nsR};
-            for (const float *b : bufs)
-            {
-                for (size_t i = 0; i < synth::kBlockSize && !audible; ++i)
-                    audible = b[i] > kAudibleThreshold || b[i] < -kAudibleThreshold;
-                if (audible) break;
-            }
-            if (audible) lastAudibleUs_.store(esp_timer_get_time(), std::memory_order_relaxed);
-        }
+        // Silence detector for deferred flash writes (see outputSilentFor).
+        constexpr float kAudiblePeak = 1e-3f;
+        if (gout.peak > kAudiblePeak) lastAudibleUs_.store(esp_timer_get_time(), std::memory_order_relaxed);
         synchronizeMidiControls();
         if (liveGraph_->changedControlCount != 0) publishControlChange(*liveGraph_);
-        publishMeterLevels();
+        // What only the displays and the web pages look at does not have to be new in every block.
+        constexpr uint8_t kStatusEveryBlocks = 8; // ~23 ms
+        const bool statusBlock = ++statusBlock_ % kStatusEveryBlocks == 0;
+        if (statusBlock)
+        {
+            publishMeterLevels();
+            activeSoundFontVoices_.store(liveGraph_->activeSoundFontVoiceCount(), std::memory_order_relaxed);
+        }
         publishWidgetView();
-        activeSoundFontVoices_.store(liveGraph_->activeSoundFontVoiceCount(), std::memory_order_relaxed);
         const int64_t renderUs = esp_timer_get_time() - renderStartUs;
         // UI/console feedback for knobs and CCs is lower priority than audio: only
         // spend time on it when this block is well inside its budget, and then for
@@ -2194,9 +2196,9 @@ inline void SynthEngine::taskLoop()
             widgetLoadGeneration_ = liveGraph_->widgetLoadGeneration;
         }
 
-        // CV In/Out device status for the web UI's missing-device badge - unconditional every
-        // block (unlike the profiler sweep above), so a device dropping out shows up within a
-        // poll cycle or two rather than waiting for the next full profiler rotation.
+        // CV In/Out device status for the web UI's missing-device badge - more often than the
+        // profiler sweep above, so a device dropping out shows up within a poll cycle or two.
+        if (statusBlock)
         {
             uint16_t cvN = 0;
             for (uint16_t i = 0; i < liveGraph_->widgetCount && cvN < synth::kMaxWidgets; ++i)
@@ -2222,6 +2224,7 @@ inline void SynthEngine::taskLoop()
         }
 
         // Sampler playback positions for the web editor's cursor (see samplerStatusAt()).
+        if (statusBlock)
         {
             uint8_t samplerN = 0;
             for (uint16_t i = 0; i < liveGraph_->widgetCount && samplerN < kMaxSamplerStatus; ++i)
@@ -2245,44 +2248,47 @@ inline void SynthEngine::taskLoop()
             samplerStatusCount_.store(samplerN, std::memory_order_relaxed);
         }
 
-        // P0 baseline diagnostics: published every block (a handful of plain
-        // stores, same cost class as the phase timing itself) - see
+        // P0 baseline diagnostics: one block out of kStatusEveryBlocks (a
+        // handful of plain stores) - see
         // phaseSnapshot()/blockStatsSnapshot() above. enginestats::lastBlock
         // reflects the block Graph::renderBlock() just finished (its
         // beginBlock() call runs at the very start of that renderBlock, see
         // Graph.h), so this is always one block behind, same staleness as
         // every other render-task-owned diagnostic here.
-        phaseActivityPercent_.store(liveGraph_->phaseActivityPercent, std::memory_order_relaxed);
-        phaseRenderPercent_.store(liveGraph_->phaseRenderPercent, std::memory_order_relaxed);
-        phaseOutputPercent_.store(liveGraph_->phaseOutputPercent, std::memory_order_relaxed);
-        const enginestats::BlockCounters &blockStats = enginestats::lastBlock;
-        oscPitchConstant_.store(blockStats.oscPitchConstant, std::memory_order_relaxed);
-        oscPitchAudioRate_.store(blockStats.oscPitchAudioRate, std::memory_order_relaxed);
-        oscTuneConstant_.store(blockStats.oscTuneConstant, std::memory_order_relaxed);
-        oscTuneAudioRate_.store(blockStats.oscTuneAudioRate, std::memory_order_relaxed);
-        oscAmpConstant_.store(blockStats.oscAmpConstant, std::memory_order_relaxed);
-        oscAmpAudioRate_.store(blockStats.oscAmpAudioRate, std::memory_order_relaxed);
-        oscSilentSkipped_.store(blockStats.oscSilentSkipped, std::memory_order_relaxed);
-        oscGainConverged_.store(blockStats.oscGainConverged, std::memory_order_relaxed);
-        fmPitchConstant_.store(blockStats.fmPitchConstant, std::memory_order_relaxed);
-        fmPitchAudioRate_.store(blockStats.fmPitchAudioRate, std::memory_order_relaxed);
-        fmTuneConstant_.store(blockStats.fmTuneConstant, std::memory_order_relaxed);
-        fmTuneAudioRate_.store(blockStats.fmTuneAudioRate, std::memory_order_relaxed);
-        fmAmpConstant_.store(blockStats.fmAmpConstant, std::memory_order_relaxed);
-        fmAmpAudioRate_.store(blockStats.fmAmpAudioRate, std::memory_order_relaxed);
-        fmAmpConstantZero_.store(blockStats.fmAmpConstantZero, std::memory_order_relaxed);
-        fmSilentSkipped_.store(blockStats.fmSilentSkipped, std::memory_order_relaxed);
-        fmGainConverged_.store(blockStats.fmGainConverged, std::memory_order_relaxed);
-        fmModActive_.store(blockStats.fmModActive, std::memory_order_relaxed);
-        fmFeedbackActive_.store(blockStats.fmFeedbackActive, std::memory_order_relaxed);
-        fmSuperSawActive_.store(blockStats.fmSuperSawActive, std::memory_order_relaxed);
-        dxHolding_.store(blockStats.dxHolding, std::memory_order_relaxed);
-        dxRamping_.store(blockStats.dxRamping, std::memory_order_relaxed);
-        dxBoundary_.store(blockStats.dxBoundary, std::memory_order_relaxed);
-        dxShapeConfigured_.store(blockStats.dxShapeConfigured, std::memory_order_relaxed);
-        instancesTotal_.store(blockStats.instancesTotal, std::memory_order_relaxed);
-        instancesRendered_.store(blockStats.instancesRendered, std::memory_order_relaxed);
-        instancesRenderedWhileIdle_.store(blockStats.instancesRenderedWhileIdle, std::memory_order_relaxed);
+        if (statusBlock)
+        {
+            phaseActivityPercent_.store(liveGraph_->phaseActivityPercent, std::memory_order_relaxed);
+            phaseRenderPercent_.store(liveGraph_->phaseRenderPercent, std::memory_order_relaxed);
+            phaseOutputPercent_.store(liveGraph_->phaseOutputPercent, std::memory_order_relaxed);
+            const enginestats::BlockCounters &blockStats = enginestats::lastBlock;
+            oscPitchConstant_.store(blockStats.oscPitchConstant, std::memory_order_relaxed);
+            oscPitchAudioRate_.store(blockStats.oscPitchAudioRate, std::memory_order_relaxed);
+            oscTuneConstant_.store(blockStats.oscTuneConstant, std::memory_order_relaxed);
+            oscTuneAudioRate_.store(blockStats.oscTuneAudioRate, std::memory_order_relaxed);
+            oscAmpConstant_.store(blockStats.oscAmpConstant, std::memory_order_relaxed);
+            oscAmpAudioRate_.store(blockStats.oscAmpAudioRate, std::memory_order_relaxed);
+            oscSilentSkipped_.store(blockStats.oscSilentSkipped, std::memory_order_relaxed);
+            oscGainConverged_.store(blockStats.oscGainConverged, std::memory_order_relaxed);
+            fmPitchConstant_.store(blockStats.fmPitchConstant, std::memory_order_relaxed);
+            fmPitchAudioRate_.store(blockStats.fmPitchAudioRate, std::memory_order_relaxed);
+            fmTuneConstant_.store(blockStats.fmTuneConstant, std::memory_order_relaxed);
+            fmTuneAudioRate_.store(blockStats.fmTuneAudioRate, std::memory_order_relaxed);
+            fmAmpConstant_.store(blockStats.fmAmpConstant, std::memory_order_relaxed);
+            fmAmpAudioRate_.store(blockStats.fmAmpAudioRate, std::memory_order_relaxed);
+            fmAmpConstantZero_.store(blockStats.fmAmpConstantZero, std::memory_order_relaxed);
+            fmSilentSkipped_.store(blockStats.fmSilentSkipped, std::memory_order_relaxed);
+            fmGainConverged_.store(blockStats.fmGainConverged, std::memory_order_relaxed);
+            fmModActive_.store(blockStats.fmModActive, std::memory_order_relaxed);
+            fmFeedbackActive_.store(blockStats.fmFeedbackActive, std::memory_order_relaxed);
+            fmSuperSawActive_.store(blockStats.fmSuperSawActive, std::memory_order_relaxed);
+            dxHolding_.store(blockStats.dxHolding, std::memory_order_relaxed);
+            dxRamping_.store(blockStats.dxRamping, std::memory_order_relaxed);
+            dxBoundary_.store(blockStats.dxBoundary, std::memory_order_relaxed);
+            dxShapeConfigured_.store(blockStats.dxShapeConfigured, std::memory_order_relaxed);
+            instancesTotal_.store(blockStats.instancesTotal, std::memory_order_relaxed);
+            instancesRendered_.store(blockStats.instancesRendered, std::memory_order_relaxed);
+            instancesRenderedWhileIdle_.store(blockStats.instancesRenderedWhileIdle, std::memory_order_relaxed);
+        }
         // The actual ESP_LOGI print deliberately does NOT happen here: a
         // real hardware run showed this render task's own periodic log call
         // blocking long enough (~2ms, UART write) to single-handedly cause
@@ -2301,6 +2307,7 @@ inline void SynthEngine::taskLoop()
         if (mixHostIn_ != nullptr)
         {
             mixHostIn_(esL, esR, synth::kBlockSize);
+            gout.esSilent = false; // whatever the host sends
         }
 
         // Sample-accurate fade multiplier for this block, see
@@ -2309,26 +2316,37 @@ inline void SynthEngine::taskLoop()
         // unchanged and the fade only layers additively on top.
         const float masterVolume = outputMuted_.load(std::memory_order_relaxed) ? 0.0f : synth::deviceSettings().volume;
         const float masterVolumeTarget = masterVolume * masterVolume;
-        for (size_t i = 0; i < synth::kBlockSize; ++i)
+        const float *fade = nullptr; // per-sample factor, only while something moves
+        float outputGain = outputFadeMul_ * masterVolumeTarget;
+        if (outputFadeState_ == OutputFadeState::Idle && fabsf(masterVolumeTarget - masterVolumeMul_) < 1e-6f)
         {
-            switch (outputFadeState_)
+            masterVolumeMul_ = masterVolumeTarget;
+        }
+        else
+        {
+            fade = fadeMulBlock;
+            outputGain = 1.0f;
+            for (size_t i = 0; i < synth::kBlockSize; ++i)
             {
-            case OutputFadeState::FadingOut:
-                outputFadeMul_ -= kSynthEngineOutputFadeStep;
-                if (outputFadeMul_ < 0.0f) outputFadeMul_ = 0.0f;
-                break;
-            case OutputFadeState::FadingIn:
-                outputFadeMul_ += kSynthEngineOutputFadeStep;
-                if (outputFadeMul_ > 1.0f) outputFadeMul_ = 1.0f;
-                break;
-            case OutputFadeState::Idle:
-                break;
+                switch (outputFadeState_)
+                {
+                case OutputFadeState::FadingOut:
+                    outputFadeMul_ -= kSynthEngineOutputFadeStep;
+                    if (outputFadeMul_ < 0.0f) outputFadeMul_ = 0.0f;
+                    break;
+                case OutputFadeState::FadingIn:
+                    outputFadeMul_ += kSynthEngineOutputFadeStep;
+                    if (outputFadeMul_ > 1.0f) outputFadeMul_ = 1.0f;
+                    break;
+                case OutputFadeState::Idle:
+                    break;
+                }
+                // Device-wide master volume (DeviceSettings.h), one-pole smoothed so a CC sweep
+                // doesn't zipper. Only scales the block - the fade-state checks below still
+                // read the bare outputFadeMul_.
+                masterVolumeMul_ += (masterVolumeTarget - masterVolumeMul_) * 0.002f;
+                fadeMulBlock[i] = outputFadeMul_ * masterVolumeMul_;
             }
-            // Device-wide master volume (DeviceSettings.h), one-pole smoothed so a CC sweep
-            // doesn't zipper. Only scales the block - the fade-state checks below still
-            // read the bare outputFadeMul_.
-            masterVolumeMul_ += (masterVolumeTarget - masterVolumeMul_) * 0.002f;
-            fadeMulBlock[i] = outputFadeMul_ * masterVolumeMul_;
         }
 
         // Fade-out done (output at zero) -> only now perform the swap.
@@ -2409,17 +2427,23 @@ inline void SynthEngine::taskLoop()
         const SinkParams &usbSink = sink_[0];
         if (submitOut_ != nullptr && !usbSink.muted && usbSink.gain > 0.0f)
         {
-            for (size_t i = 0; i < synth::kBlockSize; ++i)
-            {
-                const float gain = usbSink.gain * fadeMulBlock[i];
-                float l = usbL[i] * gain, r = usbR[i] * gain;
-                if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
-                if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
-                usbChunk[i * 2 + 0] = static_cast<int16_t>(l * 32767.0f);
-                usbChunk[i * 2 + 1] = static_cast<int16_t>(r * 32767.0f);
-            }
+            int16_t last = 0;
+            if (gout.usbSilent) memset(usbChunk, 0, sizeof(usbChunk));
+            else dsp::toPcm(usbL, usbR, usbSink.gain * outputGain, fade, usbChunk, last, synth::kBlockSize);
             submitOut_(usbChunk, sizeof(usbChunk) / sizeof(usbChunk[0]));
         }
+
+        // One sink's block to 16 bit, with its own gain and mute.
+        const auto convert = [&](const SinkParams &sink, const float *left, const float *right, bool silent,
+                                 int16_t *chunk, int16_t &last) {
+            if (!silent && !sink.muted && sink.gain > 0.0f)
+                return dsp::toPcm(left, right, sink.gain * outputGain, fade, chunk, last, synth::kBlockSize);
+            memset(chunk, 0, sizeof(int16_t) * synth::kBlockSize * 2);
+            dsp::PcmBlock block;
+            block.maxStep = last < 0 ? -static_cast<int32_t>(last) : static_cast<int32_t>(last);
+            last = 0;
+            return block;
+        };
 
         const int64_t preWriteProcessEndUs = esp_timer_get_time();
         const uint32_t preWriteProcessUs = static_cast<uint32_t>(preWriteProcessEndUs - iterStartUs);
@@ -2445,31 +2469,7 @@ inline void SynthEngine::taskLoop()
             const SinkParams &esSyn = sink_[1];
             static int16_t s_lastEsL = 0;
             static int64_t s_lastEsClickLogUs = 0;
-            int32_t esMaxStep = 0;
-            int16_t esPrev = s_lastEsL;
-            if (esSyn.muted || esSyn.gain <= 0.0f)
-            {
-                memset(esChunk, 0, sizeof(esChunk));
-                esMaxStep = esPrev < 0 ? -static_cast<int32_t>(esPrev) : static_cast<int32_t>(esPrev);
-                esPrev = 0;
-            }
-            else
-            {
-                for (size_t i = 0; i < synth::kBlockSize; ++i)
-                {
-                    const float gain = esSyn.gain * fadeMulBlock[i];
-                    float l = esL[i] * gain, r = esR[i] * gain;
-                    if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
-                    if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
-                    esChunk[i * 2 + 0] = static_cast<int16_t>(l * 32767.0f);
-                    esChunk[i * 2 + 1] = static_cast<int16_t>(r * 32767.0f);
-                    const int32_t step = static_cast<int32_t>(esChunk[i * 2]) - static_cast<int32_t>(esPrev);
-                    const int32_t absStep = step < 0 ? -step : step;
-                    if (absStep > esMaxStep) esMaxStep = absStep;
-                    esPrev = esChunk[i * 2];
-                }
-            }
-            s_lastEsL = esPrev;
+            const int32_t esMaxStep = convert(esSyn, esL, esR, gout.esSilent, esChunk, s_lastEsL).maxStep;
             const int64_t esNowUs = esp_timer_get_time();
             if (esMaxStep > 20000 && esNowUs - s_lastEsClickLogUs > 100000) {
                 s_lastEsClickLogUs = esNowUs;
@@ -2496,41 +2496,24 @@ inline void SynthEngine::taskLoop()
             bool txEnabled = false; // channel enabled with the first block, see esI2sTxHandle_
         };
         auto writeRawI2sSink = [&](i2s_chan_handle_t handle, const SinkParams &syn, const float *L,
-                                   const float *R, int16_t *chunk, RawSinkState &state, const char *name,
+                                   const float *R, bool silent, int16_t *chunk, RawSinkState &state, const char *name,
                                    int64_t &convertUs, int64_t &writeUs) {
             const int64_t convertStartUs = esp_timer_get_time();
-            int32_t maxStep = 0;
-            uint32_t clippedSamples = 0;
-            int16_t prev = state.lastL;
-            if (syn.muted || syn.gain <= 0.0f)
+            const dsp::PcmBlock pcm = convert(syn, L, R, silent, chunk, state.lastL);
+            if (pcm.peak > 1.0f)
             {
-                memset(chunk, 0, sizeof(int16_t) * synth::kBlockSize * 2);
-                maxStep = prev < 0 ? -static_cast<int32_t>(prev) : static_cast<int32_t>(prev);
-                prev = 0;
-            }
-            else
-            {
+                uint32_t clippedSamples = 0;
                 for (size_t i = 0; i < synth::kBlockSize; ++i)
                 {
-                    const float gain = syn.gain * fadeMulBlock[i];
-                    float l = L[i] * gain, r = R[i] * gain;
-                    if (fabsf(l) > 1.0f || fabsf(r) > 1.0f) ++clippedSamples;
-                    if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
-                    if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
-                    chunk[i * 2 + 0] = static_cast<int16_t>(l * 32767.0f);
-                    chunk[i * 2 + 1] = static_cast<int16_t>(r * 32767.0f);
-                    const int32_t step = static_cast<int32_t>(chunk[i * 2]) - static_cast<int32_t>(prev);
-                    const int32_t absStep = step < 0 ? -step : step;
-                    if (absStep > maxStep) maxStep = absStep;
-                    prev = chunk[i * 2];
+                    const float gain = fade != nullptr ? syn.gain * outputGain * fade[i] : syn.gain * outputGain;
+                    if (fabsf(L[i] * gain) > 1.0f || fabsf(R[i] * gain) > 1.0f) ++clippedSamples;
                 }
+                clippedSamples_.fetch_add(clippedSamples, std::memory_order_relaxed);
             }
-            state.lastL = prev;
-            if (clippedSamples != 0) clippedSamples_.fetch_add(clippedSamples, std::memory_order_relaxed);
             const int64_t nowUs = esp_timer_get_time();
-            if (maxStep > 20000 && nowUs - state.lastClickLogUs > 100000) {
+            if (pcm.maxStep > 20000 && nowUs - state.lastClickLogUs > 100000) {
                 state.lastClickLogUs = nowUs;
-                discontinuityReport.publish({name, maxStep});
+                discontinuityReport.publish({name, pcm.maxStep});
             }
             convertUs = esp_timer_get_time() - convertStartUs;
             if (!state.txEnabled)
@@ -2550,10 +2533,10 @@ inline void SynthEngine::taskLoop()
         int64_t nsConvertUs = 0;
         int64_t nsWriteUs = 0;
         if (secondaryI2sTxHandle_ != nullptr)
-            writeRawI2sSink(secondaryI2sTxHandle_, sink_[2], wmL, wmR, wmChunk, s_wmState, "Audio chip",
+            writeRawI2sSink(secondaryI2sTxHandle_, sink_[2], wmL, wmR, gout.wmSilent, wmChunk, s_wmState, "Audio chip",
                             wmConvertUs, wmWriteUs);
         if (ns4168I2sTxHandle_ != nullptr)
-            writeRawI2sSink(ns4168I2sTxHandle_, sink_[3], nsL, nsR, nsChunk, s_nsState, "Speaker",
+            writeRawI2sSink(ns4168I2sTxHandle_, sink_[3], nsL, nsR, gout.nsSilent, nsChunk, s_nsState, "Speaker",
                             nsConvertUs, nsWriteUs);
 
         // CPU load excludes only the blocking DMA waits. Both codec conversion

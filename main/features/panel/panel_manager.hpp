@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iterator>
 
+#include "esp_attr.h"
 #include "driver/gpio.h"
 #include "driver/gptimer.h"
 #include "driver/i2c_master.h"
@@ -146,7 +147,7 @@ inline void start_adc(adc_digi_pattern_config_t *pattern, int count, const bool 
 inline void read_adc() {
     if (s_adc == nullptr) return;
     alignas(4) static uint8_t raw[512];
-    static adc_continuous_data_t values[sizeof(raw) / SOC_ADC_DIGI_RESULT_BYTES];
+    EXT_RAM_BSS_ATTR static adc_continuous_data_t values[sizeof(raw) / SOC_ADC_DIGI_RESULT_BYTES];
     uint32_t sum[2][8] = {}, count[2][8] = {};
     for (int block = 0; block < 4; ++block) { // the driver holds no more than that
         uint32_t bytes = 0, parsed = 0;
@@ -429,7 +430,7 @@ inline void report(int i, const Element &e, uint32_t now) {
 // Tells the browsers what the panel moved in the patch: the newest value of each control, as a touch on the display does.
 inline void report_changes(uint32_t now) {
     using Change = SynthEngine::PanelChange;
-    static Change changes[panel::kElements * 2];
+    EXT_RAM_BSS_ATTR static Change changes[panel::kElements * 2];
     static size_t count = 0;
     static uint32_t sent_ms = 0;
     const auto flush = [&] {

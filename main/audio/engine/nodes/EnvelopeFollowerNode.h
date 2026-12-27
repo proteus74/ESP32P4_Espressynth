@@ -6,91 +6,87 @@
 
 #include "../ControlStride.h"
 #include "../CvConventions.h"
+#include "../DspPrimitives.h"
 #include "../NodeInstance.h"
 #include "../PresetParser.h"
+#include "../SynthConfig.h"
 
 namespace nodes::envelopefollower
 {
 
-inline bool portFed(const NodeInstance &inst, uint8_t port)
+// Standard one-pole time-constant coefficient, 1 - exp(-x) with x = one sample / time: after that
+// time the envelope has covered ~63% of the distance to a step input, matching every textbook
+// attack/release follower. x is at most 1/44 (1 ms), where three terms are exact.
+inline float coeffFromSeconds(float seconds)
 {
-    return noderender::controlPortConnected(inst, port) ||
-           (inst.audioConnectedPortMask & synth::portBit(port)) != 0;
+    const float x = (1.0f / static_cast<float>(synth::kSampleRate)) / seconds;
+    return x * (1.0f - x * (0.5f - x * (1.0f / 6.0f)));
 }
 
-// Standard one-pole time-constant coefficient: after `ms` milliseconds the
-// envelope has covered ~63% of the distance to a step input, matching
-// every textbook attack/release follower.
-inline float coeffFromMs(float ms, float sampleRate)
+// Recomputes coeffAttack/coeffRelease/preGain from the three CV values. Tables instead of powf():
+// this runs every control-stride-th sample while one of them is modulated.
+inline void recomputeCoeffs(EnvelopeFollowerState &s, float attackCv, float releaseCv, float preGainCv)
 {
-    return 1.0f - expf(-1.0f / (ms * 0.001f * sampleRate));
-}
-
-// Recomputes coeffAttack/coeffRelease/preGain from the three CV values -
-// two expf() calls plus the log-curve cv::cvToRange() math, exactly the
-// cost the control stride (ControlStride.h) amortizes for cutoff/resonance (see
-// render()'s audio-fed branch below).
-inline void recomputeCoeffs(EnvelopeFollowerState &s, float attackCv, float releaseCv, float preGainCv,
-                             float sampleRate)
-{
-    const float attackMs = cv::cvToRange(attackCv, 1.0f, 500.0f, true);
-    const float releaseMs = cv::cvToRange(releaseCv, 10.0f, 2000.0f, true);
-    s.coeffAttack = coeffFromMs(attackMs, sampleRate);
-    s.coeffRelease = coeffFromMs(releaseMs, sampleRate);
-    s.preGain = cv::cvToRange(preGainCv, 0.1f, 10.0f, true);
+    s.coeffAttack = coeffFromSeconds(cv::cvToRangeLogFast(attackCv, 0.001f, 8.9657843f));   // 1..500 ms, log2(500)
+    s.coeffRelease = coeffFromSeconds(cv::cvToRangeLogFast(releaseCv, 0.01f, 7.6438562f)); // 10..2000 ms, log2(200)
+    s.preGain = cv::cvToRangeLogFast(preGainCv, 0.1f, 6.6438562f);                         // 0.1..10, log2(100)
 }
 
 inline void render(NodeInstance &inst, size_t frames)
 {
     using namespace noderender;
     auto &s = inst.envelopeFollower;
-    const bool attackFed = portFed(inst, 1);
-    const bool releaseFed = portFed(inst, 2);
-    const bool preGainFed = portFed(inst, 3);
-    const float sampleRate = static_cast<float>(synth::kSampleRate);
-    const bool anyParamAudioFed =
-        (inst.audioConnectedPortMask & static_cast<uint8_t>((1u << 1) | (1u << 2) | (1u << 3))) != 0;
-
-    auto step = [&](float sampleAbs)
+    if (s.envelope < 1e-8f && portSilent(inst, 0, frames))
     {
-        const float coeff = sampleAbs > s.envelope ? s.coeffAttack : s.coeffRelease;
-        float envelope = s.envelope + coeff * (sampleAbs - s.envelope);
-        envelope = envelope < 0.0f ? 0.0f : (envelope > cv::kMaxVolts ? cv::kMaxVolts : envelope);
-        s.envelope = envelope;
-        return envelope;
-    };
-
-    if (anyParamAudioFed)
-    {
-        // Same pattern as Filter's cutoffAudioFed/resonanceAudioFed branch
-        // (FilterNode.h): coefficients recompute every control-stride-th
-        // sample, the actual envelope smoothing still runs every sample.
-        const size_t stride = synth::controlStride();
-        size_t nextCoeffSample = 0;
-        for (size_t i = 0; i < frames; ++i)
-        {
-            if (i == nextCoeffSample)
-            {
-                nextCoeffSample += stride;
-                recomputeCoeffs(s, attackFed ? portSample(inst, 1, i) : s.attackCv,
-                                 releaseFed ? portSample(inst, 2, i) : s.releaseCv,
-                                 preGainFed ? portSample(inst, 3, i) : s.preGainCv, sampleRate);
-            }
-            inst.outL[i] = step(fabsf(portSample(inst, 0, i) * s.preGain));
-        }
+        s.envelope = 0.0f;
+        emitSilence(inst, frames);
         return;
     }
-    // Manual/unwired params - recompute only when actually changed (see
-    // setParam/build), same lazy pattern as Filter's coeffsDirty path.
-    if (s.coeffsDirty)
+    const Input in = inputOf(inst, 0);
+    float *out = inst.outL;
+    auto follow = [&](size_t from, size_t to)
     {
-        recomputeCoeffs(s, s.attackCv, s.releaseCv, s.preGainCv, sampleRate);
-        s.coeffsDirty = false;
-    }
-    for (size_t i = 0; i < frames; ++i)
+        const float attack = s.coeffAttack, release = s.coeffRelease, preGain = s.preGain;
+        float envelope = s.envelope;
+        for (size_t i = from; i < to; ++i)
+        {
+            const float distance = fabsf(in[i] * preGain) - envelope;
+            envelope = dsp::minf(envelope + (distance > 0.0f ? attack : release) * distance, cv::kMaxVolts);
+            out[i] = envelope;
+        }
+        s.envelope = envelope;
+    };
+
+    float attackCv = s.attackCv, releaseCv = s.releaseCv, preGainCv = s.preGainCv;
+    // Without a cable setParam() has already delivered what a Knob says.
+    constexpr synth::PortMask kParamPorts = synth::portBit(1) | synth::portBit(2) | synth::portBit(3);
+    if ((inst.audioConnectedPortMask & kParamPorts) == 0 ||
+        (settingConstantForBlock(inst, 1, s.attackCv, frames, attackCv) &&
+         settingConstantForBlock(inst, 2, s.releaseCv, frames, releaseCv) &&
+         settingConstantForBlock(inst, 3, s.preGainCv, frames, preGainCv)))
     {
-        inst.outL[i] = step(fabsf(portSample(inst, 0, i) * s.preGain));
+        if (s.coeffsDirty || attackCv != s.usedAttackCv || releaseCv != s.usedReleaseCv || preGainCv != s.usedPreGainCv)
+        {
+            recomputeCoeffs(s, attackCv, releaseCv, preGainCv);
+            s.usedAttackCv = attackCv;
+            s.usedReleaseCv = releaseCv;
+            s.usedPreGainCv = preGainCv;
+            s.coeffsDirty = false;
+        }
+        follow(0, frames);
+        return;
     }
+    // Same pattern as Filter's modulated cutoff (FilterNode.h): the coefficients follow every
+    // control-stride-th sample, the envelope itself every sample.
+    const Input attacks = inputOf(inst, 1, s.attackCv), releases = inputOf(inst, 2, s.releaseCv);
+    const Input preGains = inputOf(inst, 3, s.preGainCv);
+    const size_t stride = synth::controlStride();
+    for (size_t i = 0; i < frames; i += stride)
+    {
+        recomputeCoeffs(s, attacks[i], releases[i], preGains[i]);
+        follow(i, i + stride < frames ? i + stride : frames);
+    }
+    s.coeffsDirty = true;
 }
 
 inline void build(NodeInstance &inst, const WidgetParams &p)

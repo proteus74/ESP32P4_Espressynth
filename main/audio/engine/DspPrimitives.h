@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -152,27 +153,22 @@ inline void initPow2Lut()
 
 IRAM_ATTR inline float pow2Lookup(float exponent)
 {
-    const float intPartFloat = floorf(exponent);
-    const int intPart = static_cast<int>(intPartFloat);
-    const float frac = exponent - intPartFloat;
-    const float scaled = frac * static_cast<float>(synth::kPow2LutSize - 1);
-    size_t i0 = static_cast<size_t>(scaled);
-    if (i0 >= synth::kPow2LutSize - 1) // float rounding can push frac~1.0 up to the last index
-    {
-        i0 = synth::kPow2LutSize - 2;
-    }
-    const float lerpFrac = scaled - static_cast<float>(i0);
-    const float pow2Frac = pow2LutTable[i0] + (pow2LutTable[i0 + 1] - pow2LutTable[i0]) * lerpFrac;
+    // Fixed point with 22 fractional bits, finer than the float itself above 2: its whole part is
+    // the exponent of the result, the next eight bits are the table index, the rest interpolates.
+    constexpr int kFractionBits = 22, kStepBits = kFractionBits - 8;
+    static_assert(synth::kPow2LutSize == 257);
+    const int32_t fixed = static_cast<int32_t>(exponent * static_cast<float>(1 << kFractionBits));
+    const int32_t whole = fixed >> kFractionBits;
+    if (whole < -126 || whole > 127) return exponent > 0.0f ? INFINITY : 0.0f;
+    const float *entry = pow2LutTable + ((fixed >> kStepBits) & 255);
+    const float fraction = static_cast<float>(fixed & ((1 << kStepBits) - 1)) * (1.0f / static_cast<float>(1 << kStepBits));
+    const float mantissa = entry[0] + (entry[1] - entry[0]) * fraction;
     // Build the exact normal IEEE-754 power-of-two scale directly. This
     // removes libm's modff()/ldexpf() helpers from audio-rate pitch paths.
-    if (intPart < -126)
-        return 0.0f;
-    if (intPart > 127)
-        return INFINITY;
-    const uint32_t scaleBits = static_cast<uint32_t>(intPart + 127) << 23;
-    float integerScale;
-    memcpy(&integerScale, &scaleBits, sizeof(integerScale));
-    return pow2Frac * integerScale;
+    const uint32_t scaleBits = static_cast<uint32_t>(whole + 127) << 23;
+    float scale;
+    memcpy(&scale, &scaleBits, sizeof(scale));
+    return mantissa * scale;
 }
 
 // tanh(x) lookup for audio-rate saturation. Only the positive half is
@@ -222,6 +218,180 @@ IRAM_ATTR inline float tanhLookup(float value)
 // One ordered compare on |x|: the former range test (x > -t && x < t) compiled to two quiet
 // compares, each wrapped in an frflags/fsflags CSR pair, on every sample.
 inline float flushDenorm(float x) { return fabsf(x) < 1e-15f ? 0.0f : x; }
+
+// fmaxf() for per-sample loops. The C library's version calls a function to look for signaling
+// NaNs, this is one instruction.
+inline float maxf(float a, float b)
+{
+#if defined(__GNUC__)
+    return __builtin_fmaxf(a, b);
+#else
+    return a > b ? a : b;
+#endif
+}
+inline float minf(float a, float b)
+{
+#if defined(__GNUC__)
+    return __builtin_fminf(a, b);
+#else
+    return a < b ? a : b;
+#endif
+}
+
+// to[i] += from[i] * scale
+IRAM_ATTR inline void addScaled(const float *from, float scale, float *to, size_t frames)
+{
+    size_t i = 0;
+    if (scale == 1.0f)
+    {
+        // Four at a time: load, add and store each wait for the one before them otherwise.
+        for (; i + 4 <= frames; i += 4)
+        {
+            const float a = to[i] + from[i], b = to[i + 1] + from[i + 1];
+            const float c = to[i + 2] + from[i + 2], d = to[i + 3] + from[i + 3];
+            to[i] = a;
+            to[i + 1] = b;
+            to[i + 2] = c;
+            to[i + 3] = d;
+        }
+        for (; i < frames; ++i) to[i] += from[i];
+        return;
+    }
+    for (; i + 4 <= frames; i += 4)
+    {
+        const float a = to[i] + from[i] * scale, b = to[i + 1] + from[i + 1] * scale;
+        const float c = to[i + 2] + from[i + 2] * scale, d = to[i + 3] + from[i + 3] * scale;
+        to[i] = a;
+        to[i + 1] = b;
+        to[i + 2] = c;
+        to[i + 3] = d;
+    }
+    for (; i < frames; ++i) to[i] += from[i] * scale;
+}
+
+// to[i] = from[i] * scale
+IRAM_ATTR inline void copyScaled(const float *from, float scale, float *to, size_t frames)
+{
+    if (scale == 1.0f)
+    {
+        if (to != from) memcpy(to, from, frames * sizeof(float));
+        return;
+    }
+    size_t i = 0;
+    for (; i + 4 <= frames; i += 4)
+    {
+        const float a = from[i] * scale, b = from[i + 1] * scale, c = from[i + 2] * scale, d = from[i + 3] * scale;
+        to[i] = a;
+        to[i + 1] = b;
+        to[i + 2] = c;
+        to[i + 3] = d;
+    }
+    for (; i < frames; ++i) to[i] = from[i] * scale;
+}
+
+// to[i] = from[i] * gain, the gain being volts[i] * perVolt within 0..limit. from == to is fine.
+IRAM_ATTR inline void multiplyByGain(const float *from, const float *volts, float perVolt, float limit, float *to,
+                                     size_t frames)
+{
+    auto gain = [=](float v) { return minf(maxf(v * perVolt, 0.0f), limit); };
+    size_t i = 0;
+    for (; i + 4 <= frames; i += 4)
+    {
+        const float a = gain(volts[i]), b = gain(volts[i + 1]), c = gain(volts[i + 2]), d = gain(volts[i + 3]);
+        const float e = from[i] * a, f = from[i + 1] * b, g = from[i + 2] * c, h = from[i + 3] * d;
+        to[i] = e;
+        to[i + 1] = f;
+        to[i + 2] = g;
+        to[i + 3] = h;
+    }
+    for (; i < frames; ++i) to[i] = from[i] * gain(volts[i]);
+}
+
+// Copies a block. False if a sample is not a finite number: x * 0 is 0 for a finite x and NaN for
+// Inf and NaN, so four running sums tell.
+IRAM_ATTR inline bool copyFinite(const float *from, float *to, size_t frames)
+{
+    float sum[4] = {};
+    size_t i = 0;
+    for (; i + 4 <= frames; i += 4)
+    {
+        const float a = from[i], b = from[i + 1], c = from[i + 2], d = from[i + 3];
+        sum[0] += a * 0.0f;
+        sum[1] += b * 0.0f;
+        sum[2] += c * 0.0f;
+        sum[3] += d * 0.0f;
+        to[i] = a;
+        to[i + 1] = b;
+        to[i + 2] = c;
+        to[i + 3] = d;
+    }
+    for (; i < frames; ++i)
+    {
+        sum[0] += from[i] * 0.0f;
+        to[i] = from[i];
+    }
+    return sum[0] + sum[1] + sum[2] + sum[3] == 0.0f;
+}
+
+// Two +/-1.0 channels to interleaved 16 bit.
+struct PcmBlock
+{
+    int32_t maxStep = 0; // largest jump between two samples of the left channel, `last` included
+    float peak = 0.0f;   // before clipping
+};
+// `fade` is multiplied in per sample, nullptr = `gain` alone holds for the whole block.
+IRAM_ATTR inline PcmBlock toPcm(const float *left, const float *right, float gain, const float *fade, int16_t *out,
+                                int16_t &last, size_t frames)
+{
+    PcmBlock block;
+    int32_t previous = last;
+    for (size_t i = 0; i < frames; ++i)
+    {
+        const float g = fade != nullptr ? gain * fade[i] : gain;
+        const float l = left[i] * g, r = right[i] * g;
+        block.peak = maxf(block.peak, maxf(fabsf(l), fabsf(r)));
+        const int32_t a = static_cast<int32_t>(minf(maxf(l, -1.0f), 1.0f) * 32767.0f);
+        const int32_t b = static_cast<int32_t>(minf(maxf(r, -1.0f), 1.0f) * 32767.0f);
+        out[i * 2] = static_cast<int16_t>(a);
+        out[i * 2 + 1] = static_cast<int16_t>(b);
+        const int32_t step = a > previous ? a - previous : previous - a;
+        if (step > block.maxStep) block.maxStep = step;
+        previous = a;
+    }
+    last = static_cast<int16_t>(previous);
+    return block;
+}
+
+// Copies out[i] = in[i] * gain (in == nullptr: the constant `scalar`) and returns the peak of out.
+inline float scaleWithPeak(const float *in, float scalar, float gain, float *out, size_t frames)
+{
+    if (in == nullptr)
+    {
+        const float value = scalar * gain;
+        for (size_t i = 0; i < frames; ++i) out[i] = value;
+        return fabsf(value);
+    }
+    float peak[4] = {}; // four chains: the maximum has a latency of four cycles
+    size_t i = 0;
+    for (; i + 4 <= frames; i += 4)
+    {
+        const float a = in[i] * gain, b = in[i + 1] * gain, c = in[i + 2] * gain, d = in[i + 3] * gain;
+        peak[0] = maxf(peak[0], fabsf(a));
+        peak[1] = maxf(peak[1], fabsf(b));
+        peak[2] = maxf(peak[2], fabsf(c));
+        peak[3] = maxf(peak[3], fabsf(d));
+        out[i] = a;
+        out[i + 1] = b;
+        out[i + 2] = c;
+        out[i + 3] = d;
+    }
+    for (; i < frames; ++i)
+    {
+        out[i] = in[i] * gain;
+        peak[0] = maxf(peak[0], fabsf(out[i]));
+    }
+    return maxf(maxf(peak[0], peak[1]), maxf(peak[2], peak[3]));
+}
 } // namespace dsp
 
 namespace
@@ -382,6 +552,9 @@ public:
         z1_ = dsp::flushDenorm(z1_);
         z2_ = dsp::flushDenorm(z2_);
     }
+
+    // What is left inside is far below anything audible (more than 190 dB below 5 V).
+    bool decayed() const { return fabsf(z1_) < 1e-9f && fabsf(z2_) < 1e-9f; }
 
     void reset()
     {
@@ -736,6 +909,27 @@ public:
         }
     }
 
+    // A block with its own increment for every sample (a pitch in motion). offsetAt(i, previous)
+    // returns the phase offset of sample i, `previous` being the raw sample before it.
+    template <WaveType W, typename OffsetAt>
+    void processBlock(const uint32_t *increments, uint32_t dutyThresholdInt, float &previous, const float *level,
+                      float *out, size_t frames, OffsetAt offsetAt)
+    {
+        uint32_t phase = phase_;
+        float sample = previous;
+        for (size_t i = 0; i < frames; ++i)
+        {
+            sample = sampleAtT<W>(phase + offsetAt(i, sample), dutyThresholdInt);
+            out[i] = sample * level[i];
+            if constexpr (W == WaveType::LinearUp || W == WaveType::LinearDown)
+                phase = saturatingAdd(phase, increments[i]);
+            else
+                phase += increments[i];
+        }
+        phase_ = phase;
+        previous = sample;
+    }
+
     // Advances phase_ by phaseIncrementInt for `frames` samples without
     // computing any waveform sample. Unlike the float phase_ this replaces
     // (where a bulk `phase_ += frames * phaseIncrement` was NOT bit-
@@ -806,6 +1000,7 @@ public:
     // per-sample library call in an FM carrier.
     IRAM_ATTR static uint32_t toPhaseInt(float cycles)
     {
+        if (cycles >= 0.0f && cycles < 1.0f) return static_cast<uint32_t>(cycles * kPhaseIntScale);
         const float wrapped = cycles - floorf(cycles);
         if (wrapped < 0.5f)
             return static_cast<uint32_t>(static_cast<int32_t>(wrapped * kPhaseIntScale));
@@ -971,6 +1166,23 @@ private:
     float invSampleRate_ = 0.0f;
 };
 
+// Calls run(std::integral_constant<WaveType, ...>) for a waveform that has a phase, so that a loop
+// can be compiled for each of them. Everything else counts as a sine.
+template <typename Run>
+inline void withPeriodicWave(WaveType wave, Run run)
+{
+    switch (wave)
+    {
+    case WaveType::Square: run(std::integral_constant<WaveType, WaveType::Square>()); break;
+    case WaveType::Triangle: run(std::integral_constant<WaveType, WaveType::Triangle>()); break;
+    case WaveType::Sawtooth: run(std::integral_constant<WaveType, WaveType::Sawtooth>()); break;
+    case WaveType::SawtoothDown: run(std::integral_constant<WaveType, WaveType::SawtoothDown>()); break;
+    case WaveType::LinearUp: run(std::integral_constant<WaveType, WaveType::LinearUp>()); break;
+    case WaveType::LinearDown: run(std::integral_constant<WaveType, WaveType::LinearDown>()); break;
+    default: run(std::integral_constant<WaveType, WaveType::Sine>()); break;
+    }
+}
+
 // Ring-buffer delay line, PSRAM- or internal-heap-backed. Used directly for
 // chorus (fractional, LFO-modulated read via readInterpolated) and
 // delay/echo (integer read via readExact at a runtime-variable tap), and
@@ -1117,27 +1329,56 @@ public:
         releaseCoeff_ = expf(-1.0f / (sampleRate * 0.25f));
     }
 
-    void process(float &l, float &r)
+    // `peak`: the largest absolute sample of both channels in this block.
+    void process(float *l, float *r, size_t frames, float peak)
     {
-        constexpr float kThresholdLin = 0.89125094f; // -1 dB
-        const float detector = fmaxf(fabsf(l), fabsf(r));
-        if (detector <= kThresholdLin && smoothedGain_ == 1.0f)
+        if (peak <= kThresholdLin && smoothedGain_ == 1.0f)
         {
             return;
         }
-        const float targetGainLin = detector > kThresholdLin ? powf(detector / kThresholdLin, -0.95f) : 1.0f;
-        const float coeff = targetGainLin < smoothedGain_ ? attackCoeff_ : releaseCoeff_;
-        smoothedGain_ = coeff * smoothedGain_ + (1.0f - coeff) * targetGainLin;
-        l *= smoothedGain_;
-        r *= smoothedGain_;
+        float gain = smoothedGain_;
+        for (size_t i = 0; i < frames; ++i)
+        {
+            const float detector = dsp::maxf(fabsf(l[i]), fabsf(r[i]));
+            const float target = detector > kThresholdLin ? targetGain(detector) : 1.0f;
+            const float coeff = target < gain ? attackCoeff_ : releaseCoeff_;
+            gain = target + coeff * (gain - target);
+            l[i] *= gain;
+            r[i] *= gain;
+        }
+        // The release creeps towards 1 and stops where a step rounds to nothing (about 1 - 3e-4):
+        // take the rest at once, or the limiter would never be idle again.
+        smoothedGain_ = peak <= kThresholdLin && gain > 1.0f - 4e-4f ? 1.0f : gain;
     }
-
-    // Fully released: process() on silence is a no-op, so a caller may skip it.
-    bool idle() const { return smoothedGain_ == 1.0f; }
 
     void reset() { smoothedGain_ = 1.0f; }
 
 private:
+    static constexpr float kThresholdLin = 0.89125094f; // -1 dB
+
+    // (detector / threshold)^-0.95, the 20:1 curve above the threshold: the exponent from a table,
+    // the mantissa from a polynomial (relative error below 5e-5) - powf() took longer than all the
+    // rest of an output.
+    static float targetGain(float detector)
+    {
+        static constexpr float kOctave[16] = {
+            1.0f,          0.517632484f,  0.267943352f,  0.138696179f, 0.0717936456f, 0.0371627212f,
+            0.0192366317f, 0.0099575045f, 0.00515432796f, 0.00266804732f, 0.00138106791f, 0.000714885595f,
+            0.000370047987f, 0.000191548854f, 9.91519046e-05f, 5.13242449e-05f};
+        const float x = detector * (1.0f / kThresholdLin);
+        uint32_t bits;
+        memcpy(&bits, &x, sizeof(bits));
+        const int exponent = static_cast<int>(bits >> 23) - 127;
+        if (exponent < 0) return 1.0f; // rounded down to just below the threshold
+        bits = (bits & 0x7FFFFFu) | 0x3F800000u;
+        float m;
+        memcpy(&m, &bits, sizeof(m));
+        m -= 1.5f;
+        const float mantissa =
+            0.68035078f + m * (-0.430894196f + m * (0.277873516f + m * (-0.182075366f + m * (0.143405497f + m * -0.0949239284f))));
+        return mantissa * kOctave[exponent < 15 ? exponent : 15];
+    }
+
     float smoothedGain_ = 1.0f;
     float attackCoeff_ = 0.0f;
     float releaseCoeff_ = 0.0f;

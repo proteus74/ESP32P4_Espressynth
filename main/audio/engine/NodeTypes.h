@@ -126,9 +126,7 @@ enum class FilterKind : uint8_t
     AllPass,
 };
 
-// Mirrors esp_ae_eq_filter_type_t (managed_components/espressif__esp_audio_effects/
-// include/esp_ae_eq.h) without leaking that header into NodeState.h - EspEqEffect.cpp
-// is the only translation unit that maps this onto the hardware enum.
+// Curves of an equalizer band, see EqBand.h.
 enum class EqFilterKind : uint8_t
 {
     HighPass,

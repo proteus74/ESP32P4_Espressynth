@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <new>
 
+#include "CvConventions.h"
+#include "DspPrimitives.h"
 #include "NodeState.h"
 #include "NodeTypes.h"
 #include "SynthConfig.h"
@@ -223,6 +225,14 @@ struct NodeInstance
     };
     static constexpr uint8_t kMaxConstantPorts = 2;
     ConstDescriptor constDesc[kMaxConstantPorts] = {};
+
+    // Silence travels the same way, but for every port and without a limit: these inputs hold only
+    // zeros in this block (Graph::passOutputsOn, or nothing was added to the sum) ...
+    synth::PortMask silentPortMask = 0;
+    // ... and render() found that these outputs do. The samples are written regardless. Cleared
+    // before every render(), so a node without a word about it is simply not known to be silent.
+    uint32_t silentOutputMask = 0;
+
     // Output side: does THIS instance's own outL currently also happen to
     // be a whole-block linear ramp (set only by AdsrNode.h's render() for
     // now). outL itself is ALWAYS still fully materialized regardless -
@@ -246,6 +256,10 @@ struct NodeInstance
     // instead of re-deriving the same fact via audioPortConstantForBlock's
     // per-sample scan (see that function below).
     bool outIsConstant = false;
+    // LinkedInput/LinkedOutput: output ports that are the buffer their input port borrows (see
+    // viewPortMask), so nothing is copied. Set by GraphBuilder's buffer-view pass, read through
+    // outputPortBuffer().
+    uint32_t passThroughPortMask = 0;
     float outConstantValue = 0.0f;
 
     // Exactly one NodeType can use exactly one of these small inline states.
@@ -508,6 +522,8 @@ struct NodeInstance
 
 inline float *outputPortBuffer(NodeInstance &inst, uint8_t port)
 {
+    if ((inst.passThroughPortMask & synth::portBit(port)) != 0)
+        return inst.inPorts[port];
     if (port == 0)
         return inst.outL;
     if (port == 1)
@@ -533,6 +549,8 @@ inline float *outputPortBuffer(NodeInstance &inst, uint8_t port)
 
 inline const float *outputPortBuffer(const NodeInstance &inst, uint8_t port)
 {
+    if ((inst.passThroughPortMask & synth::portBit(port)) != 0)
+        return inst.inPorts[port];
     if (port == 0)
         return inst.outL;
     if (port == 1)
@@ -584,6 +602,33 @@ inline float clampToRange(float value, float lo, float hi)
     return !(value >= lo) ? lo : (value > hi ? hi : value);
 }
 
+// One input of a per-sample loop: a buffer or one value for the whole block, read the same way and
+// without a branch.
+struct Input
+{
+    const float *samples;
+    size_t mask; // 0: always the first value
+    float operator[](size_t i) const { return samples[i & mask]; }
+};
+inline Input inputOf(const NodeInstance &inst, int port)
+{
+    const float *buffer = inst.inPorts[port];
+    return buffer != nullptr ? Input{buffer, ~size_t{0}} : Input{&inst.controlValue[port], 0};
+}
+// `setting` is the widget's own value for a port that nothing is wired into.
+inline Input inputOf(const NodeInstance &inst, int port, const float &setting)
+{
+    return portIsFed(inst, port) ? inputOf(inst, port) : Input{&setting, 0};
+}
+
+// A whole block of zeros on every output.
+inline void emitSilence(NodeInstance &inst, size_t frames)
+{
+    memset(inst.outL, 0, frames * sizeof(float));
+    if (inst.outR != nullptr) memset(inst.outR, 0, frames * sizeof(float));
+    inst.silentOutputMask = ~0u;
+}
+
 // True if `port` resolves to one repeated value for this whole block,
 // regardless of why: no buffer at all (unconnected, or ControlRoute-filled
 // - see Graph::renderBlock - trivially constant, O(1), no scan needed), a
@@ -610,6 +655,11 @@ inline bool audioPortConstantForBlock(const NodeInstance &inst, int port, size_t
     if ((inst.rampPortMask & synth::portBit(port)) != 0)
     {
         return false;
+    }
+    if ((inst.silentPortMask & synth::portBit(port)) != 0)
+    {
+        value = 0.0f;
+        return true;
     }
 
     const float *samples = inst.inPorts[port];
@@ -647,6 +697,36 @@ inline bool audioPortConstantForBlock(const NodeInstance &inst, int port, size_t
             return false;
     }
     return true;
+}
+
+inline bool portSilent(const NodeInstance &inst, int port, size_t frames)
+{
+    float value = 0.0f;
+    return audioPortConstantForBlock(inst, port, frames, value) && value == 0.0f;
+}
+
+// Like audioPortConstantForBlock(), with the widget's own value for a port that nothing is wired into.
+inline bool settingConstantForBlock(const NodeInstance &inst, int port, float setting, size_t frames, float &value)
+{
+    if (portIsFed(inst, port)) return audioPortConstantForBlock(inst, port, frames, value);
+    value = setting;
+    return true;
+}
+
+// What an oscillator's pitch and level come to while they change within the block.
+struct OscillatorBlock
+{
+    uint32_t increments[synth::kBlockSize];
+    float level[synth::kBlockSize];
+};
+
+// `pitch` and `tune` in volts, `center`: the tune voltage that changes nothing, `ratio`: a factor on
+// the frequency.
+inline void fillIncrements(OscillatorBlock &block, Input pitch, Input tune, float center, float ratio, size_t frames)
+{
+    const float cyclesPerHz = ratio * (1.0f / static_cast<float>(synth::kSampleRate));
+    for (size_t i = 0; i < frames; ++i)
+        block.increments[i] = PhaseOsc::toPhaseInt(cv::hzFromPitchCv(pitch[i] + (tune[i] - center)) * cyclesPerHz);
 }
 
 // Convenience for a node whose every audio input port (0..portCount-1)
