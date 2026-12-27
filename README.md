@@ -8,6 +8,10 @@ Built with ESP-IDF 6.1 · [Apache License 2.0](LICENSE)
 
 *Sound Generation page: MIDI-In drives a supersaw oscillator, an LFO modulates its detune, a filter envelope sweeps the low-pass filter, and an amp envelope opens the VCA before the signal goes to the master bus.*
 
+![Touch display with faders for oscillators and filter and two envelopes](documentation/images/display/sound.png)
+
+*A pad patch on the touch display: faders for oscillators and filter, with the envelopes below. More pictures under [The touch display](#the-touch-display).*
+
 ## Highlights
 
 - **Browser patch editor**, served by the device itself. Nothing to install; open `http://espressynth.local` in Chrome or Edge.
@@ -117,6 +121,21 @@ The [web editor guide](documentation/WebEditor.md) covers menus, canvas controls
 ### Build patches with an AI assistant (MCP)
 
 The editor can be driven by Claude Code, Claude Desktop or any other MCP client. The assistant adds nodes, draws cables, sets parameters, plays notes and saves presets. MCP is off by default and protected by a token. See [documentation/MCP.md](documentation/MCP.md) for setup and the safety rules.
+
+## The touch display
+
+On boards with a touch display you play and control the synthesizer right on the device. The layout editor (**Edit > Edit UI Layout**) decides which faders, sliders, pads, envelopes and sequencers a page holds; without a layout the controls are arranged automatically. The pictures were taken on the JC1060P470C (7", 1024x600), without the status line at the bottom.
+
+<table>
+<tr>
+<td width="50%"><img src="documentation/images/display/effects.png" alt="Nine sliders for chorus, delay and reverb and a VU meter"><br><em>Effects: chorus, delay and reverb with a VU meter</em></td>
+<td width="50%"><img src="documentation/images/display/live.png" alt="Six faders, 16 drum pads and a keyboard"><br><em>A page of your own with faders, drum pads and keyboard</em></td>
+</tr>
+<tr>
+<td width="50%"><img src="documentation/images/display/keyboard.png" alt="Keyboard with strips for pitch bend and modulation"><br><em>Play page, part of every preset</em></td>
+<td width="50%"><img src="documentation/images/display/sequencer.png" alt="Grid of the drum sequencer"><br><em>Drum sequencer: tap steps, drag their level</em></td>
+</tr>
+</table>
 
 ## Audio and latency
 
