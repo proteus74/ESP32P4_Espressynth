@@ -63,16 +63,6 @@ menu "Espressynth"
                     Define a custom pinout and configuration for your own ESP32-P4 board.
         endchoice
 
-        # Name of the board in tools/deploy.py and in update files; a new board needs a line here.
-        config APP_BOARD_ID
-            string
-            default "jc8012p4a1" if BOARD_JC8012P4A1
-            default "jc1060p470c_7_inch" if BOARD_JC1060P470C_7_INCH
-            default "waveshare_p4_wifi_dev_kit" if WAVESHARE_P4_WIFI_DEV_KIT_BOARD
-            default "waveshare_p4_nano" if WAVESHARE_P4_NANO_BOARD
-            default "crowpanel_5inch" if BOARD_CROWPANEL_5INCH
-            default "custom_p4" if BOARD_CUSTOM_P4
-
         # Board capabilities. Hidden (no prompt), so they always follow the selected
         # board. Features a board physically lacks depend on these and disappear from
         # menuconfig. Pins of fixed boards are prompt-less too ("int "..." if BOARD_CUSTOM_P4"):

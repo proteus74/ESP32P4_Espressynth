@@ -25,12 +25,6 @@ Each build/EspressiveSynths-<image>.bin contains:
   - packed web files that belong to the first slot
   - littlefs partition (seed data)
 
-build/espressynth-<image>-<version>.update is the same firmware for the browser update
-(Settings > Update): app, web files and coprocessor firmware, see
-main/features/update/update_manager.hpp for the format. It is signed with the key of
-tools/update_key.py if that key exists (~/.espressynth/update-signing-key.pem); without the key the
-file is written unsigned, with a warning, and devices install it only for a logged in user.
-
 build/espressynth-<image>-<version>.elf holds the debug symbols of the image, needed to evaluate a
 core dump (README "After a crash"). It is not published. After a complete --all run the ELF files
 are also copied to ~/.espressynth/releases/<date>_v<version>/ (ESPRESSYNTH_RELEASE_DIR names
@@ -45,13 +39,10 @@ import json
 import os
 import re
 import shutil
-import struct
 import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
-
-import update_key
 
 # Configuration
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -82,12 +73,6 @@ def read_partitions():
     return partitions
 
 PARTITIONS = read_partitions()
-
-# AppInfo in main/features/update/app_info.h: magic, version, board, chip, hosted. It follows the
-# image header (24 bytes), the first segment header (8) and esp_app_desc_t (256).
-APP_INFO = struct.Struct("8s16s32s8s16s")
-APP_INFO_OFFSET = 24 + 8 + 256
-APP_INFO_MAGIC = b"ESYNAPP1"
 
 def run_command(cmd, description, fatal=True):
     """Run command and report progress. Returns True on success."""
@@ -279,104 +264,19 @@ def merge_binaries(parts, output):
     output.write_bytes(merged)
     print(f"✓ {output.name} ({len(merged) / (1024 * 1024):.1f} MB)")
 
-SIGNATURE_MEMBER = b',"sig":"'
-SIGNATURE_LENGTH = 64  # ECDSA P-256: r | s
-
-def signed_header(packed, signature):
-    """The header with its signature, see main/features/update/update_signature.h: the header
-    without its closing brace, then the member "sig" with the signature as hex digits."""
-    if not packed.endswith(b"}") or len(signature) != SIGNATURE_LENGTH:
-        raise ValueError("cannot sign this header")
-    return packed[:-1] + SIGNATURE_MEMBER + signature.hex().encode() + b'"}'
-
-def split_signed_header(header):
-    """(the bytes that were signed, the signature) of a header from a file; (header, None) if it has none."""
-    suffix = len(SIGNATURE_MEMBER) + 2 * SIGNATURE_LENGTH + 2
-    member = header[-suffix:]
-    if (len(header) <= suffix or not header.startswith(b"{") or not member.startswith(SIGNATURE_MEMBER)
-            or not member.endswith(b'"}') or not re.fullmatch(rb"[0-9a-f]+", member[len(SIGNATURE_MEMBER):-2])):
-        return header, None
-    return header[:-suffix] + b"}", bytes.fromhex(member[len(SIGNATURE_MEMBER):-2].decode())
-
-def load_signing_key():
-    """The private key that update files are signed with; None, with a warning nobody overlooks,
-    if there is none. A key that does not belong to the header file the firmware is built from stops
-    the run: devices with that firmware would refuse every file signed with it."""
-    path = update_key.key_path()
-    try:
-        in_header = update_key.header_point()
-        if not path.exists():
-            bar = "!" * 60
-            print(f"\n{bar}\n  NO SIGNING KEY ({path})\n  The update files of this run are NOT SIGNED.\n"
-                  "  Devices install them only for a user logged in with the device password.\n"
-                  "  Create the key once: python tools/update_key.py")
-            if in_header:
-                print(f"  {update_key.KEY_HEADER.name} holds a public key: its private key is missing on this machine.")
-            print(f"{bar}\n")
-            return None
-        key = update_key.load_private_key(path)
-        if update_key.public_point(key) != in_header:
-            print(f"✗ The signing key {path} does not belong to {update_key.KEY_HEADER}\n"
-                  "  (python tools/update_key.py --show). Firmware built from this header would refuse the files.\n"
-                  "  Write the header from the key with: python tools/update_key.py --header")
-            sys.exit(1)
-        print(f"✓ Update files are signed with {path}")
-        return key
-    except ImportError:
-        print("✗ The Python package 'cryptography' is missing, the signing key cannot be used")
-    except (OSError, ValueError) as e:
-        print(f"✗ Signing key: {e}")
-    sys.exit(1)
-
-def write_update(parts, image, board, signing_key):
-    """Write the update file for the browser, signed if there is a key. Returns (path, header)."""
-    files = dict(parts)
-    app = files['ota_0'].read_bytes()
-    info = [f.split(b"\0")[0].decode() for f in APP_INFO.unpack_from(app, APP_INFO_OFFSET)]
-    if info[0] != APP_INFO_MAGIC.decode():
-        raise ValueError(f"{files['ota_0'].name} has no AppInfo block (main/features/update/app_info.h)")
-    _, version, app_board, chip, hosted = info
-    if app_board != board:
-        raise ValueError(f"CONFIG_APP_BOARD_ID is '{app_board}', expected '{board}' (main/Kconfig.projbuild)")
-    contents = [
-        ('app', app, 'ota_0'),
-        ('www', files['www_0'].read_bytes().rstrip(b"\xff"), 'www_0'),  # the device erases the rest
-        ('c6', files['slave_fw'].read_bytes(), 'slave_fw'),
-    ]
-    for name, data, partition in contents:
-        if len(data) > PARTITIONS[partition][1]:
-            raise ValueError(f"{name} ({len(data)} bytes) exceeds its slot ({PARTITIONS[partition][1]} bytes)")
-    header = {
-        "board": board, "chip": chip, "version": version, "hosted": hosted,
-        "parts": [{"name": n, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()} for n, d, _ in contents],
-    }
-    packed = json.dumps(header).encode()
-    if signing_key is not None:
-        packed = signed_header(packed, update_key.sign(signing_key, packed))
-    output = BUILD_DIR / f"espressynth-{image}-{version}.update"
-    output.write_bytes(b"ESYNUPD1" + struct.pack("<I", len(packed)) + packed + b"".join(d for _, d, _ in contents))
-    print(f"✓ {output.name} ({output.stat().st_size / (1024 * 1024):.1f} MB, "
-          f"{'signed' if signing_key is not None else 'NOT SIGNED'})")
-    return output, header
-
 def publish_web(published, version):
     """Replace the website's firmware dir with the partition binaries of every image plus one ESP Web
     Tools manifest each: <board>/, or <board>/<rev>/ for a board with one image per chip revision
     (the flash page offers the revisions it finds there). Separate parts instead of the merged image:
-    the 16 MB image is mostly 0xFF padding the browser would have to download and flash.
-    updates.json lists the update files for "Check jolabi.de" in the web editor."""
+    the 16 MB image is mostly 0xFF padding the browser would have to download and flash."""
     print(f"→ Publishing {version} to {WEB_FIRMWARE_DIR}...")
     if WEB_FIRMWARE_DIR.exists():
         shutil.rmtree(WEB_FIRMWARE_DIR)  # boards removed from the Kconfig disappear from the site
-    updates = []
-    for name, (board, symbol, rev, parts, (update, header)) in published.items():
+    for name, (board, symbol, rev, parts, _) in published.items():
         board_dir = WEB_FIRMWARE_DIR / board / (rev or "")
         board_dir.mkdir(parents=True)
         for part, path in parts:
             shutil.copyfile(path, board_dir / f"{part}.bin")
-        shutil.copyfile(update, board_dir / update.name)
-        updates.append({key: header[key] for key in ("board", "chip", "version", "hosted")} |
-                       {"file": (board_dir / update.name).relative_to(WEB_FIRMWARE_DIR).as_posix()})
         manifest = {
             "name": f"Espressynth – {board_label(symbol)}" + (f" · ESP32-P4 {rev}.x" if rev else ""),
             "version": version,
@@ -389,7 +289,6 @@ def publish_web(published, version):
         (board_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
                                                  encoding="utf-8")
         print(f"  ✓ {name}")
-    (WEB_FIRMWARE_DIR / "updates.json").write_text(json.dumps(updates, indent=2) + "\n", encoding="utf-8")
 
 def archive_symbols(published, version):
     """Copy the ELF files of a published release to a dated folder outside build/. A core dump from
@@ -400,8 +299,7 @@ def archive_symbols(published, version):
         print(f"✗ {target} is inside the website, the ELF files are not copied there")
         return
     target.mkdir(parents=True, exist_ok=True)
-    for _, _, _, _, (update, _) in published.values():
-        elf = update.with_suffix(".elf")
+    for *_, elf in published.values():
         shutil.copyfile(elf, target / elf.name)
     print(f"✓ Debug symbols of {len(published)} images kept in {target}")
 
@@ -439,7 +337,6 @@ def main():
     if build_all and not WEB_FIRMWARE_DIR.parent.is_dir():
         print(f"✗ Website not found: {WEB_FIRMWARE_DIR.parent}")
         sys.exit(1)
-    signing_key = load_signing_key()  # before the long builds: a wrong key stops the run here
 
     coprocessor_bin = build_coprocessor()
 
@@ -457,7 +354,7 @@ def main():
         builds.append((name, name, None, build_dir))
 
     results = {}
-    published = {}  # image name -> (board, symbol, chip rev or None, parts, update file)
+    published = {}  # image name -> (board, symbol, chip rev or None, parts, ELF file)
     for name, board, rev, build_dir in builds:
         if build_dir is None:
             results[name] = None
@@ -466,11 +363,11 @@ def main():
         try:
             parts = board_parts(build_dir, coprocessor_bin)
             merge_binaries(parts, output)
-            update = write_update(parts, name, board, signing_key)
-            shutil.copyfile(find_app_elf(build_dir), update[0].with_suffix(".elf"))
+            elf = BUILD_DIR / f"espressynth-{name}-{version}.elf"
+            shutil.copyfile(find_app_elf(build_dir), elf)
             results[name] = output
-            published[name] = (board, boards[board], rev, parts, update)
-        except (OSError, ValueError, struct.error) as e:
+            published[name] = (board, boards[board], rev, parts, elf)
+        except (OSError, ValueError) as e:
             print(f"✗ Merging {name} failed: {e}")
             results[name] = None
 

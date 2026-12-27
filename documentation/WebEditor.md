@@ -149,7 +149,7 @@ Tap **ESPRESSYNTH** at the top right of the display for the firmware version, th
 | Save / Save As | Stores the preset on the device. Save asks for a name if the patch has none yet |
 | Export / Import | Downloads the preset as JSON, or loads a JSON file from your computer |
 | File Explorer | Browses the device's flash and SD card |
-| Settings | Device name, MIDI controls, MIDI and clock, network, Bluetooth, update and backup |
+| Settings | Device name, MIDI controls, MIDI and clock, network, Bluetooth and backup |
 
 Presets can also be managed on the touch display: tap the preset name at the top left to open the list. "Save as" stores the sound as it is now, including every changed control; "•••" on a row offers Load, Rename, Duplicate, Program number and Delete. Nodes and cables that were changed in an open editor but not saved yet are not part of a "Save as" on the display, so save in the editor first. The preset selection in the editor follows changes made on the display.
 
@@ -180,7 +180,6 @@ The View menu changes only how the editor looks in this browser:
 - **Network**: Wi-Fi credentials. Without a saved network, the device opens a setup hotspot.
 - **MIDI & Clock**: see [below](#midi-and-clock). The same switches are on the touch display under **Settings > MIDI & Clock**.
 - **Bluetooth LE**: scan for and pair BLE MIDI and HID devices. On a touch display, **Settings > Bluetooth** does the same: it searches when opened, lists known devices first, and has **Connect**/**Disconnect** and **Auto** (reconnect whenever the device is nearby). **Forget** removes a known device; a second tap confirms it. Unknown devices that send neither a name nor a type are left out there.
-- **Update**: install a new version without a cable, either an `.update` file from your computer (**Choose File**) or a release from jolabi.de (**Check jolabi.de**; the device's page asks there only when you click). The editor offers to save the preset first. During the update the sound is off, the progress shows here and on the touch display, and the device restarts on its own; then the page reloads and says which version runs. Do not switch the device off meanwhile. If the new version does not start properly, the device returns to the old one. **Back to …** switches to the previous version by hand. Presets, samples and settings are kept.
 - **Last crash**: only there after the firmware crashed or hung or the supply voltage was too low. It says what happened in which firmware version, until the next crash or until you delete it. **Download core dump** saves a file for developers. It holds parts of the memory, possibly including the Wi-Fi password, so only give it to people you trust. Nothing is sent by itself. The touch display shows the same details under **Settings > Last crash**.
 - **Backup & Restore**: create a full system backup, or restore one.
 

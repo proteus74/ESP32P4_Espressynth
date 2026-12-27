@@ -509,7 +509,7 @@ public:
     uint16_t voicesCapEffective() const { return voicesCapEffective_.load(std::memory_order_relaxed); }
     uint8_t voicesCapReason() const { return voicesCapReason_.load(std::memory_order_relaxed); }
 
-    // Silences every output (smoothed like a volume change), for a firmware update.
+    // Silences every output (smoothed like a volume change).
     void setOutputMuted(bool muted) { outputMuted_.store(muted, std::memory_order_relaxed); }
 
     void requestPanic()

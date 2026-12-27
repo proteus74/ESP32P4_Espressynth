@@ -1,8 +1,8 @@
 # Espressynth partition table, 16 MB flash, no gaps. tools/deploy.py reads it for the offsets.
 #
-# Two firmware slots with one set of web files each, so that an update from the browser
-# (main/features/update/update_manager.hpp) never touches what is running: ota_0 belongs to www_0,
-# ota_1 to www_1, "otadata" says which one starts. A failed update falls back to the other slot.
+# Two firmware slots with one set of web files each: ota_0 belongs to www_0, ota_1 to www_1. Only the
+# first pair is used; "otadata" selects it whenever the board is flashed. The second one stays in the
+# table because another layout would have to be migrated on every board.
 # "coredump" takes the core dump of a crash (main/features/system/crash_report.hpp).
 # "slave_fw" is a staging partition for the ESP32-C6 co-processor image, pushed to the
 # co-processor over the ESP-Hosted link by Feature::Hosted::OTA

@@ -7,7 +7,6 @@ const REFUSALS = {
   host: "The device does not accept the address in the address bar. Open it by its IP address or by its own name, for example http://espressynth.local.",
   origin: "The device refused this request because it did not come from its own page.",
   hotspot: "Not possible over the device's open hotspot. Connect the device to your Wi-Fi first, or give the hotspot a password.",
-  signature: "This update file is not signed with the key this firmware trusts. To install it anyway, set a password under Settings > Access and log in.",
 };
 
 // "" for an error code that needs no translation.

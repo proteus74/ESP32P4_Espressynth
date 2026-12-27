@@ -11,7 +11,6 @@
 #include "esp_hosted.h"
 #include "esp_hosted_ota.h"
 #include "esp_log.h"
-#include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -197,13 +196,6 @@ inline esp_err_t update_coprocessor_if_needed(const char* partition_label = "sla
     }
 
     ESP_LOGW(TAG, "Restarting host to resync with the co-processor...");
-    // Right after a browser update this restart is part of the update, not a failed start: give the
-    // firmware another try, otherwise the bootloader would go back to the previous one.
-    const esp_partition_t* running = esp_ota_get_running_partition();
-    esp_ota_img_states_t state;
-    if (esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) {
-        esp_ota_set_boot_partition(running);
-    }
     vTaskDelay(pdMS_TO_TICKS(2000));
     esp_restart();
 }

@@ -50,7 +50,7 @@ struct Ui {
     lv_obj_t *play;             // sidebar button of the play page
     lv_obj_t *transport;        // Play/Stop
     lv_obj_t *panic, *show_panic; // sidebar button and the switch on the settings page that hides it
-    lv_obj_t *crash, *hotspot, *access, *record; // buttons on the settings page
+    lv_obj_t *crash, *hotspot, *access; // buttons on the settings page
     lv_obj_t *battery; // status bar
     lv_obj_t *display_page, *brightness, *brightness_value, *dim_after;
     lv_obj_t *bpm, *volume_label, *volume, *midi, *ip, *voices, *underruns, *psram, *sysram;
@@ -1652,26 +1652,6 @@ void battery_tick()
     warned = low || (warned && !charging && percent <= kLow + 5); // no second hint around the limit
 }
 
-// ---- Recording to the SD card ----
-
-void action_record(lv_event_t *)
-{
-    if (!ui_record_toggle()) show_hint(LV_SYMBOL_WARNING "  Recording could not be started.", nullptr);
-}
-
-void record_tick()
-{
-    UiRecord record{};
-    ui_record_state(&record);
-    set_hidden(ui.record, !record.available);
-    if (lv_obj_has_state(ui.record, LV_STATE_CHECKED) != record.recording)
-        lv_obj_set_state(ui.record, LV_STATE_CHECKED, record.recording);
-    lv_obj_t *label = lv_obj_get_child(ui.record, 0);
-    if (record.recording) set_label_fmt(label, LV_SYMBOL_STOP "  Stop %02lu:%02lu", static_cast<unsigned long>(record.seconds / 60),
-                                        static_cast<unsigned long>(record.seconds % 60));
-    else set_label_text(label, LV_SYMBOL_SD_CARD "  Record");
-}
-
 // ---- Display ----
 
 constexpr int kDimMinutes[] = {0, 1, 2, 5, 10, 30, 60}; // 0 = never
@@ -1721,7 +1701,6 @@ void settings_tick()
         lv_obj_set_state(ui.autosave, LV_STATE_CHECKED, autosave);
     set_hidden(ui.crash, !ui_crash_report(nullptr));
     set_hidden(ui.access, !ui_device_password_set());
-    record_tick();
     ble_tick();
 }
 
@@ -1750,39 +1729,8 @@ void wifi_tick()
     set_label_text(ui.wifi_status, status);
 }
 
-// A firmware update from the browser covers the screen until the device restarts. Created on the
-// first use; if the update fails, the main screen comes back.
-void update_tick()
-{
-    static lv_obj_t *screen = nullptr, *text = nullptr, *bar = nullptr;
-    static int shown = -1;
-    const int progress = ui_update_progress();
-    if (progress == shown) return;
-    if (progress < 0) {
-        ui_screen_load(ui.main);
-    } else {
-        if (screen == nullptr) {
-            screen = lv_obj_create(nullptr);
-            lv_obj_set_style_bg_color(screen, lv_color_hex(0x181b1f), 0);
-            lv_obj_set_flex_flow(screen, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_flex_align(screen, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-            lv_obj_set_style_pad_row(screen, 24, 0);
-            text = ui_label(screen, "", &lv_font_montserrat_24);
-            bar = lv_bar_create(screen);
-            lv_obj_set_size(bar, popup_width(), 16);
-            ui_label(screen, "Do not switch the device off.", &lv_font_montserrat_16);
-        }
-        if (progress > 100) lv_label_set_text(text, "Update complete, restarting...");
-        else lv_label_set_text_fmt(text, "Updating the firmware: %d %%", progress);
-        lv_bar_set_value(bar, std::min(progress, 100), LV_ANIM_OFF);
-        if (shown < 0) ui_screen_load(screen);
-    }
-    shown = progress;
-}
-
 void timer_callback(lv_timer_t *)
 {
-    update_tick();
     update_runtime_labels();
     settings_tick();
     wifi_tick();
@@ -2396,7 +2344,6 @@ void build_settings_screen()
     }
     build_panel_screen();
     ui.panel_topic = hidden_topic(LV_SYMBOL_SETTINGS "  Panel", action_open_panel);
-    ui.record = hidden_topic(LV_SYMBOL_SD_CARD "  Record", action_record);
     ui.hotspot = hidden_topic(LV_SYMBOL_WIFI "  Hotspot", action_open_hotspot);
     ui.access = hidden_topic(LV_SYMBOL_KEYBOARD "  Password", action_open_access);
     ui.crash = hidden_topic(LV_SYMBOL_WARNING "  Last crash", action_open_crash);

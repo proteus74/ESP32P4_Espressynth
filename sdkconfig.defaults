@@ -47,9 +47,6 @@ CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-# A firmware written by the browser update must report a healthy start (SafeStart.cpp), otherwise
-# the next reset starts the previous one again.
-CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Crash report: the core dump goes to the "coredump" partition (main/features/system/crash_report.hpp).
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y

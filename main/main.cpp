@@ -6,7 +6,6 @@
 #include "lwip/ip4_addr.h"
 #include "cJSON.h"
 #include "features/synth/SafeStart.h"
-#include "features/update/app_info.h"
 #include "version.h"
 #include "esp_heap_caps.h"
 #if defined(CONFIG_APP_ENABLE_SYNTH)
@@ -19,29 +18,6 @@
 #include <cstring>
 #include <dirent.h>
 #include <vector>
-
-#if defined(CONFIG_APP_ENABLE_COPROCESSOR_OTA)
-    #include "eh_common_fw_version.h"
-    #define APP_STRINGIFY_(x) #x
-    #define APP_STRINGIFY(x) APP_STRINGIFY_(x)
-    #define APP_HOSTED_VERSION \
-        APP_STRINGIFY(PROJECT_VERSION_MAJOR_1) "." APP_STRINGIFY(PROJECT_VERSION_MINOR_1) "." APP_STRINGIFY(PROJECT_VERSION_PATCH_1)
-#else
-    #define APP_HOSTED_VERSION ""
-#endif
-
-// At a fixed place in the image, see app_info.h.
-extern const AppInfo kAppInfo __attribute__((used, section(".rodata_custom_desc"))) = {
-    {'E', 'S', 'Y', 'N', 'A', 'P', 'P', '1'},
-    FIRMWARE_VERSION,
-    CONFIG_APP_BOARD_ID,
-#if defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
-    "v1",
-#else
-    "v3",
-#endif
-    APP_HOSTED_VERSION,
-};
 
 #if defined(CONFIG_APP_ENABLE_SYNTH)
 namespace {
@@ -735,24 +711,6 @@ extern "C" bool ui_battery_read(UiBattery *out) {
 #endif
 }
 
-extern "C" void ui_record_state(UiRecord *out) {
-    *out = {};
-#if defined(CONFIG_APP_ENABLE_SYNTH)
-    const Feature::Recorder::State state = Feature::Recorder::state();
-    *out = {Feature::Recorder::available(), state.recording, state.seconds};
-#endif
-}
-
-extern "C" bool ui_record_toggle(void) {
-#if defined(CONFIG_APP_ENABLE_SYNTH)
-    if (!Feature::Recorder::state().recording) return Feature::Recorder::start() == ESP_OK;
-    Feature::Recorder::stop();
-    return true;
-#else
-    return false;
-#endif
-}
-
 extern "C" void ui_autosave_set(bool on) {
 #if defined(CONFIG_APP_ENABLE_SYNTH)
     synth::deviceSettings().paramAutosave = on;
@@ -1344,14 +1302,6 @@ extern "C" bool ui_synth_load_preset(const char *name) {
 #else
     (void)name;
     return false;
-#endif
-}
-
-extern "C" int ui_update_progress(void) {
-#if defined(CONFIG_APP_ENABLE_SYNTH) && defined(CONFIG_APP_ENABLE_WEBSERVER)
-    return Feature::Update::g_progress.load();
-#else
-    return -1;
 #endif
 }
 

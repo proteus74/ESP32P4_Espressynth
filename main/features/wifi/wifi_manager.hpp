@@ -101,8 +101,8 @@ inline void start_captive_portal() {
                  sizeof(ap_config.ap.ssid) - 1);
     ap_config.ap.ssid_len = strlen(CONFIG_WIFI_CAPTIVE_PORTAL_SSID);
     choose_hotspot_password();
-    std::strncpy(reinterpret_cast<char*>(ap_config.ap.password), detail::s_hotspot_password,
-                 sizeof(ap_config.ap.password) - 1);
+    strlcpy(reinterpret_cast<char*>(ap_config.ap.password), detail::s_hotspot_password,
+            sizeof(ap_config.ap.password));
     ap_config.ap.authmode = detail::s_hotspot_password[0] == '\0' ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
     ap_config.ap.max_connection = 4;
     // In APSTA mode the driver switches the AP to whatever channel the station ends up on

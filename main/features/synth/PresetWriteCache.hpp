@@ -125,7 +125,7 @@ inline void rememberWrittenLocked(const char *path, uint32_t crc)
 inline void keepPrevious(const char *path)
 {
     char bak[kMaxPathLen + 5], tmp[kMaxPathLen + 9];
-    snprintf(bak, sizeof(bak), "%s%s", path, kPreviousSuffix);
+    snprintf(bak, sizeof(bak), "%.*s%s", static_cast<int>(kMaxPathLen - 1), path, kPreviousSuffix);
     snprintf(tmp, sizeof(tmp), "%s.tmp", bak);
     FILE *in = fopen(path, "rb");
     if (in == nullptr) return;

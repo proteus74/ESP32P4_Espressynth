@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Move a board with an older partition table to the current one (partitions.csv) and keep its data.
-Needed once per board, afterwards updates also work from the browser (Settings > Update).
+Needed once per board.
 
   python tools/migrate_partitions.py          the only connected serial port
   python tools/migrate_partitions.py COM29    explicit port
@@ -82,7 +82,7 @@ def main():
     if len(flash) != deploy.FLASH_SIZE or "littlefs" not in table:
         sys.exit("✗ No Espressynth data partition found, nothing was written. A new board is set up with flash_all.py")
     if table["littlefs"] == deploy.PARTITIONS["littlefs"]:
-        sys.exit("✓ The board already has the current partition table. Use `idf.py flash` or the browser update.")
+        sys.exit("✓ The board already has the current partition table. Use `idf.py flash`.")
     if any(table.get(name) != deploy.PARTITIONS[name] for name in ("nvs", "phy_init")):
         print("  Note: this board keeps its settings elsewhere, Wi-Fi and hardware have to be set up again.")
 

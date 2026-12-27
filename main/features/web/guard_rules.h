@@ -38,9 +38,9 @@ inline Area area_of(const char *uri) {
     return Area::Static;
 }
 
-/// What nobody may do over a hotspot without password: install firmware, read memory dumps, set the device password.
+/// What nobody may do over a hotspot without password: read memory dumps, set the device password.
 inline bool closed_over_open_hotspot(const char *uri) {
-    return path_is(uri, "/api/update") || path_is(uri, "/api/crash/dump") || path_is(uri, "/api/auth/password");
+    return path_is(uri, "/api/crash/dump") || path_is(uri, "/api/auth/password");
 }
 
 /// The host of a Host header in lower case: no port, no brackets and zone (IPv6), no final dot.

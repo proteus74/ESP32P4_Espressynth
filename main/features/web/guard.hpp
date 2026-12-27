@@ -41,7 +41,7 @@
 //  3. Login  - only when a password is set (off by default): /api/* except /api/auth*, and /ws,
 //              need the session cookie. Else 401 {"error":"login"}. /mcp needs only its bearer
 //              token. The web files stay public.
-//  4. Hotspot - over a hotspot without password: /api/update*, /api/crash/dump and
+//  4. Hotspot - over a hotspot without password: /api/crash/dump and
 //              /api/auth/password answer 403 {"error":"hotspot"}.
 //
 // The password is kept in NVS (namespace "auth") as 16 bytes salt + PBKDF2-HMAC-SHA256; sessions

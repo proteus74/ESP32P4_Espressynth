@@ -32,7 +32,7 @@
 // independently buildable/flashable: populate the project's data/ directory, then run
 // flashweb.py to rebuild and flash just the web files -- no app rebuild or full reflash
 // required to update served files. There is one such partition per firmware slot, so that web
-// files and firmware always belong together (features/update/update_manager.hpp).
+// files and firmware always belong together (partitions.csv).
 //
 // Text files are stored packed (tools/pack_www.py): "<file>.gz" is sent with
 // "Content-Encoding: gzip".

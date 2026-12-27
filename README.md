@@ -70,15 +70,10 @@ idf.py monitor
 
 A board flashed with version 0.44 or older has another memory layout. `python tools/migrate_partitions.py [<COM-Port>]` moves it to the current one and keeps presets, samples and settings; it first saves the whole flash to a backup folder.
 
-`python tools/deploy.py` builds the same merged image as in option A for the board chosen in menuconfig (`build/EspressiveSynths-<board>.bin`). `python tools/deploy.py --all` builds release images for all boards except Custom; the JC boards exist with both ESP32-P4 silicon generations and get one image each (`<board>_v1`, `<board>_v3`), because an image built for v3.x does not boot on a v1.x chip and vice versa. Both also write `build/espressynth-<image>-<version>.update` for the browser update below.
+`python tools/deploy.py` builds the same merged image as in option A for the board chosen in menuconfig (`build/EspressiveSynths-<board>.bin`). `python tools/deploy.py --all` builds release images for all boards except Custom; the JC boards exist with both ESP32-P4 silicon generations and get one image each (`<board>_v1`, `<board>_v3`), because an image built for v3.x does not boot on a v1.x chip and vice versa.
 
 On boards with an ESP32-C6 co-processor, the C6 firmware is built from `coprocessor_fw` and pushed from the P4 over the ESP-Hosted link. See [Co-processor firmware](#co-processor-firmware).
 
-### Update from the browser
-
-Once a board has the memory layout with two firmware slots (version 0.45 and later), it no longer needs a cable: open **Settings > Update** in the web editor and choose an `.update` file, or click **Check jolabi.de**. Firmware and web files are written to the unused slot while the current version keeps running, the sound is off meanwhile, and the device restarts on its own. Presets, samples and settings stay. If the new version does not start properly, the device goes back to the old one by itself; **Back to …** does the same by hand.
-
-The co-processor firmware is part of the file and is only replaced when its ESP-Hosted version changes. After such an update, going back to the previous version may need a cable. Anyone in your network can open the editor and therefore install an update, there is no password yet.
 
 ### First start
 
@@ -138,7 +133,6 @@ A WM8960 or ES8388 is adjusted under **Codec controls** in **Settings > Hardware
 
 ## Reliability
 
-- **Two firmware slots.** An update never overwrites the running version, and a new version has to report a healthy start before it is kept (`main/features/update/update_manager.hpp`).
 - **Safe start.** When the Wi-Fi co-processor cannot be reached with the boot preset, two starts in a row do not finish, or a finger rests on the touch screen at boot, the device starts without any preset and stays reachable. Nothing in your presets is changed. Details in `main/features/synth/SafeStart.h`.
 - **Parameter journal.** Changes made on the device (knobs and buttons on the touch screen, with no browser open) are kept in a journal next to the preset. The editor applies them and writes them into the preset when autosave is on.
 - **Deferred preset writes** (`PresetWriteCache`): saves from the browser are parked in PSRAM and written once the audio output has been silent for a moment, because flash writes cause dropouts while playing. A power loss during an uninterrupted performance loses the pending save.
@@ -204,7 +198,7 @@ ESP32P4_Espressynth/
 └── partitions.csv       16 MB flash: two app slots with their web files, slave_fw, littlefs
 ```
 
-The firmware is split by feature. Time-critical audio and USB data paths run on `AUDIO_CORE`, everything else (network, HID, display, CLI) on `MAIN_CORE`. The web editor lives in its own partitions (`www_0`, `www_1`, one per firmware slot), so you can update it without rebuilding the firmware. `flashweb.py` writes both. During development use `idf.py flash`, not `app-flash`: after a browser update the second slot may be the running one, and only `flash` also resets that choice.
+The firmware is split by feature. Time-critical audio and USB data paths run on `AUDIO_CORE`, everything else (network, HID, display, CLI) on `MAIN_CORE`. The web editor lives in its own partitions, so you can update it without rebuilding the firmware. `flashweb.py` writes it.
 
 ## Tests
 
@@ -235,7 +229,6 @@ The tests are in `tools/audio_engine_parity`:
 
 Recent changes (full list in [ChangeLog.MD](ChangeLog.MD), written in German):
 
-- Firmware updates from the browser, with automatic fallback to the previous version.
 - MCP server: AI assistants can build and play patches through the editor.
 - Parameter journal for knobs and buttons changed on the device.
 - Add-on hardware (WM8960 and ES8388 codecs with live codec controls, I2S DACs and amps, PDM microphone, second I2C bus, CV modules) is set up in the web UI instead of menuconfig and works with the ready-made images.

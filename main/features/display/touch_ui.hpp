@@ -191,7 +191,6 @@ void ui_send_midi(uint8_t status, uint8_t data1, uint8_t data2); // as from a co
 bool ui_play_settings_load(void *data, size_t size);
 void ui_play_settings_store(char *data, size_t size);
 uint16_t ui_scale_mask(uint8_t scale); // bit n = n semitones above the root, as in the Quantizer
-int ui_update_progress(void); // firmware update from the browser: -1 = none, 0..100 %, above = restarting
 void ui_synth_step_preset(int direction);
 
 // Play/Stop and the switches of the MIDI & Clock page (features/midi/midi_settings.hpp).
@@ -242,14 +241,6 @@ typedef struct UiBattery {
     bool charging; // or full, on the charger
 } UiBattery;
 bool ui_battery_read(UiBattery *out); // false = none. Reads over I2C: not on the LVGL task
-
-// Recording of the output to the SD card (features/recording).
-typedef struct UiRecord {
-    bool available, recording;
-    uint32_t seconds;
-} UiRecord;
-void ui_record_state(UiRecord *out);
-bool ui_record_toggle(void); // false = could not be started
 
 bool ui_wifi_available(void);                         // firmware built with Wi-Fi
 void ui_wifi_configured_ssid(char *out, size_t out_size);

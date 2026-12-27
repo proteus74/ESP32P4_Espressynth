@@ -7,7 +7,6 @@
 #include <unistd.h>
 
 #include "esp_log.h"
-#include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -62,26 +61,12 @@ void writeState()
     fclose(f);
 }
 
-// A firmware from the browser update that has not started properly yet (update_manager.hpp): the
-// next reset makes the bootloader go back to the previous one.
-bool updatePending()
-{
-    esp_ota_img_states_t state;
-    return esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
-           state == ESP_OTA_IMG_PENDING_VERIFY;
-}
-
 void becomeHealthyIfDone()
 {
     if (!gPresetLoaded.load() || !gNetworkDone.load() || gHealthyWritten.exchange(true)) return;
     gState.attempts = 0;
     gState.netFailed = false;
     writeState();
-    if (updatePending())
-    {
-        ESP_LOGI(kTag, "Healthy start: keeping the updated firmware");
-        esp_ota_mark_app_valid_cancel_rollback();
-    }
 }
 } // namespace
 
@@ -168,11 +153,8 @@ void markNetwork(bool ok)
     else if (!gState.netBroken)
     {
         ESP_LOGW(kTag, "Network unavailable with the boot preset loaded - restarting without it");
-        if (!updatePending()) // otherwise the previous firmware starts next, with the preset
-        {
-            gState.netFailed = true;
-            writeState();
-        }
+        gState.netFailed = true;
+        writeState();
         vTaskDelay(pdMS_TO_TICKS(200)); // let the log line out
         esp_restart();
     }

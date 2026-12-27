@@ -11,7 +11,6 @@ import { openSamplerEditor } from "./sampler-editor.js?v=20261021-sampler-3";
 import { createMcpHost } from "./mcp-tools.js?v=20261117-mcp-3";
 import { createModulatorNodes } from "./modulator-nodes.js?v=20261226-nodes-1";
 import { createMidiClock, createMidiOut } from "./midi-clock.js?v=20261226-basics-1";
-import { initUpdate, isUpdating, refreshUpdateSettings } from "./update.js?v=20261226-update-1";
 import { explainRefusal, initAccess, loginIfNeeded, refreshAccessSettings } from "./access.js?v=1";
 import { createProgramNumbers } from "./program-numbers.js?v=20261226-basics-1";
 import { createCrashReport } from "./crash-report.js?v=20261226-basics-1";
@@ -853,21 +852,9 @@ async function openSettings() {
   } catch {
     document.getElementById("settingsBleSection").hidden = true;
   }
-  await Promise.all([refreshUpdateSettings(), refreshAccessSettings()]);
+  await refreshAccessSettings();
   deviceNameInput.focus();
 }
-
-initUpdate({
-  showToast,
-  reload: () => reloadPage(), // without the "unsaved changes" question: the user chose the restart
-  // The device keeps its files through an update, but this page is loaded anew.
-  async saveBeforeRestart() {
-    clearTimeout(paramAutosaveTimer);
-    if (currentPresetName !== null && !paramAutosaveEnabled &&
-        !confirm(`Save the current state of "${currentPresetName}" first? Without saving, changed values are lost.`)) return;
-    if (!(await saveToServer(currentPresetName, { reload: false }))) throw new Error("the preset could not be saved");
-  },
-});
 
 // Settings > MCP: switch and token for the device's /mcp proxy (mcp-tools.js). Needs a reload of
 // the settings after a change because the device makes the token itself.
@@ -26892,7 +26879,7 @@ function markWsLost(socket) {
       connectionLostUiTimer = null;
       if (currentSocket && currentSocket.readyState === WebSocket.OPEN) return; // back already
       wsHasBeenDisconnected = true;
-      if (!isUpdating()) connectionLostOverlay?.classList.remove("hidden");
+      connectionLostOverlay?.classList.remove("hidden");
     }, Math.max(0, CONNECTION_LOST_UI_DELAY_MS - lostFor));
   }
   return true;
@@ -27119,8 +27106,7 @@ function connectWs() {
     // Only a genuine reconnect (we've been through at least one "close" before)
     // warrants a reload - the very first connectWs() call on page load also
     // fires "open" and must NOT reload, or the page would reload forever.
-    // During an update update.js reloads, once the device has settled on a version.
-    if (wsHasBeenDisconnected && !isUpdating()) {
+    if (wsHasBeenDisconnected) {
       if (!hasUnsavedChanges()) {
         reloadPage();
         return;
