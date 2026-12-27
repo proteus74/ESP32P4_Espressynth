@@ -221,8 +221,6 @@ The tests are in `tools/audio_engine_parity`:
 - `*-native.test.mjs` compile parts of the firmware for the PC and run them. They need a C++ compiler (Visual Studio Build Tools on Windows, `c++` elsewhere).
 - `*-ui.test.mjs` open the web editor in headless Chromium against a simulated device.
 
-GitHub Actions runs the tests and a firmware build on every push (`.github/workflows/ci.yml`).
-
 ## Documentation
 
 - [Web editor guide](documentation/WebEditor.md)
